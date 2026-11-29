@@ -42,6 +42,12 @@ test('OpenCode lists the providers it has keys for, without the keys', () => {
   assert.equal(agentById('opencode')!.parseStatus('').signedIn, false);
 });
 
+test('OpenCode 1.19 lists providers as bullet lines, and the header and count are not providers', () => {
+  const list = '\u001b[0m\n┌  Credentials \u001b[90m~/.local/share/opencode/auth.json\n│\n●  Nvidia \u001b[90mapi\n│\n●  Cloudflare Workers AI \u001b[90mapi\n│\n└  2 credentials\n';
+  assert.deepEqual(agentById('opencode')!.parseStatus(list), { signedIn: true, detail: '2 providers: Nvidia, Cloudflare Workers AI' });
+  assert.equal(agentById('opencode')!.parseStatus('┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n').signedIn, false);
+});
+
 test('OpenCode output with colour codes is read the same way', () => {
   const coloured = '\u001b[1mNvidia\u001b[0m                 Nvidia                      \u001b[32mstored\u001b[0m\n';
   assert.deepEqual(agentById('opencode')!.parseStatus(coloured), { signedIn: true, detail: '1 provider: Nvidia' });
