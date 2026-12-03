@@ -28,6 +28,8 @@ if(command.startsWith('skills:')||command==='design:check'){const result=runDesi
 if(command.startsWith('import:')){const result=runImportCommand(args,{home:os.homedir(),root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('agents:')){const config=loadConfig();const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,say:line=>console.log(line)});console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
+// Session commands need the database, but not the orchestrator or a model key.
+if(command.startsWith('sessions:')){const config=loadConfig();const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.
 if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:loadConfig().dataDir});process.exit(0)}
 // The commands above only read and write files, so they finish before the
