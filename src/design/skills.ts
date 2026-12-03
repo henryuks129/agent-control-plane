@@ -71,7 +71,8 @@ export function loadProjectSkills(root: string): DesignSkill[] {
   const base = path.join(root, '.acp', 'skills');
   if (!fs.existsSync(base)) return [];
   return fs.readdirSync(base, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && fs.existsSync(path.join(base, entry.name, 'SKILL.md')))
+    // `existsSync` follows links, so a skill linked in by `acp import --link` counts too.
+    .filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && fs.existsSync(path.join(base, entry.name, 'SKILL.md')))
     .map(entry => {
       const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(path.join(base, entry.name, 'SKILL.md'), 'utf8'))?.[1] ?? '';
       const field = (name: string) => new RegExp(`^${name}:\\s*(.+)$`, 'm').exec(header)?.[1].trim().replace(/^["']|["']$/g, '') ?? '';

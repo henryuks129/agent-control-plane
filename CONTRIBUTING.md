@@ -36,14 +36,56 @@ your branch → pull request → dev → pull request → main
    does: `fix/…`, `feat/…`, `docs/…`, `chore/…`.
 2. Open a pull request into `dev`. It is the default, so you do not have to
    choose it.
-3. CI must pass and the maintainer must approve. Nobody pushes to `dev` or
-   `main` directly.
+3. The required checks must pass. They are the gate: no approval is
+   required. Then someone on the team (see [Who merges](#who-merges))
+   merges it. Nobody pushes to `dev` or `main` directly.
 4. Pull requests into `dev` are squashed into one commit.
 5. When `dev` is known to be free of bugs, the maintainer opens a pull
-   request from `dev` into `main`. `main` accepts changes from nowhere else,
+   request from `dev` into `main` and decides when it merges. `main` accepts changes from nowhere else,
    and the website is published from it.
 6. Your branch is deleted automatically when its pull request is merged or
    closed. It can be restored from the pull request page.
+
+## Who merges
+
+The checks decide whether a pull request *can* merge; the team decides
+whether it *should*.
+
+- **The required checks** are "Typecheck, build and test" and "Docker image
+  starts and is healthy", plus "Only dev merges into main" for `main`. A pull
+  request with a failing or missing check cannot merge, whoever you are.
+- **The team** is everyone with write access, listed in
+  [.github/TRIAGE_EXEMPTIONS.td](.github/TRIAGE_EXEMPTIONS.td). Anyone on the
+  team may merge a pull request into `dev` once its checks pass. Reviews are
+  welcome and encouraged, but none is required. The maintainer is asked for
+  a review automatically ([.github/CODEOWNERS](.github/CODEOWNERS)); that is
+  a request, not a gate.
+- `dev` and `main` cannot be deleted or force-pushed. `dev` takes squash
+  merges only and `main` takes merge commits only.
+
+## How pull requests are triaged
+
+Bots label every pull request so reviewers can see at a glance what it is.
+The labels do not block a merge.
+
+- **Who opened it.** `vouch:trusted` for the team, bots, and people listed in
+  [.github/VOUCHED.td](.github/VOUCHED.td); `vouch:unvouched` for everyone
+  else; `vouch:denounced` for accounts the vouch list denounces. A team
+  member vouches for someone by adding them to `VOUCHED.td` in a pull
+  request. Comment `/recheck-vouch` on a pull request to relabel it.
+- **How big it is.** `size:XS` (under 10 changed lines) through `size:XXL`
+  (1,000 or more). Test files are not counted unless the pull request only
+  changes tests, so adding tests never makes a change look bigger.
+- **Limits for people outside the team and the vouch list.** At most 3 open
+  pull requests at a time; a 4th is closed with a note and can be reopened
+  later. A pull request that conflicts with its base branch gets
+  `needs-rebase`, and is closed if it still conflicts after 7 days with no
+  activity. A team member can add `keep-open` to stop that. These limits
+  only log what they would do until the maintainer turns them on with the
+  repository variable `PR_LIMITS_ENFORCE`.
+
+The rules live in [.github/scripts/pr-rules.cjs](.github/scripts/pr-rules.cjs)
+and are tested in `tests/pr-rules.test.ts`.
 
 ## Pull requests
 

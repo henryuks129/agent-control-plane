@@ -5,6 +5,8 @@ import { GithubAuth } from '../auth/github.js';
 import { UserCredentials } from '../auth/credentials.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { rpcSession } from '../usage/probes.js';
+import { createSessionsApi } from '../sessions/api.js';
+import { realSessionDeps } from '../sessions/process.js';
 
 function json(response: http.ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -59,6 +61,9 @@ function landingPage() {
 export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
   const github=new GithubAuth(acp.store);
   const credentials=new UserCredentials(acp.store);
+  // Made on first use: most requests never touch sessions.
+  let sessions:ReturnType<typeof createSessionsApi>|undefined;
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where));}return sessions(request,response,url);};
   const server = http.createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
@@ -66,6 +71,7 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
       const taskId = parts[2];
       const patchId = parts[4];
       const action = parts[5];
+      if (await sessionsApi(request, response, url)) return;
 
       if (url.pathname === '/auth/github/start' && request.method === 'GET') {
         const target=github.begin(url.searchParams.get('returnTo') ?? '/app');

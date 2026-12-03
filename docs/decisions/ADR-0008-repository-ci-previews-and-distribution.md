@@ -17,7 +17,7 @@ step-by-step setup is in `docs/guides/ci-setup.md`.
 
 ## Decision
 
-### 1. Only the maintainer can change `main`
+### 1. Checks are the gate; the team merges
 
 Branch flow (decided 2026-11-11):
 
@@ -33,13 +33,27 @@ your branch → pull request → dev → pull request → main
   is published from `main`.
 - Contributors fork the repository or work on a branch and open a pull
   request into `dev`. Nobody pushes to `dev` or `main` directly.
-- Rulesets on both branches require: a pull request, all required checks
-  passing, review threads resolved, and no force pushes or deletions.
-  Nobody can bypass these, the maintainer included.
-- A second ruleset on each branch requires one approval from a code owner
-  (`.github/CODEOWNERS` names the maintainer). GitHub does not let anyone
-  approve their own pull request, so repository admins may bypass this one
-  rule, and only when merging a pull request.
+- Rulesets on both branches require: a pull request and all required
+  checks passing, and forbid force pushes and deletion. Nobody can bypass
+  these, the maintainer included.
+- No approval is required (amended; it was one code-owner approval, with
+  a bypass for admins and one collaborator). The required checks are the
+  gate. A required approval meant every change waited for one person, and
+  the bypass list grew to work around that, so it protected little while
+  slowing everyone down. Review threads no longer have to be resolved
+  either: an author can resolve their own threads, so it was friction
+  rather than a safeguard. `.github/CODEOWNERS` now only requests the
+  maintainer's review.
+- The team is everyone with write access, recorded in
+  `.github/TRIAGE_EXEMPTIONS.td`. Anyone on the team may merge a pull
+  request into `dev` once its checks pass. The maintainer opens and merges
+  pull requests from `dev` into `main`.
+- People outside the team can be vouched for in `.github/VOUCHED.td`. Bots
+  label each pull request by author trust (`pr-vouch.yml`) and size
+  (`pr-size.yml`), and `pr-limits.yml` applies an open pull request cap and
+  a conflict window to people outside the team. The limits only log until
+  the repository variable `PR_LIMITS_ENFORCE` is `true`. CONTRIBUTING.md
+  ("Who merges", "How pull requests are triaged") has the details.
 - Merge methods: pull requests into `dev` are squashed (one commit each, a
   straight-line history). `dev` into `main` uses a merge commit, so the two
   branches keep the same commits and never drift apart.
@@ -47,7 +61,7 @@ your branch → pull request → dev → pull request → main
   (repository setting) or closed without merging (the "Branch flow"
   workflow). `dev` and `main` are never deleted. A deleted branch can be
   restored from its pull request page.
-- Only the maintainer can merge. Agents never merge; they open pull requests.
+- Agents never merge; they open pull requests.
 
 ### 2. CI checks, and why each exists
 
@@ -61,15 +75,18 @@ your branch → pull request → dev → pull request → main
 | Secret scanning (gitleaks) | Keys and passwords committed by mistake | Planned (step 5) |
 | Dependency audit (`npm audit`) | Packages with known vulnerabilities | Planned (step 5) |
 | Static security analysis (CodeQL) | Injection and other unsafe code patterns | Planned (step 5) |
-| Pull request size label, context budget | Changes too large to review well; agent instructions that keep growing | Planned (step 6) |
+| Pull request size label | Changes too large to review well | Added (`pr-size.yml`) |
+| Context budget | Agent instructions that keep growing | Planned (step 6) |
 
 Rules for the workflows themselves:
 - Read-only permissions by default; a job gets write access only when it
   needs it.
-- Pull requests from forks never receive secrets. Workflows use the
-  `pull_request` trigger, never `pull_request_target` with the
-  contributor's code.
-- Third-party actions are pinned to a commit SHA before launch.
+- Pull requests from forks never receive secrets. Workflows that build or
+  test use the `pull_request` trigger. The labelling and limit workflows
+  use `pull_request_target` so they can label forks' pull requests, and
+  they only check out the default branch: never the contributor's code.
+- Every action is pinned to a full commit SHA, with the version in a
+  comment.
 
 ### 3. A preview for every pull request
 
