@@ -8,6 +8,9 @@
 //     task and what is relevant to it, not the whole repository).
 
 import { execFile } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { detectDesignTask } from '../design/detect.js';
 import { checkFiles, type DesignFinding } from '../design/check.js';
@@ -128,12 +131,23 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
   const prompt = composePrompt(input.request, [memory, note].filter(Boolean).join('\n'));
 
   const minutes = input.timeoutMinutes ?? defaultTimeoutMinutes(input.mode);
-  const result = await deps.run(agent.binary, agent.runArgs(input.mode, worktree, input.model), {
-    cwd: worktree,
-    stream: true, // show the agent's progress as it happens
-    timeoutMs: minutes * 60_000,
-    input: agent.encodeInput ? agent.encodeInput(prompt) : prompt,
-  });
+  // A tool that reads its request only from a file gets a private one,
+  // outside the project and the worktree so it is never committed, and
+  // removed as soon as the run ends.
+  const requestDir = agent.requestFile ? await mkdtemp(path.join(os.tmpdir(), 'acp-request-')) : undefined;
+  const requestFile = requestDir ? path.join(requestDir, 'request.md') : undefined;
+  let result;
+  try {
+    if (requestFile) await writeFile(requestFile, prompt, { mode: 0o600 });
+    result = await deps.run(agent.binary, agent.runArgs(input.mode, worktree, input.model, requestFile), {
+      cwd: worktree,
+      stream: true, // show the agent's progress as it happens
+      timeoutMs: minutes * 60_000,
+      input: requestFile ? undefined : agent.encodeInput ? agent.encodeInput(prompt) : prompt,
+    });
+  } finally {
+    if (requestDir) await rm(requestDir, { recursive: true, force: true });
+  }
 
   let hint: string | undefined;
   if (result.timedOut) {

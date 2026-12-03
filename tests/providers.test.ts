@@ -157,7 +157,7 @@ test('an agent that is signed out is not started, and the message says how to si
 test('an unknown agent name lists the ones ACP supports', async () => {
   await assert.rejects(
     runAgent({ root: '.', worktreeDir: '.', dataDir: '.', agentId: 'gpt', request: 'x', mode: 'ask', files: [], runId: 'r' }, { run: fakeTools({}) }),
-    /Unknown agent "gpt"\. Use one of: claude, codex, opencode, antigravity, gemini, qwen, amp, grok/,
+    /Unknown agent "gpt"\. Use one of: claude, codex, opencode, antigravity, gemini, qwen, amp, kiro, copilot, cline, goose, pi, aider, grok/,
   );
 });
 

@@ -106,7 +106,7 @@ export const runInteractive: InteractiveRunner = (binary, args) =>
 
 /** What to type for the agent's own sign-in, said the same way everywhere. */
 export function connectHint(agent: AgentDefinition): string {
-  return `run acp connect ${agent.id} (it opens ${[agent.binary, ...agent.signInArgs].join(' ')})`;
+  return agent.signInArgs ? `run acp connect ${agent.id} (it opens ${[agent.binary, ...agent.signInArgs].join(' ')})` : `run acp connect ${agent.id} to see how ${agent.name} signs in`;
 }
 
 export async function agentStatus(agent: AgentDefinition, run: CommandRunner): Promise<AgentStatus> {

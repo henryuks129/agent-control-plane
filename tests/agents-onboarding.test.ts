@@ -74,14 +74,14 @@ test('OpenCode with no key and no model list is not ready, and says how to fix i
 // ---- The agents ACP knows ----
 
 test('the agents ACP knows, in the order they are shown', () => {
-  assert.deepEqual(AGENTS.map(agent => agent.id), ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'qwen', 'amp', 'grok']);
+  assert.deepEqual(AGENTS.map(agent => agent.id), ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'qwen', 'amp', 'kiro', 'copilot', 'cline', 'goose', 'pi', 'aider', 'grok']);
 });
 
 test('every agent has an official install command and a way to sign in', () => {
   for (const agent of AGENTS) {
     assert.ok(agent.install.length > 0, agent.id);
     assert.match(agent.docs, /^https:\/\//, agent.id);
-    assert.ok(Array.isArray(agent.signInArgs), agent.id);
+    assert.ok(Array.isArray(agent.signInArgs) || Boolean(agent.signInSteps), agent.id);
   }
   assert.equal(agentById('gemini')!.install, 'npm install -g @google/gemini-cli');
   assert.equal(agentById('antigravity')!.install, 'curl -fsSL https://antigravity.google/cli/install.sh | bash');
@@ -105,7 +105,7 @@ test('each new agent starts in its documented non-interactive form', () => {
 });
 
 test('agents with no read-only mode, and one ACP cannot start yet, say so', () => {
-  assert.deepEqual(AGENTS.filter(agent => !agent.readOnly).map(agent => agent.id), ['antigravity', 'amp', 'grok']);
+  assert.deepEqual(AGENTS.filter(agent => !agent.readOnly).map(agent => agent.id), ['antigravity', 'amp', 'cline', 'goose', 'grok']);
   assert.deepEqual(AGENTS.filter(agent => agent.cannotRun).map(agent => agent.id), ['grok']);
 });
 
@@ -321,6 +321,86 @@ test('acp connect with no agent, or an unknown one, lists the agents', async () 
   for (const args of [[], ['gpt']]) {
     const result = await runAgentsCommand('agents:connect', args, here, deps);
     assert.equal(result.exitCode, 1);
-    assert.match(result.output, /acp connect <agent>[\s\S]*claude, codex, opencode, antigravity, gemini, qwen, amp, grok/);
+    assert.match(result.output, /acp connect <agent>[\s\S]*claude, codex, opencode, antigravity, gemini, qwen, amp, kiro, copilot, cline, goose, pi, aider, grok/);
+  }
+});
+
+// ---- Kiro CLI, GitHub Copilot CLI, Cline, Goose, Pi and Aider ----
+
+test('the second group of agents has official install commands', () => {
+  assert.equal(agentById('kiro')!.install, 'curl -fsSL https://cli.kiro.dev/install | bash');
+  assert.equal(agentById('copilot')!.install, 'npm install -g @github/copilot');
+  assert.equal(agentById('cline')!.install, 'npm install -g cline');
+  assert.equal(agentById('goose')!.install, 'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash');
+  assert.equal(agentById('pi')!.install, 'curl -fsSL https://pi.dev/install.sh | sh');
+  assert.equal(agentById('aider')!.install, 'curl -LsSf https://aider.chat/install.sh | sh');
+  assert.deepEqual(agentById('copilot')!.versionArgs, ['version']);
+});
+
+test('Kiro CLI reports its sign-in through kiro-cli whoami, without the profile name', () => {
+  const kiro = agentById('kiro')!;
+  assert.deepEqual(kiro.statusArgs, ['whoami']);
+  // The documented signed-in output; the profile line names the person.
+  assert.deepEqual(kiro.parseStatus!('Logged in with Builder ID\nProfile: builder-id-username\n'), { signedIn: true, detail: 'with Builder ID' });
+  assert.deepEqual(kiro.parseStatus!('Logged in with IAM Identity Center (https://my-org.awsapps.com/start)\nProfile: someone\n'), { signedIn: true, detail: 'with IAM Identity Center' });
+  assert.equal(kiro.parseStatus!('error: Not logged in\n').signedIn, false);
+  assert.equal(kiro.parseStatus!('').signedIn, false);
+});
+
+test('the second group starts in each tool\'s documented non-interactive form', () => {
+  assert.deepEqual(agentById('kiro')!.runArgs('ask', '/w'), ['chat', '--no-interactive', '--v3', '--trust-tools=read_file,grep_search']);
+  assert.deepEqual(agentById('kiro')!.runArgs('edit', '/w', 'm'), ['chat', '--no-interactive', '--v3', '--trust-all-tools', '--model', 'm']);
+  assert.deepEqual(agentById('copilot')!.runArgs('ask', '/w'), ['--no-ask-user', '--deny-tool=write']);
+  assert.deepEqual(agentById('copilot')!.runArgs('edit', '/w', 'm'), ['--no-ask-user', '--allow-tool=write', '--model', 'm']);
+  assert.deepEqual(agentById('cline')!.runArgs('edit', '/w', 'm'), ['--auto-approve', 'true', '--model', 'm']);
+  assert.deepEqual(agentById('goose')!.runArgs('edit', '/w', 'm'), ['run', '-i', '-', '--quiet', '--model', 'm']);
+  // Pi puts piped input before its first prompt, so the prompt argument is a
+  // fixed sentence and the request itself stays on standard input.
+  const pi = agentById('pi')!;
+  assert.deepEqual(pi.runArgs('ask', '/w'), ['--print', '--tools', 'read,grep,find,ls', 'Do what the text above asks.']);
+  assert.deepEqual(pi.runArgs('edit', '/w', 'm'), ['--print', '--model', 'm', 'Do what the text above asks.']);
+  // Aider reads its request from a file; acp never passes it with --message.
+  const aider = agentById('aider')!;
+  assert.equal(aider.requestFile, true);
+  assert.deepEqual(aider.runArgs('ask', '/w', undefined, '/tmp/r.md'), ['--message-file', '/tmp/r.md', '--yes-always', '--no-auto-commits', '--chat-mode', 'ask']);
+  assert.deepEqual(aider.runArgs('edit', '/w', 'm', '/tmp/r.md'), ['--message-file', '/tmp/r.md', '--yes-always', '--no-auto-commits', '--model', 'm']);
+});
+
+test('Aider gets the request in a private file that is removed after the run, never as an argument', async () => {
+  const root = tempRepo();
+  const seen: Array<{ args: string[]; input?: string; content: string; mode: number }> = [];
+  const tools: CommandRunner = async (binary, args, options) => {
+    if (args[0] === '--version') return ok('aider 0.90.0\n');
+    const file = args[args.indexOf('--message-file') + 1];
+    seen.push({ args, input: options?.input, content: fs.readFileSync(file, 'utf8'), mode: fs.statSync(file).mode & 0o777 });
+    return ok('done\n');
+  };
+  await runAgent({ root, worktreeDir: path.join(root, 'w'), dataDir: root, agentId: 'aider', request: 'Rotate the billing token', mode: 'ask', files: [], runId: 'r5' }, { run: tools });
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].content, /Rotate the billing token$/);
+  assert.equal(seen[0].args.some(arg => arg.includes('billing token')), false);
+  assert.equal(seen[0].input, undefined, 'nothing is sent on standard input');
+  if (process.platform !== 'win32') assert.equal(seen[0].mode, 0o600);
+  const file = seen[0].args[seen[0].args.indexOf('--message-file') + 1];
+  assert.equal(fs.existsSync(file), false, 'the request file is removed');
+  assert.equal(file.startsWith(root), false, 'the request file is not in the project or the worktree');
+});
+
+test('acp connect for an agent with no sign-in command says what to set and opens nothing', async () => {
+  const launched: string[] = [];
+  const { deps } = connectDeps(fakeTools({ 'aider --version': ok('aider 0.90.0') }), launched);
+  const result = await runAgentsCommand('agents:connect', ['aider'], here, deps);
+  assert.deepEqual(launched, []);
+  assert.equal(result.exitCode, 0);
+  assert.match(result.output, /Aider has no sign-in command\. .*API key/);
+});
+
+test('acp connect opens the sign-in of the second group\'s tools', async () => {
+  for (const [id, opened] of [['kiro', 'kiro-cli login'], ['copilot', 'copilot login'], ['cline', 'cline auth'], ['goose', 'goose configure'], ['pi', 'pi']] as const) {
+    const launched: string[] = [];
+    const binary = agentById(id)!.binary;
+    const { deps } = connectDeps(fakeTools({ [`${binary} ${agentById(id)!.versionArgs.join(' ')}`]: ok('1.0.0') }), launched);
+    await runAgentsCommand('agents:connect', [id], here, deps);
+    assert.deepEqual(launched, [opened], id);
   }
 });

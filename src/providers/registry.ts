@@ -11,7 +11,7 @@
 // checked against the maker's own documentation or the tool's real output;
 // the source is in each entry's `docs`.
 
-export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'gemini' | 'qwen' | 'amp' | 'grok';
+export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'gemini' | 'qwen' | 'amp' | 'kiro' | 'copilot' | 'cline' | 'goose' | 'pi' | 'aider' | 'grok';
 
 /**
  * How much the agent may do on one run.
@@ -54,8 +54,12 @@ export interface AgentDefinition {
   /** Arguments that list the models the tool can use now, and how to read them. */
   modelsArgs?: string[];
   parseModels?(output: string): Model[];
-  /** What `acp connect` starts: the tool's own sign-in, in the user's terminal. */
-  signInArgs: string[];
+  /**
+   * What `acp connect` starts: the tool's own sign-in, in the user's terminal.
+   * Missing when the tool has none (it reads API keys only): `signInSteps`
+   * then says what to set.
+   */
+  signInArgs?: string[];
   /** What the user does once the sign-in opens, when it is not obvious. */
   signInSteps?: string;
   /** True when the tool has a documented mode that reads without changing files. */
@@ -68,16 +72,20 @@ export interface AgentDefinition {
    *
    * The request is never among them. Arguments show in the process list to
    * every user of the computer, so ACP sends the request on standard input,
-   * which each of these tools reads when no prompt argument is given.
+   * which each of these tools reads when no prompt argument is given. A tool
+   * that reads its request only from a file sets `requestFile`, and gets the
+   * path of a private file holding the request as `requestFile` here.
    */
-  runArgs(mode: RunMode, cwd: string, model?: string): string[];
+  runArgs(mode: RunMode, cwd: string, model?: string, requestFile?: string): string[];
+  /** True when the request goes in a file instead of on standard input. */
+  requestFile?: boolean;
   /** How the request is written to standard input, when not as plain text. */
   encodeInput?(prompt: string): string;
 }
 
 /** The command the user would type to sign in, for messages. */
 export function signInCommand(agent: AgentDefinition): string {
-  return [agent.binary, ...agent.signInArgs].join(' ');
+  return [agent.binary, ...(agent.signInArgs ?? [])].join(' ');
 }
 
 const stripColour = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, '');
@@ -286,8 +294,132 @@ const grok: AgentDefinition = {
   },
 };
 
+const kiro: AgentDefinition = {
+  id: 'kiro',
+  name: 'Kiro CLI',
+  binary: 'kiro-cli',
+  versionArgs: ['--version'],
+  install: 'curl -fsSL https://cli.kiro.dev/install | bash',
+  docs: 'https://kiro.dev/docs/cli/headless/',
+  statusArgs: ['whoami'],
+  signInArgs: ['login'],
+  readOnly: true,
+  parseStatus(output) {
+    // "Logged in with Builder ID" then "Profile: <name>". Only the method is
+    // kept: the profile names the person, and the Identity Center line
+    // carries the organisation's address in brackets.
+    const method = /logged in with ([^(\n]+)/i.exec(output);
+    if (!method || /not logged in/i.test(output)) return { signedIn: false, detail: 'Not signed in' };
+    return { signedIn: true, detail: `with ${method[1].trim()}` };
+  },
+  runArgs(mode, _cwd, model) {
+    // With no positional prompt, Kiro reads the request from standard input.
+    // `--v3` is named because a run that names no harness gets the older one.
+    // A question trusts only reading tools; anything else needs an approval
+    // that a run with no one to ask cannot give, so it is denied.
+    const trust = mode === 'edit' ? '--trust-all-tools' : '--trust-tools=read_file,grep_search';
+    return ['chat', '--no-interactive', '--v3', trust, ...withModel(model)];
+  },
+};
+
+const copilot: AgentDefinition = {
+  id: 'copilot',
+  name: 'GitHub Copilot CLI',
+  binary: 'copilot',
+  versionArgs: ['version'],
+  install: 'npm install -g @github/copilot',
+  docs: 'https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference',
+  // Sign-in is checked inside a session (`/user`); there is no command for it.
+  signInArgs: ['login'],
+  readOnly: true,
+  runArgs(mode, _cwd, model) {
+    // A prompt piped to `copilot` runs it without a session. Without
+    // permission flags, anything that needs approval is denied; a question
+    // also denies writing outright, and an edit allows it.
+    return ['--no-ask-user', mode === 'edit' ? '--allow-tool=write' : '--deny-tool=write', ...withModel(model)];
+  },
+};
+
+// Cline's plan mode is not documented to block edits, so it runs only for
+// edits, in a worktree.
+const cline: AgentDefinition = {
+  id: 'cline',
+  name: 'Cline CLI',
+  binary: 'cline',
+  versionArgs: ['--version'],
+  install: 'npm install -g cline',
+  docs: 'https://docs.cline.bot/cli/cli-reference',
+  signInArgs: ['auth'],
+  readOnly: false,
+  runArgs(_mode, _cwd, model) {
+    // Piped standard input makes Cline run headless with it as the request.
+    return ['--auto-approve', 'true', ...withModel(model)];
+  },
+};
+
+// Goose's mode (auto, approve, smart_approve) is set in its own settings,
+// not per run, so no run can promise to be read-only.
+const goose: AgentDefinition = {
+  id: 'goose',
+  name: 'Goose',
+  binary: 'goose',
+  versionArgs: ['--version'],
+  install: 'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash',
+  docs: 'https://goose-docs.ai/docs/guides/running-tasks',
+  signInArgs: ['configure'],
+  signInSteps: 'Choose "Configure Providers" and pick a provider. Goose keeps the key; acp never sees it.',
+  readOnly: false,
+  runArgs(_mode, _cwd, model) {
+    // `-i -` reads the instructions from standard input; `--quiet` prints only the answer.
+    return ['run', '-i', '-', '--quiet', ...withModel(model)];
+  },
+};
+
+// Pi puts piped input before its first prompt. The prompt argument is a
+// fixed sentence, so the request itself stays on standard input.
+const PI_PROMPT = 'Do what the text above asks.';
+
+const pi: AgentDefinition = {
+  id: 'pi',
+  name: 'Pi',
+  binary: 'pi',
+  versionArgs: ['--version'],
+  install: 'curl -fsSL https://pi.dev/install.sh | sh',
+  docs: 'https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md',
+  // `pi auth check` needs a provider named, and ACP does not know which one
+  // the user set up, so sign-in is not checked.
+  signInArgs: [],
+  signInSteps: 'Pi opens. Type /login and choose a subscription or an API key, then quit it.',
+  readOnly: true,
+  runArgs(mode, _cwd, model) {
+    // A question gets only Pi's reading tools: no edit, write or shell.
+    return ['--print', ...(mode === 'edit' ? [] : ['--tools', 'read,grep,find,ls']), ...withModel(model), PI_PROMPT];
+  },
+};
+
+const aider: AgentDefinition = {
+  id: 'aider',
+  name: 'Aider',
+  binary: 'aider',
+  versionArgs: ['--version'],
+  install: 'curl -LsSf https://aider.chat/install.sh | sh',
+  docs: 'https://aider.chat/docs/scripting.html',
+  // Aider reads API keys from the environment or a .env file. It has no
+  // sign-in of its own to open.
+  signInSteps: 'Set your model provider\'s API key, for example OPENAI_API_KEY or ANTHROPIC_API_KEY, in your shell or a .env file. See https://aider.chat/docs/config/api-keys.html',
+  readOnly: true,
+  requestFile: true,
+  runArgs(mode, _cwd, model, requestFile) {
+    // `--message-file` keeps the request off the command line.
+    // `--no-auto-commits` leaves changes uncommitted, so acp can list them
+    // and the person reviews them before anything is committed.
+    // `ask` is Aider's mode that answers and "never makes changes".
+    return ['--message-file', requestFile ?? '', '--yes-always', '--no-auto-commits', ...(mode === 'edit' ? [] : ['--chat-mode', 'ask']), ...withModel(model)];
+  },
+};
+
 /** In the order they are shown to the user. */
-export const AGENTS: AgentDefinition[] = [claude, codex, opencode, antigravity, gemini, qwen, amp, grok];
+export const AGENTS: AgentDefinition[] = [claude, codex, opencode, antigravity, gemini, qwen, amp, kiro, copilot, cline, goose, pi, aider, grok];
 
 export function agentById(id: string): AgentDefinition | undefined {
   return AGENTS.find(agent => agent.id === id);

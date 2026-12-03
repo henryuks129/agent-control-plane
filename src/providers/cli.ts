@@ -67,6 +67,7 @@ async function connect(agentId: string | undefined, again: boolean, deps: { run:
   // the tool's service has since refused, which only a run reveals.
   if (before.signedIn === true && !again) return { output: `${agent.name} is already signed in (${before.detail}). Nothing to do.`, exitCode: 0 };
 
+  if (!agent.signInArgs) return { output: `${agent.name} has no sign-in command. ${agent.signInSteps ?? ''}`.trim(), exitCode: 0 };
   const say = deps.say ?? (() => {});
   say(`Opening ${agent.name}'s own sign-in: ${signInCommand(agent)}`);
   if (agent.signInSteps) say(agent.signInSteps);
