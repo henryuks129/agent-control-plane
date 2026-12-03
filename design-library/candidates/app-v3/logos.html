@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>acp · logo directions</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.55 var(--font-ui);background:var(--ground);color:var(--ink);-webkit-font-smoothing:antialiased}
+main{max-width:1180px;margin:0 auto;padding:36px 28px 60px}
+header{display:flex;align-items:center;gap:16px;margin-bottom:28px}
+h1{font-size:20px;font-weight:600;letter-spacing:-.4px;margin:0}
+header p{margin:2px 0 0;color:var(--secondary);font-size:13px}
+header .sw{margin-left:auto;display:flex;gap:4px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:3px}
+header .sw button{font:inherit;font-size:12px;border:0;background:none;color:var(--secondary);padding:5px 10px;border-radius:5px;cursor:pointer}
+header .sw button.on{background:var(--accent-tint);color:var(--accent)}
+.cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.dir{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.hero{height:190px;display:flex;align-items:center;justify-content:center;border-bottom:1px solid var(--line)}
+.hero .brand{display:flex;align-items:center;gap:10px;color:var(--ink)}
+.hero .mark{color:var(--accent)}
+.body{padding:16px 18px 18px}
+.body h2{font-size:15px;font-weight:600;margin:0}
+.body .idea{font-size:13px;color:var(--secondary);margin:3px 0 14px}
+.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.label{font-size:11px;color:var(--muted);margin:14px 0 7px}
+.tile{display:flex;align-items:center;justify-content:center;border-radius:8px;padding:10px}
+.light{background:#f5f6f5;color:#242c29;--accent:#24664e}.light .mark{color:#24664e}
+.dark{background:#1d2320;color:#eef4ef;--accent:#b2dfc1}.dark .mark{color:#b2dfc1}
+.sizes{display:flex;align-items:flex-end;gap:14px}
+.sizes span{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10px;color:var(--muted)}
+.fav{display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:8px 8px 0 0;padding:6px 10px;font-size:12px;width:max-content}
+.fav .mark{color:var(--accent)}
+.notes{margin-top:14px;font-size:12px;color:var(--secondary);border-top:1px solid var(--line);padding-top:12px}
+.notes b{color:var(--ink);font-weight:550}
+.was{margin-top:28px;display:flex;align-items:center;gap:16px;font-size:13px;color:var(--secondary);border:1px dashed var(--strong-line);border-radius:12px;padding:14px 18px}
+.was img{width:34px;height:34px}
+.pixel svg{image-rendering:pixelated}
+@media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>acp · three logo directions</h1><p>Refining the Routing idea. Lowercase, no provider marks, checked at 16px and as an app icon.</p></div>
+    <div class="sw" role="group" aria-label="Page theme"><button data-t="dark">Dark</button><button data-t="light">Light</button></div>
+  </header>
+  <div class="cols" id="cols"></div>
+  <div class="was"><img src="was-routing.svg" alt="Routing mark (previous candidate)"><div><b style="color:var(--ink);font-weight:550">Was: Routing.</b> Four boxes and three elbows. At 16px the boxes merge into a blur, it reads like an org chart, and the wordmark was Arial text.</div></div>
+</main>
+<script src="logos.js"></script>
+<script>
+(function(){
+  const L = window.ACP_LOGO;
+  const info = {
+    fan: ['One source fans out to three models. Routing, minus the boxes.', 'Closest to what Codex drew. Clear at 16px. Risk: close to common “share” icons.'],
+    handoff: ['The c of acp carries on as three dots: work continues across models.', 'The name is the mark, so no separate symbol to learn. Risk: small sizes read as “ac:p” or a loading ring.'],
+    lens: ['One task splits three ways and joins again for your approval.', 'Tells the whole story: plan, parallel, one result. Heavier wordmark. Risk: reads as an eye or a transit roundel.'],
+  };
+  const t = new URLSearchParams(location.search).get('theme') || 'dark';
+  document.documentElement.dataset.theme = t;
+  document.querySelectorAll('.sw button').forEach(b => { b.classList.toggle('on', b.dataset.t === t); b.onclick = () => { location.search = 'theme=' + b.dataset.t; }; });
+  document.getElementById('cols').innerHTML = Object.keys(L.directions).map((k, i) => `
+    <section class="dir" aria-labelledby="d${k}">
+      <div class="hero">${L.lockup(k, 46).replace('class="brand"', 'class="brand" style="color:var(--ink)"')}</div>
+      <div class="body">
+        <h2 id="d${k}">${i + 1} · ${L.directions[k].name}</h2>
+        <p class="idea">${info[k][0]}</p>
+        <div class="label">Light and dark</div>
+        <div class="row"><div class="tile light">${L.lockup(k, 22)}</div><div class="tile dark">${L.lockup(k, 22)}</div></div>
+        <div class="label">App icon · 64 · 32 · 16</div>
+        <div class="sizes">
+          <span>${L.appIcon(k, 64, 'light')}</span><span>${L.appIcon(k, 64, 'dark')}</span>
+          <span>${L.appIcon(k, 32, 'light')}</span><span>${L.appIcon(k, 32, 'dark')}</span>
+          <span class="pixel">${L.appIcon(k, 16, 'light')}</span><span class="pixel">${L.appIcon(k, 16, 'dark')}</span>
+        </div>
+        <div class="label">Browser tab · 16px</div>
+        <div class="fav"><span class="mark">${L.symbol(k, 16)}</span>acp · Pricing page</div>
+        <div class="notes"><b>Trade-off.</b> ${info[k][1]}</div>
+        <div class="label"><a href="index.html?logo=${k}" style="color:var(--accent)">See it in the app</a></div>
+      </div>
+    </section>`).join('');
+})();
+</script>
+</body>
+</html>
