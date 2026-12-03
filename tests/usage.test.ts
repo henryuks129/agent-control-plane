@@ -144,13 +144,47 @@ test('without a reading from the agent, capacity is unknown, never guessed', () 
 
 test('the ledger keeps snapshots in ACP storage and returns the latest per window', () => {
   const dataDir = tempDir();
-  const ledger = new UsageLedger(dataDir);
+  const ledger = new UsageLedger(dataDir, () => NOW);
   ledger.save([reading({ used: 10, checkedAt: '2026-12-03T07:00:00.000Z' })]);
   ledger.save([reading({ used: 15, checkedAt: '2026-12-03T08:00:00.000Z' }), reading({ window: 'week', windowMinutes: 10080, used: 3 })]);
   assert.deepEqual(ledger.latest('codex').map(r => [r.window, r.used]), [['5h', 15], ['week', 3]]);
   assert.equal(ledger.history('codex', '5h').length, 2);
   ledger.close();
   assert.ok(fs.existsSync(path.join(dataDir, 'acp.sqlite')), 'the same database file as the rest of ACP');
+});
+
+test('the ledger uses the clock it is given, so these tests do not depend on today', () => {
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).save([reading({})]);
+  assert.equal(new UsageLedger(dataDir, () => NOW).latest('codex').length, 1);
+  assert.equal(new UsageLedger(dataDir, () => new Date('2027-06-01T00:00:00.000Z')).latest('codex').length, 0);
+});
+
+test('readings older than a month are not returned, even when nothing new is saved', () => {
+  const dataDir = tempDir();
+  const old = new Date(NOW.getTime() - 31 * 86_400_000).toISOString();
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  ledger.save([reading({ checkedAt: old }), reading({ window: 'week', windowMinutes: 10080, checkedAt: old })]);
+  ledger.save([reading({ window: 'week', windowMinutes: 10080, used: 3 })]);
+  assert.deepEqual(ledger.latest('codex').map(r => [r.window, r.used]), [['week', 3]]);
+  assert.deepEqual(ledger.history('codex', '5h'), []);
+  ledger.close();
+  // A later read alone, with no save, also leaves the old reading out.
+  const later = new UsageLedger(dataDir, () => new Date(NOW.getTime() + 31 * 86_400_000));
+  assert.deepEqual(later.latest('codex'), []);
+  later.close();
+});
+
+test('the same observation is stored once, however often it is saved', () => {
+  const dataDir = tempDir();
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  const seen = reading({ checkedAt: '2026-12-03T07:00:00.000Z' });
+  ledger.save([seen]);
+  ledger.save([reading({ checkedAt: '2026-12-03T08:00:00.000Z', used: 5 })]);
+  ledger.save([seen]);
+  ledger.save([seen]);
+  assert.equal(ledger.history('codex', '5h').length, 2);
+  ledger.close();
 });
 
 // ---- Probing the real tools ----
@@ -206,13 +240,36 @@ test('refresh stores what Codex reports; agents that report nothing have no read
   assert.deepEqual(byId.opencode.capacity, { agentId: 'opencode', remainingPercent: null, source: 'none' });
 });
 
+test('an unreadable session log is skipped and the next one is used', () => {
+  const home = tempDir();
+  const day = path.join(home, 'sessions/2026/12/02');
+  fs.mkdirSync(day, { recursive: true });
+  fs.writeFileSync(path.join(day, 'rollout-a.jsonl'), CODEX_LOG_LINE + '\n');
+  // Listed first (newest name) but gone by the time it is opened.
+  fs.symlinkSync(path.join(day, 'missing'), path.join(day, 'rollout-z.jsonl'));
+  assert.deepEqual(readCodexLog(home).map(r => [r.window, r.used]), [['5h', 9], ['week', 1]]);
+});
+
+test('a fallback log reading older than the latest live one is not stored again', async () => {
+  const dataDir = tempDir();
+  const codexHome = tempDir();
+  fs.mkdirSync(path.join(codexHome, 'sessions/2026/12/02'), { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'sessions/2026/12/02/rollout-x.jsonl'), CODEX_LOG_LINE + '\n');
+  const failing = { rpc: fakeAppServer(new Error('no')).rpc, now: () => NOW };
+  await refreshUsage({ dataDir, codexHome }, failing);
+  await refreshUsage({ dataDir, codexHome }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW });
+  await refreshUsage({ dataDir, codexHome }, failing);
+  await refreshUsage({ dataDir, codexHome }, failing);
+  assert.equal(new UsageLedger(dataDir, () => NOW).history('codex', '5h').length, 2);
+});
+
 test('when the app server fails, refresh falls back to the Codex session log', async () => {
   const dataDir = tempDir();
   const codexHome = tempDir();
   fs.mkdirSync(path.join(codexHome, 'sessions/2026/12/02'), { recursive: true });
   fs.writeFileSync(path.join(codexHome, 'sessions/2026/12/02/rollout-x.jsonl'), CODEX_LOG_LINE + '\n');
   await refreshUsage({ dataDir, codexHome }, { rpc: fakeAppServer(new Error('no')).rpc, now: () => NOW });
-  assert.deepEqual(new UsageLedger(dataDir).latest('codex').map(r => [r.window, r.used]), [['5h', 9], ['week', 1]]);
+  assert.deepEqual(new UsageLedger(dataDir, () => NOW).latest('codex').map(r => [r.window, r.used]), [['5h', 9], ['week', 1]]);
 });
 
 test('remainingCapacity reads stored snapshots without starting any tool', async () => {
@@ -264,14 +321,21 @@ test('acp usage --statusline stores Claude Code readings and prints a short line
   const result = await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW, stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
   assert.equal(result.exitCode, 0);
   assert.equal(result.output, 'Claude 5h 24% · week 41%');
-  assert.deepEqual(new UsageLedger(dataDir).latest('claude').map(r => [r.window, r.used, r.source]), [['5h', 23.5, 'reported'], ['week', 41.2, 'reported']]);
+  assert.deepEqual(new UsageLedger(dataDir, () => NOW).latest('claude').map(r => [r.window, r.used, r.source]), [['5h', 23.5, 'reported'], ['week', 41.2, 'reported']]);
+});
+
+test('acp usage --statusline still prints when the readings cannot be stored', async () => {
+  const notADir = path.join(tempDir(), 'file');
+  fs.writeFileSync(notADir, '');
+  const result = await runUsageCommand('usage:show', ['--statusline'], { dataDir: notADir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW, stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
+  assert.deepEqual(result, { output: 'Claude 5h 24% · week 41%', exitCode: 0 });
 });
 
 test('acp usage --statusline with no plan reading prints nothing and stores nothing', async () => {
   const dataDir = tempDir();
   const result = await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW, stdin: async () => '{"model":{}}' });
   assert.deepEqual(result, { output: '', exitCode: 0 });
-  assert.deepEqual(new UsageLedger(dataDir).latest('claude'), []);
+  assert.deepEqual(new UsageLedger(dataDir, () => NOW).latest('claude'), []);
 });
 
 test('until Claude Code has reported, the table says how to get its real numbers', async () => {

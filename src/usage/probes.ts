@@ -124,7 +124,11 @@ export function readCodexLog(codexHome: string): UsageReading[] {
   // A session started earlier can still be running and writing, so the last
   // reading of each of the newest few files is compared by its own time.
   for (const file of newestLogs(path.join(codexHome, 'sessions'), 5)) {
-    for (const line of tail(file).split('\n').reverse()) {
+    let text: string;
+    // A log can vanish or be unreadable between listing and reading; the
+    // others may still hold a reading.
+    try { text = tail(file); } catch { continue; }
+    for (const line of text.split('\n').reverse()) {
       // Cheap test first: most lines are long transcripts.
       if (!line.includes('"rate_limits"')) continue;
       const readings = codexLogReadings(line);

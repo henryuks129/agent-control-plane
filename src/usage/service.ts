@@ -20,11 +20,10 @@ export async function refreshUsage(where: { dataDir: string; codexHome?: string 
   // plan limits at all. So only Codex is asked here.
   let codex = await probeCodex(deps);
   if (!codex.length) codex = readCodexLog(where.codexHome ?? defaultCodexHome());
-  const ledger = new UsageLedger(where.dataDir);
+  // The ledger stores a log reading it already holds only once.
+  const ledger = new UsageLedger(where.dataDir, deps.now);
   try {
-    // A log reading already stored is not stored again with the same time.
-    const known = new Set(ledger.latest('codex').map(reading => `${reading.window}@${reading.checkedAt}`));
-    ledger.save(codex.filter(reading => !known.has(`${reading.window}@${reading.checkedAt}`)));
+    ledger.save(codex);
   } finally {
     ledger.close();
   }
@@ -33,7 +32,7 @@ export async function refreshUsage(where: { dataDir: string; codexHome?: string 
 
 export function usageReport(where: { dataDir: string; now?: Date }): UsageReport {
   const now = where.now ?? new Date();
-  const ledger = new UsageLedger(where.dataDir);
+  const ledger = new UsageLedger(where.dataDir, () => now);
   try {
     return {
       checkedAt: now.toISOString(),
@@ -54,7 +53,7 @@ export function usageReport(where: { dataDir: string; now?: Date }): UsageReport
  */
 export function remainingCapacity(agentId: string, where: { dataDir: string; now?: Date }): Capacity {
   const now = where.now ?? new Date();
-  const ledger = new UsageLedger(where.dataDir);
+  const ledger = new UsageLedger(where.dataDir, () => now);
   try {
     return capacityFrom(agentId, ledger.latest(agentId), now);
   } finally {

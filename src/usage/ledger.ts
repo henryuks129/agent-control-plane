@@ -17,36 +17,51 @@ const KEEP_DAYS = 30;
 export class UsageLedger {
   private db: DatabaseSync;
 
-  constructor(dataDir: string) {
+  // The clock is passed in so retention follows the same time as the
+  // readings: the caller's `now`, not whatever day the code happens to run.
+  constructor(dataDir: string, private now: () => Date = () => new Date()) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agent_usage (id INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,window_name TEXT NOT NULL,window_minutes INTEGER NOT NULL,used REAL NOT NULL,limit_value REAL,unit TEXT NOT NULL,resets_at TEXT,source TEXT NOT NULL,origin TEXT NOT NULL,plan TEXT,checked_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_agent_usage ON agent_usage(agent_id,window_name,checked_at DESC);
     `);
+    this.prune();
   }
+
+  private cutoff(): string { return new Date(this.now().getTime() - KEEP_DAYS * 86_400_000).toISOString(); }
+
+  /** Drops readings past the kept month. Reads also skip them, so a store nobody writes to never serves them. */
+  prune(): void { this.db.prepare('DELETE FROM agent_usage WHERE checked_at < ?').run(this.cutoff()); }
 
   close(): void { this.db.close(); }
 
+  /**
+   * Stores each reading once. The same observation (agent, window, source and
+   * time) can come back many times, for example the Codex log fallback
+   * returning the same line on every refresh, and is kept only the first time.
+   * A check rather than a unique index, so a store that already holds
+   * duplicates still opens.
+   */
   save(readings: UsageReading[]): void {
-    const insert = this.db.prepare('INSERT INTO agent_usage(agent_id,window_name,window_minutes,used,limit_value,unit,resets_at,source,origin,plan,checked_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
-    for (const r of readings) insert.run(r.agentId, r.window, r.windowMinutes, r.used, r.limit, r.unit, r.resetsAt ?? null, r.source, r.from, r.plan ?? null, r.checkedAt);
-    const cutoff = new Date(Date.now() - KEEP_DAYS * 86_400_000).toISOString();
-    this.db.prepare('DELETE FROM agent_usage WHERE checked_at < ?').run(cutoff);
+    const insert = this.db.prepare(`INSERT INTO agent_usage(agent_id,window_name,window_minutes,used,limit_value,unit,resets_at,source,origin,plan,checked_at)
+      SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM agent_usage WHERE agent_id=? AND window_name=? AND origin=? AND checked_at=?)`);
+    for (const r of readings) insert.run(r.agentId, r.window, r.windowMinutes, r.used, r.limit, r.unit, r.resetsAt ?? null, r.source, r.from, r.plan ?? null, r.checkedAt, r.agentId, r.window, r.from, r.checkedAt);
+    this.prune();
   }
 
   /** The newest reading of each window for one agent, shortest window first. */
   latest(agentId: string): UsageReading[] {
     const rows = this.db.prepare(`
-      SELECT * FROM agent_usage u WHERE agent_id=? AND id=(
+      SELECT * FROM agent_usage u WHERE agent_id=? AND checked_at>=? AND id=(
         SELECT id FROM agent_usage WHERE agent_id=u.agent_id AND window_name=u.window_name ORDER BY checked_at DESC, id DESC LIMIT 1)
-      ORDER BY window_minutes`).all(agentId);
+      ORDER BY window_minutes`).all(agentId, this.cutoff());
     return rows.map(row => this.reading(row as Record<string, unknown>));
   }
 
   /** Every kept reading of one window, newest first. */
   history(agentId: string, window: string): UsageReading[] {
-    return this.db.prepare('SELECT * FROM agent_usage WHERE agent_id=? AND window_name=? ORDER BY checked_at DESC, id DESC').all(agentId, window).map(row => this.reading(row as Record<string, unknown>));
+    return this.db.prepare('SELECT * FROM agent_usage WHERE agent_id=? AND window_name=? AND checked_at>=? ORDER BY checked_at DESC, id DESC').all(agentId, window, this.cutoff()).map(row => this.reading(row as Record<string, unknown>));
   }
 
   private reading(row: Record<string, unknown>): UsageReading {

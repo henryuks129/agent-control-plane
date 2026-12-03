@@ -72,8 +72,13 @@ export async function runUsageCommand(
     let readings: UsageReading[] = [];
     try { readings = claudeStatusLineReadings(JSON.parse(await (deps.stdin ?? readStdin)()), now); } catch { /* not JSON */ }
     if (!readings.length) return { output: '', exitCode: 0 };
-    const ledger = new UsageLedger(where.dataDir);
-    try { ledger.save(readings); } finally { ledger.close(); }
+    try {
+      const ledger = new UsageLedger(where.dataDir, () => now);
+      try { ledger.save(readings); } finally { ledger.close(); }
+    } catch {
+      // Storage failing (a full disk, a data folder that is not a folder)
+      // loses this reading, but the status line still shows it.
+    }
     return { output: `Claude ${readings.map(reading => `${reading.window} ${percent(reading.used)}`).join(' · ')}`, exitCode: 0 };
   }
 
