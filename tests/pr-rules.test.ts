@@ -165,3 +165,44 @@ test('sweep asks conflicting outsiders to rebase, and writes nothing in a dry ru
     assert.deepEqual(fake.writes, dryRun ? [] : ['label #7', 'comment #7']);
   }
 });
+
+test('a feature is a pull request whose title starts with feat', () => {
+  for (const title of ['feat: add x', 'feat(ui): add x', 'feat!: drop y', 'FEAT: shout']) {
+    assert.equal(rules.isFeatureTitle(title), true, title);
+  }
+  for (const title of ['fix: crash', 'docs: feature list', 'chore(feat): rename', 'feature: x', 'refactor: feat']) {
+    assert.equal(rules.isFeatureTitle(title), false, title);
+  }
+});
+
+test('feature pull requests are accepted only from the team', () => {
+  assert.equal(rules.outsideFeature('unvouched', 'feat: x'), true);
+  assert.equal(rules.outsideFeature('vouched', 'feat: x'), true);
+  assert.equal(rules.outsideFeature('denounced', 'feat: x'), true);
+  assert.equal(rules.outsideFeature('team', 'feat: x'), false);
+  assert.equal(rules.outsideFeature('bot', 'feat: x'), false);
+  assert.equal(rules.outsideFeature('unvouched', 'fix: x'), false);
+});
+
+test('labelVouch adds outside-feature to an outsider feature and only logs the close', async () => {
+  const lists = { team: new Set(['alice']), vouch: { vouched: new Set<string>(), denounced: new Set<string>() } };
+  const context = { repo: { owner: 'o', repo: 'r' }, payload: {} };
+  const logs: string[] = [];
+  const core = { info: (line: string) => logs.push(line), warning: (line: string) => logs.push(line) };
+  const run = async (login: string, title: string, current: string[] = []) => {
+    const fake = fakeGithub([]);
+    const issues = fake.github.rest.issues as Record<string, any>;
+    issues.listLabelsOnIssue = async () => ({ data: current.map((name) => ({ name })) });
+    issues.removeLabel = async ({ name }: { name: string }) => { fake.writes.push(`unlabel ${name}`); return { data: {} }; };
+    issues.addLabels = async ({ labels }: { labels: string[] }) => { fake.writes.push(`label ${labels.join(',')}`); return { data: {} }; };
+    await rules.labelVouch({ github: fake.github, context, core, lists, number: 5, login, title });
+    return fake.writes;
+  };
+
+  assert.deepEqual(await run('stranger', 'feat: new page'), ['label vouch:unvouched', 'label outside-feature']);
+  assert.ok(logs.some((line) => line.startsWith('[dry run] would close #5')), logs.join('\n'));
+  assert.deepEqual(await run('stranger', 'fix: crash'), ['label vouch:unvouched']);
+  // Retitled from feat to fix: the label comes off.
+  assert.deepEqual(await run('stranger', 'fix: crash', ['vouch:unvouched', 'outside-feature']), ['unlabel outside-feature']);
+  assert.deepEqual(await run('alice', 'feat: new page'), ['label vouch:trusted']);
+});

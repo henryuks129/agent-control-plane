@@ -19,64 +19,60 @@ function fakeTools(table: Record<string, CommandResult>): CommandRunner {
 // ---- Reading each tool's sign-in status ----
 
 test('Claude Code signed in reports the plan and never the email or organisation', () => {
-  const status = agentById('claude')!.parseStatus(CLAUDE_IN);
+  const status = agentById('claude')!.parseStatus!(CLAUDE_IN);
   assert.deepEqual(status, { signedIn: true, detail: 'Claude Pro plan' });
 });
 
 test('Claude Code signed out is reported as not signed in', () => {
-  assert.equal(agentById('claude')!.parseStatus(CLAUDE_OUT).signedIn, false);
+  assert.equal(agentById('claude')!.parseStatus!(CLAUDE_OUT).signedIn, false);
 });
 
 test('Claude Code output that is not JSON falls back to reading the words', () => {
-  assert.equal(agentById('claude')!.parseStatus('Not logged in. Run claude auth login.').signedIn, false);
-  assert.equal(agentById('claude')!.parseStatus('Logged in as someone').signedIn, true);
+  assert.equal(agentById('claude')!.parseStatus!('Not logged in. Run claude auth login.').signedIn, false);
+  assert.equal(agentById('claude')!.parseStatus!('Logged in as someone').signedIn, true);
 });
 
 test('Codex reports how it is signed in', () => {
-  assert.deepEqual(agentById('codex')!.parseStatus('Logged in using ChatGPT\n'), { signedIn: true, detail: 'Signed in with ChatGPT' });
-  assert.equal(agentById('codex')!.parseStatus('Not logged in\n').signedIn, false);
+  assert.deepEqual(agentById('codex')!.parseStatus!('Logged in using ChatGPT\n'), { signedIn: true, detail: 'with ChatGPT' });
+  assert.equal(agentById('codex')!.parseStatus!('Not logged in\n').signedIn, false);
 });
 
 test('OpenCode lists the providers it has keys for, without the keys', () => {
-  assert.deepEqual(agentById('opencode')!.parseStatus(OPENCODE_LIST), { signedIn: true, detail: '3 providers: Cloudflare Workers AI, Nvidia, Z.AI' });
-  assert.equal(agentById('opencode')!.parseStatus('').signedIn, false);
+  assert.deepEqual(agentById('opencode')!.parseStatus!(OPENCODE_LIST), { signedIn: true, detail: '3 providers: Cloudflare Workers AI, Nvidia, Z.AI' });
+  assert.equal(agentById('opencode')!.parseStatus!('').signedIn, false);
 });
 
 test('OpenCode 1.19 lists providers as bullet lines, and the header and count are not providers', () => {
   const list = '\u001b[0m\n┌  Credentials \u001b[90m~/.local/share/opencode/auth.json\n│\n●  Nvidia \u001b[90mapi\n│\n●  Cloudflare Workers AI \u001b[90mapi\n│\n└  2 credentials\n';
-  assert.deepEqual(agentById('opencode')!.parseStatus(list), { signedIn: true, detail: '2 providers: Nvidia, Cloudflare Workers AI' });
-  assert.equal(agentById('opencode')!.parseStatus('┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n').signedIn, false);
+  assert.deepEqual(agentById('opencode')!.parseStatus!(list), { signedIn: true, detail: '2 providers: Nvidia, Cloudflare Workers AI' });
+  assert.equal(agentById('opencode')!.parseStatus!('┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n').signedIn, false);
 });
 
 test('OpenCode 1.19 on Windows draws its bullets and lines with plainer characters, read the same way', () => {
   // Captured from `opencode auth list` 1.19.6 on Windows 11, read through a pipe as ACP reads it.
   const list = '\u001b[0m\r\nT  Credentials \u001b[90m~\\.local\\share\\opencode\\auth.json\r\n|\r\n•  OpenCode \u001b[90mapi\r\n|\r\n—  1 credentials\r\n';
-  assert.deepEqual(agentById('opencode')!.parseStatus(list), { signedIn: true, detail: '1 provider: OpenCode' });
-  assert.equal(agentById('opencode')!.parseStatus('T  Credentials ~\\.local\\share\\opencode\\auth.json\r\n|\r\n—  0 credentials\r\n').signedIn, false);
+  assert.deepEqual(agentById('opencode')!.parseStatus!(list), { signedIn: true, detail: '1 provider: OpenCode' });
+  assert.equal(agentById('opencode')!.parseStatus!('T  Credentials ~\\.local\\share\\opencode\\auth.json\r\n|\r\n—  0 credentials\r\n').signedIn, false);
 });
 
 test('OpenCode output with colour codes is read the same way', () => {
   const coloured = '\u001b[1mNvidia\u001b[0m                 Nvidia                      \u001b[32mstored\u001b[0m\n';
-  assert.deepEqual(agentById('opencode')!.parseStatus(coloured), { signedIn: true, detail: '1 provider: Nvidia' });
+  assert.deepEqual(agentById('opencode')!.parseStatus!(coloured), { signedIn: true, detail: '1 provider: Nvidia' });
 });
 
 // ---- Finding the agents on this computer ----
-
-test('the three supported agents are known, in a fixed order', () => {
-  assert.deepEqual(AGENTS.map(agent => agent.id), ['claude', 'codex', 'opencode']);
-});
 
 test('an installed, signed-in agent is listed with its version', async () => {
   const agents = await listAgents(fakeTools({
     'claude --version': ok('2.1.190 (Claude Code)\n'),
     'claude auth status': ok(CLAUDE_IN),
   }));
-  assert.deepEqual(agents[0], { id: 'claude', name: 'Claude Code', installed: true, version: '2.1.190', signedIn: true, detail: 'Claude Pro plan' });
+  assert.deepEqual(agents[0], { id: 'claude', name: 'Claude Code', installed: true, version: '2.1.190', signedIn: true, ready: true, detail: 'Claude Pro plan' });
 });
 
 test('a tool that is not on this computer is listed as not installed, with how to get it', async () => {
   const agents = await listAgents(fakeTools({}));
-  assert.equal(agents.length, 3);
+  assert.equal(agents.length, AGENTS.length);
   assert.deepEqual({ installed: agents[1].installed, signedIn: agents[1].signedIn }, { installed: false, signedIn: false });
   assert.match(agents[1].next ?? '', /install/i);
 });
@@ -84,7 +80,7 @@ test('a tool that is not on this computer is listed as not installed, with how t
 test('an installed tool that is signed out says which command signs it in', async () => {
   const agents = await listAgents(fakeTools({ 'codex --version': ok('codex-cli 0.160.0\n'), 'codex login status': { code: 1, stdout: '', stderr: 'Not logged in\n', missing: false } }));
   const codex = agents.find(agent => agent.id === 'codex')!;
-  assert.deepEqual({ installed: codex.installed, version: codex.version, signedIn: codex.signedIn, next: codex.next }, { installed: true, version: '0.160.0', signedIn: false, next: 'Run: codex login' });
+  assert.deepEqual({ installed: codex.installed, version: codex.version, signedIn: codex.signedIn, next: codex.next }, { installed: true, version: '0.160.0', signedIn: false, next: 'run acp connect codex (it opens codex login)' });
 });
 
 // ---- Starting an agent ----
@@ -160,7 +156,7 @@ test('an agent that is signed out is not started, and the message says how to si
   const calls: Array<{ args: string[]; cwd?: string; input?: string; timeoutMs?: number }> = [];
   await assert.rejects(
     runAgent({ root, worktreeDir: path.join(root, 'worktrees'), dataDir: root, agentId: 'codex', request: 'x', mode: 'ask', files: [], runId: 'run-2' }, { run: fakeCodex(calls, false) }),
-    /Codex is not signed in\. Run: codex login/,
+    /Codex is not signed in\. Run acp connect codex \(it opens codex login\)/,
   );
   assert.equal(calls.length, 0);
 });
@@ -168,7 +164,7 @@ test('an agent that is signed out is not started, and the message says how to si
 test('an unknown agent name lists the ones ACP supports', async () => {
   await assert.rejects(
     runAgent({ root: '.', worktreeDir: '.', dataDir: '.', agentId: 'gpt', request: 'x', mode: 'ask', files: [], runId: 'r' }, { run: fakeTools({}) }),
-    /Unknown agent "gpt"\. Use one of: claude, codex, opencode/,
+    /Unknown agent "gpt"\. Use one of: claude, codex, opencode, antigravity, gemini, qwen, amp, kiro, copilot, cline, goose, pi, aider, grok/,
   );
 });
 
@@ -179,9 +175,9 @@ const here = { root: '.', worktreeDir: './worktrees', dataDir: './.data' };
 test('agents:list shows each agent, its sign-in and what to do next', async () => {
   const result = await runAgentsCommand('agents:list', [], here, { run: fakeTools({ 'claude --version': ok('2.1.190 (Claude Code)'), 'claude auth status': ok(CLAUDE_IN), 'codex --version': ok('codex-cli 0.160.0'), 'codex login status': ok('Not logged in') }) });
   assert.equal(result.exitCode, 0);
-  assert.match(result.output, /claude\s+Claude Code\s+2\.1\.190\s+ready\s+Claude Pro plan/);
-  assert.match(result.output, /codex\s+Codex\s+0\.160\.0\s+signed out\s+Run: codex login/);
-  assert.match(result.output, /opencode\s+OpenCode\s+-\s+not installed/);
+  assert.match(result.output, /Claude Code \(claude\) 2\.1\.190\n  Installed  yes\n  Signed in  yes, Claude Pro plan/);
+  assert.match(result.output, /Codex \(codex\) 0\.160\.0\n[\s\S]*?To fix     run acp connect codex/);
+  assert.match(result.output, /OpenCode \(opencode\)\n  Installed  no/);
   assert.doesNotMatch(result.output, /person@example\.com|Private Org/);
 });
 
@@ -222,7 +218,7 @@ test('when a tool says it is signed in but the run is refused, the user is told 
   };
   const result = await runAgentsCommand('agents:run', ['claude', 'Say hi'], { root, worktreeDir: path.join(root, 'worktrees'), dataDir: root }, { run: refused });
   assert.equal(result.exitCode, 1);
-  assert.match(result.output, /Claude Code's sign-in was refused\. Sign in again with: claude auth login/);
+  assert.match(result.output, /Claude Code's sign-in was refused\. Sign in again with: acp connect claude --again/);
 });
 
 test('an ordinary failure is not mistaken for a sign-in problem', async () => {

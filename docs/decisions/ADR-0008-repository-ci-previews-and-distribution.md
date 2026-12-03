@@ -54,6 +54,14 @@ your branch → pull request → dev → pull request → main
   a conflict window to people outside the team. The limits only log until
   the repository variable `PR_LIMITS_ENFORCE` is `true`. CONTRIBUTING.md
   ("Who merges", "How pull requests are triaged") has the details.
+- Feature pull requests are accepted only from the team; anyone may send
+  bug fixes, and feature ideas start as issues. A `feat` pull request from
+  outside the team is labelled `outside-feature` (not closed automatically
+  yet). CONTRIBUTING.md ("What we accept from outside the team") defines a
+  feature and a bug fix.
+- CodeRabbit (`.coderabbit.yaml`) and GitHub Copilot (the "Copilot review"
+  ruleset) review pull requests into `dev` and `main` as advisors. Neither
+  approves, requests changes, or is a required check.
 - Merge methods: pull requests into `dev` are squashed (one commit each, a
   straight-line history). `dev` into `main` uses a merge commit, so the two
   branches keep the same commits and never drift apart.

@@ -9,6 +9,7 @@ import { UsageLedger } from '../src/usage/ledger.js';
 import { probeCodex, readCodexLog, type RpcSession } from '../src/usage/probes.js';
 import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/service.js';
 import { runUsageCommand } from '../src/usage/cli.js';
+import { AGENTS } from '../src/providers/registry.js';
 
 // Real readings, copied from the tools on a maintainer's computer. Account
 // ids in them were replaced: the point of several tests is that ACP drops them.
@@ -193,7 +194,12 @@ test('refresh stores what Codex reports; agents that report nothing have no read
   await refreshUsage({ dataDir, codexHome: tempDir() }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW });
   const report = usageReport({ dataDir, now: NOW });
   const byId = Object.fromEntries(report.agents.map(agent => [agent.id, agent]));
-  assert.deepEqual(report.agents.map(agent => agent.id), ['claude', 'codex', 'opencode']);
+  // Every registered agent is listed, in registry order, whether or not it reports.
+  assert.deepEqual(report.agents.map(agent => agent.id), AGENTS.map(agent => agent.id));
+  for (const agent of AGENTS.filter(agent => agent.id !== 'codex')) {
+    assert.deepEqual(byId[agent.id].readings, [], agent.id);
+    assert.deepEqual(byId[agent.id].capacity, { agentId: agent.id, remainingPercent: null, source: 'none' }, agent.id);
+  }
   assert.deepEqual(byId.codex.readings.map(r => [r.window, r.source]), [['5h', 'reported'], ['week', 'reported']]);
   assert.equal(byId.codex.capacity.remainingPercent, 98);
   assert.deepEqual(byId.opencode.readings, []);
@@ -233,6 +239,10 @@ test('acp usage prints a plain table with the source of each number', async () =
   assert.match(result.output, /^Codex\s+week\s+0%\s+100%\s+in 6d 23h\s+reported by Codex/m);
   assert.match(result.output, /^Claude Code\s+-\s+-\s+-\s+-\s+no reading yet/m);
   assert.match(result.output, /^OpenCode\s+-\s+-\s+-\s+-\s+OpenCode does not report plan limits/m);
+  // Agents with no reading of their own say so plainly instead of failing or guessing.
+  for (const agent of AGENTS.filter(agent => !['claude', 'codex', 'opencode'].includes(agent.id))) {
+    assert.match(result.output, new RegExp(`^${agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+-\\s+-\\s+-\\s+-\\s+not reported$`, 'm'), agent.id);
+  }
   assert.doesNotMatch(result.output, /runs?\b.*ACP|estimat/i, 'nothing ACP counted itself is shown as usage');
 });
 
@@ -284,7 +294,7 @@ test('the server gives the same report at /api/usage, from stored readings', asy
   try {
     const { port } = server.address() as { port: number };
     const report = await (await fetch(`http://127.0.0.1:${port}/api/usage`)).json() as { agents: Array<{ id: string; readings: Array<{ used: number; source: string }> }> };
-    assert.deepEqual(report.agents.map(agent => agent.id), ['claude', 'codex', 'opencode']);
+    assert.deepEqual(report.agents.map(agent => agent.id), AGENTS.map(agent => agent.id));
     assert.deepEqual(report.agents[0].readings.map(r => [r.used, r.source]), [[23.5, 'reported'], [41.2, 'reported']]);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));

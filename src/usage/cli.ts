@@ -34,6 +34,8 @@ function row(name: string, reading: UsageReading, now: Date): string[] {
 
 // What to say for an agent with no reading. ACP shows no number it did not
 // get from the agent, so the row says why there is none and how to get one.
+// Agents not named here have no known way to report their plan, so they are
+// listed as "not reported" rather than left out or guessed.
 const NO_READING: Record<string, string> = {
   claude: "no reading yet: Claude Code reports its plan only to its status line; set Claude Code's statusLine command to: acp usage --statusline",
   codex: 'no reading yet: Codex did not answer; check it is signed in with: codex login status',
@@ -43,7 +45,7 @@ const NO_READING: Record<string, string> = {
 export function renderTable(report: UsageReport, now: Date): string {
   const rows = [['AGENT', 'WINDOW', 'USED', 'LEFT', 'RESETS', 'SOURCE'], ...report.agents.flatMap(agent => agent.readings.length
     ? agent.readings.map(reading => row(agent.name, reading, now))
-    : [[agent.name, '-', '-', '-', '-', NO_READING[agent.id] ?? 'no reading yet']])];
+    : [[agent.name, '-', '-', '-', '-', NO_READING[agent.id] ?? 'not reported']])];
   const widths = rows[0].map((_, column) => Math.max(...rows.map(cells => cells[column].length)));
   return rows.map(cells => cells.map((cell, column) => (column < cells.length - 1 ? cell.padEnd(widths[column] + 2) : cell)).join('').trimEnd()).join('\n');
 }

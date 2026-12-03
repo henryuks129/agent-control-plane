@@ -10,7 +10,7 @@ import { runImportCommand } from '../skills/cli.js';
 import { serve } from '../mcp/server.js';
 import { runRunsCommand } from '../providers/runs-cli.js';
 import { runAgentsCommand } from '../providers/cli.js';
-import { runCommand } from '../providers/detect.js';
+import { runCommand, runInteractive } from '../providers/detect.js';
 import { resolveCommand, usage as commandList } from './command.js';
 
 const VERSION='0.3.1';
@@ -28,7 +28,7 @@ if(command.startsWith('skills:')||command==='design:check'){const result=runDesi
 if(command.startsWith('import:')){const result=runImportCommand(args,{home:os.homedir(),root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Routing reads the plan readings `acp usage` stored. Loaded only for a run, so
 // listing agents does not open the database.
-if(command.startsWith('agents:')){const config=loadConfig();const usage=command==='agents:run'?(await import('../usage/service.js')).storedUsage(config.dataDir):undefined;const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,say:line=>console.log(line),usage});console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('agents:')){const config=loadConfig();const usage=command==='agents:run'?(await import('../usage/service.js')).storedUsage(config.dataDir):undefined;const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,interactive:runInteractive,say:line=>console.log(line),usage});console.log(result.output);process.exit(result.exitCode)}
 // Usage opens only its own tables, not the task engine.
 if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:loadConfig().dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}

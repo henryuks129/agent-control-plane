@@ -26,6 +26,33 @@ To run the dashboard: `acp start`, then open
 <http://127.0.0.1:4317>. To run it in Docker, follow
 [docs/guides/docker.md](docs/guides/docker.md).
 
+## What we accept from outside the team
+
+**ACP does not accept feature pull requests from people outside the team.**
+Bug fixes are welcome from anyone. If you have an idea for a feature, open an
+issue and describe the problem it solves; the team decides whether and how to
+build it. The team is everyone with write access, listed in
+[.github/TRIAGE_EXEMPTIONS.td](.github/TRIAGE_EXEMPTIONS.td). Being on the
+vouch list does not change this.
+
+- **A bug fix** makes ACP do what it already claims to do: the README, the
+  docs, the CLI help, or a test describe the behaviour, and ACP does
+  something else. It adds no new command, option, setting, screen or
+  integration. Title it `fix: …`, and include a test that fails without
+  your fix.
+- **A feature** adds something ACP does not do yet, or changes what it is
+  meant to do: a new command, option, setting, screen, provider, agent or
+  integration, or a change to how an existing one behaves on purpose. Title
+  it `feat: …`.
+- **Not sure?** Open an issue first and ask. Documentation fixes, typo fixes
+  and test-only changes are welcome from anyone and are not features.
+
+A pull request from outside the team whose title starts with `feat` is
+labelled `outside-feature` (see [How pull requests are triaged](#how-pull-requests-are-triaged)).
+A team member may close it with a pointer to an issue. Do not retitle a
+feature as a fix to get past the label; the team reads the change, not only
+the title.
+
 ## How a change reaches users
 
 ```text
@@ -60,6 +87,11 @@ whether it *should*.
   welcome and encouraged, but none is required. The maintainer is asked for
   a review automatically ([.github/CODEOWNERS](.github/CODEOWNERS)); that is
   a request, not a gate.
+- **Automated reviewers.** CodeRabbit ([.coderabbit.yaml](.coderabbit.yaml))
+  and GitHub Copilot review pull requests into `dev` and `main`. Their
+  comments are advice: they never approve or request changes, and neither
+  is a required check. They are asked to label each finding as evidence or
+  opinion; treat opinion as optional.
 - `dev` and `main` cannot be deleted or force-pushed. `dev` takes squash
   merges only and `main` takes merge commits only.
 
@@ -73,6 +105,11 @@ The labels do not block a merge.
   else; `vouch:denounced` for accounts the vouch list denounces. A team
   member vouches for someone by adding them to `VOUCHED.td` in a pull
   request. Comment `/recheck-vouch` on a pull request to relabel it.
+- **Features from outside the team.** A pull request whose title starts
+  with `feat` (`feat:`, `feat(scope):`, `feat!:`) from anyone not on the
+  team, vouched or not, gets `outside-feature`. Renaming the pull request
+  updates the label. Nothing is closed automatically yet; the workflow only
+  logs that it would close it.
 - **How big it is.** `size:XS` (under 10 changed lines) through `size:XXL`
   (1,000 or more). Test files are not counted unless the pull request only
   changes tests, so adding tests never makes a change look bigger.
