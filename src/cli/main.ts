@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import type { Checkpoint, Task } from '../core/types.js';
 import { loadConfig } from '../core/config.js';
 import { runMemoryCommand } from '../memory/cli.js';
 import { runDesignCommand } from '../design/cli.js';
+import { runImportCommand } from '../skills/cli.js';
 import { serve } from '../mcp/server.js';
 import { runRunsCommand } from '../providers/runs-cli.js';
 import { runAgentsCommand } from '../providers/cli.js';
@@ -22,8 +24,12 @@ if(command.startsWith('memory:')){const result=runMemoryCommand(command,args,{ro
 // Agent commands start the user's own tools; they also need no database and no model key.
 // Skill commands only read the shipped skills and this project's settings.
 if(command.startsWith('skills:')||command==='design:check'){const result=runDesignCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
+// Import only reads the other agents' files and writes inside .acp/.
+if(command.startsWith('import:')){const result=runImportCommand(args,{home:os.homedir(),root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('agents:')){const config=loadConfig();const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,interactive:runInteractive,say:line=>console.log(line)});console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
+// Session commands need the database, but not the orchestrator or a model key.
+if(command.startsWith('sessions:')){const config=loadConfig();const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.
 if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:loadConfig().dataDir});process.exit(0)}
 // The commands above only read and write files, so they finish before the

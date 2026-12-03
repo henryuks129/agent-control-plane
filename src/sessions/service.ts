@@ -1,0 +1,240 @@
+// What can be done with sessions. The commands and the server API both call
+// these, so a session behaves the same however it is reached.
+
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import { promisify } from 'node:util';
+import { GitManager } from '../git/worktrees.js';
+import { agentStatus, type CommandRunner } from '../providers/detect.js';
+import { AGENTS, agentById, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
+
+const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
+import { SessionStore, type Session, type Turn } from './store.js';
+import { outputFile } from './worker.js';
+
+const exec = promisify(execFile);
+
+export interface SessionDeps {
+  run: CommandRunner;
+  /** Starts the background worker for the session's current turn and returns its process ID. */
+  startWorker(sessionId: string): number | undefined;
+  /** Ends a worker and the agent it started. */
+  stopProcess(pid: number): void;
+  isAlive(pid: number): boolean;
+}
+
+export interface Where {
+  /** The project's folder. */
+  root: string;
+  worktreeDir: string;
+  dataDir: string;
+  /** How many sessions may work at once. Defaults to `sessionLimit()`. */
+  limit?: number;
+}
+
+export interface NewSessionInput {
+  agent: string;
+  request: string;
+  name?: string;
+  mode: RunMode;
+  model?: string;
+  files?: string[];
+  timeoutMinutes?: number;
+}
+
+export const DEFAULT_SESSION_LIMIT = 3;
+
+/**
+ * How many sessions may work at the same time on this computer. Three by
+ * default: every session spends the same plan and rate limit, each agent
+ * holds several hundred MB of memory, and each ends in a branch the person
+ * must review (ADR-0009 §5).
+ */
+export function sessionLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number(env.ACP_SESSION_LIMIT);
+  return Number.isInteger(value) && value > 0 ? value : DEFAULT_SESSION_LIMIT;
+}
+
+const NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
+
+function withStore<T>(dataDir: string, work: (store: SessionStore) => T): T {
+  const store = new SessionStore(dataDir);
+  try {
+    return work(store);
+  } finally {
+    store.close();
+  }
+}
+
+/**
+ * The project a folder belongs to: the top of its Git repository, so a
+ * session started from a subfolder is still found from the project's root.
+ */
+export async function projectOf(root: string): Promise<string> {
+  try {
+    return (await exec('git', ['rev-parse', '--show-toplevel'], { cwd: root })).stdout.trim();
+  } catch {
+    throw new Error('This folder is not a Git repository, so sessions cannot have their own worktrees. Run this from your project folder.');
+  }
+}
+
+/** A session still marked working whose worker is gone will never finish: say so. */
+function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
+  for (const session of store.working()) {
+    if (session.pid !== undefined && !deps.isAlive(session.pid)) {
+      store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again");
+    }
+  }
+}
+
+/** A short name from the request's first words, so sessions are told apart at a glance. */
+function nameFrom(request: string, agent: string, taken: (name: string) => boolean): string {
+  const base = request.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 4).join('-').slice(0, 36).replace(/-+$/, '') || agent;
+  if (!taken(base)) return base;
+  for (let n = 2; ; n++) if (!taken(`${base}-${n}`)) return `${base}-${n}`;
+}
+
+function find(store: SessionStore, project: string, ref: string): Session {
+  const session = store.find(project, ref);
+  if (!session) {
+    const names = store.list(project).map(candidate => candidate.name);
+    throw new Error(`No session called "${ref}" in this project. Sessions: ${names.join(', ') || 'none'}`);
+  }
+  return session;
+}
+
+function launch(store: SessionStore, session: Session, deps: SessionDeps): Session {
+  const pid = deps.startWorker(session.id);
+  if (pid === undefined) store.needsYou(session.id, 'ACP could not start its background worker');
+  else store.setPid(session.id, pid);
+  return store.get(session.id)!;
+}
+
+export async function startSession(where: Where, input: NewSessionInput, deps: SessionDeps): Promise<Session> {
+  const agent = agentById(input.agent);
+  if (!agent) throw new Error(`Unknown agent "${input.agent}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
+  // A follow-up has to reach the same conversation, and only these tools'
+  // conversation IDs are read so far (see sessionTurnArgs).
+  if (!SESSION_AGENTS.includes(agent.id)) throw new Error(`Sessions work with ${SESSION_AGENTS.join(', ')} for now. Use acp run ${agent.id} for a single request.`);
+  const request = input.request.trim();
+  if (!request) throw new Error('A session needs a request.');
+  if (input.name !== undefined && !NAME.test(input.name)) throw new Error('A session name uses letters, digits and dashes, up to 40 characters.');
+  const project = await projectOf(where.root);
+  const limit = where.limit ?? sessionLimit();
+
+  // The quick refusals come first, so a refused session leaves no worktree.
+  withStore(where.dataDir, store => {
+    reconcile(store, deps);
+    store.checkRoom(limit);
+    if (input.name && store.nameTaken(project, input.name)) throw new Error(`A session called "${input.name}" already exists in this project.`);
+  });
+  const status = await agentStatus(agent, deps.run);
+  if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
+  // Ready, not only signed in: OpenCode's free models need no sign-in.
+  if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
+
+  // Time first, so ids sort by age; the random part keeps two started in the
+  // same millisecond apart.
+  const id = `s-${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
+  const base = (await exec('git', ['rev-parse', 'HEAD'], { cwd: project })).stdout.trim();
+  const worktree = await new GitManager(project, where.worktreeDir).ensureWorktree(`session-${id}`);
+  const branch = `acp/session-${id}`;
+
+  try {
+    return withStore(where.dataDir, store => {
+      const name = input.name ?? nameFrom(request, agent.id, candidate => store.nameTaken(project, candidate));
+      const session = store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.mode, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
+      return launch(store, session, deps);
+    });
+  } catch (error) {
+    // Another session took the last place or the name meanwhile. The
+    // worktree made for this one holds nothing yet, so it goes.
+    await exec('git', ['worktree', 'remove', '--force', worktree], { cwd: project }).catch(() => {});
+    await exec('git', ['branch', '-D', branch], { cwd: project }).catch(() => {});
+    throw error;
+  }
+}
+
+export async function sendFollowUp(where: Where, ref: string, text: string, deps: SessionDeps): Promise<Session> {
+  const message = text.trim();
+  if (!message) throw new Error('A follow-up needs a message.');
+  const project = await projectOf(where.root);
+  return withStore(where.dataDir, store => {
+    reconcile(store, deps);
+    const session = find(store, project, ref);
+    return launch(store, store.openTurn(session.id, message, where.limit ?? sessionLimit()), deps);
+  });
+}
+
+export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<Session> {
+  const project = await projectOf(where.root);
+  return withStore(where.dataDir, store => {
+    reconcile(store, deps);
+    const session = find(store, project, ref);
+    if (session.status !== 'working') throw new Error(`${session.name} is not working (${session.status}), so there is nothing to stop.`);
+    // Marked first, so whatever the worker writes while it ends cannot
+    // change the status back.
+    store.stop(session.id);
+    if (session.pid !== undefined) deps.stopProcess(session.pid);
+    return store.get(session.id)!;
+  });
+}
+
+export async function listSessions(where: Where, deps: Pick<SessionDeps, 'isAlive'>, options: { all?: boolean } = {}): Promise<Session[]> {
+  const project = options.all ? undefined : await projectOf(where.root);
+  return withStore(where.dataDir, store => {
+    reconcile(store, deps);
+    return store.list(project);
+  });
+}
+
+export async function showSession(where: Where, ref: string, deps: Pick<SessionDeps, 'isAlive'>): Promise<{ session: Session; turns: Turn[] }> {
+  const project = await projectOf(where.root);
+  return withStore(where.dataDir, store => {
+    reconcile(store, deps);
+    const session = find(store, project, ref);
+    return { session, turns: store.turns(session.id) };
+  });
+}
+
+/** The session's output from byte `from` on, and where to read from next time. */
+export function readOutput(dataDir: string, sessionId: string, from: number): { text: string; next: number } {
+  const file = outputFile(dataDir, sessionId);
+  if (!fs.existsSync(file)) return { text: '', next: from };
+  const size = fs.statSync(file).size;
+  if (from >= size) return { text: '', next: size };
+  const buffer = Buffer.alloc(size - from);
+  const handle = fs.openSync(file, 'r');
+  try {
+    fs.readSync(handle, buffer, 0, buffer.length, from);
+  } finally {
+    fs.closeSync(handle);
+  }
+  return { text: buffer.toString('utf8'), next: size };
+}
+
+/**
+ * Prints the session's output and keeps printing as it grows, until the
+ * current turn ends. Returns the session as it ended.
+ */
+export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Pick<SessionDeps, 'isAlive'> & { pollMs?: number }): Promise<Session> {
+  const project = await projectOf(where.root);
+  const id = withStore(where.dataDir, store => find(store, project, ref).id);
+  let offset = 0;
+  const drain = () => {
+    const { text, next } = readOutput(where.dataDir, id, offset);
+    if (text) write(text);
+    offset = next;
+  };
+  for (;;) {
+    drain();
+    const session = withStore(where.dataDir, store => { reconcile(store, deps); return store.get(id)!; });
+    if (session.status !== 'working') {
+      // The worker writes its last lines before it marks the turn ended.
+      drain();
+      return session;
+    }
+    await new Promise(resolve => setTimeout(resolve, deps.pollMs ?? 500));
+  }
+}

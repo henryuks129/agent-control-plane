@@ -22,7 +22,14 @@ export interface CommandResult {
 export type CommandRunner = (
   binary: string,
   args: string[],
-  options?: { cwd?: string; stream?: boolean; timeoutMs?: number; input?: string },
+  options?: {
+    cwd?: string;
+    stream?: boolean;
+    timeoutMs?: number;
+    input?: string;
+    /** Called with each piece of standard output as it arrives, for callers that show progress somewhere other than this terminal. */
+    onStdout?: (chunk: string) => void;
+  },
 ) => Promise<CommandResult>;
 
 export interface AgentStatus {
@@ -89,7 +96,9 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
       child.stdin.end(options.input);
     }
 
-    child.stdout!.on('data', chunk => { stdout += chunk; if (options.stream) process.stdout.write(chunk); });
+    // Decoded as a stream, so a character split across two pieces arrives whole.
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', chunk => { stdout += chunk; if (options.stream) process.stdout.write(chunk); options.onStdout?.(String(chunk)); });
     child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); });
     child.on('error', error => finish({ code: null, stdout, stderr: String(error), missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
