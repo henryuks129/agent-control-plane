@@ -48,6 +48,13 @@ test('OpenCode 1.19 lists providers as bullet lines, and the header and count ar
   assert.equal(agentById('opencode')!.parseStatus('┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n').signedIn, false);
 });
 
+test('OpenCode 1.19 on Windows draws its bullets and lines with plainer characters, read the same way', () => {
+  // Captured from `opencode auth list` 1.19.6 on Windows 11, read through a pipe as ACP reads it.
+  const list = '\u001b[0m\r\nT  Credentials \u001b[90m~\\.local\\share\\opencode\\auth.json\r\n|\r\n•  OpenCode \u001b[90mapi\r\n|\r\n—  1 credentials\r\n';
+  assert.deepEqual(agentById('opencode')!.parseStatus(list), { signedIn: true, detail: '1 provider: OpenCode' });
+  assert.equal(agentById('opencode')!.parseStatus('T  Credentials ~\\.local\\share\\opencode\\auth.json\r\n|\r\n—  0 credentials\r\n').signedIn, false);
+});
+
 test('OpenCode output with colour codes is read the same way', () => {
   const coloured = '\u001b[1mNvidia\u001b[0m                 Nvidia                      \u001b[32mstored\u001b[0m\n';
   assert.deepEqual(agentById('opencode')!.parseStatus(coloured), { signedIn: true, detail: '1 provider: Nvidia' });
