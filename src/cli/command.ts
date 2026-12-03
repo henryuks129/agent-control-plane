@@ -29,6 +29,7 @@ export const WORDS: readonly Word[] = [
   { word: 'proposals', name: 'memory:proposals', hint: '', about: 'Rules agents have proposed, waiting for you' },
   { word: 'accept', name: 'memory:accept', hint: '<name>', about: 'Accept a proposed rule' },
   { word: 'skills', name: 'skills:list', hint: '["<request>"]', about: 'Design skills, or which ones a request would get' },
+  { word: 'import', name: 'import:scan', hint: '[<name or id>...] [--link] [--yes]', about: 'Bring in skills and MCP servers from your other agents' },
   { word: 'check', name: 'design:check', hint: '<files...>', about: 'Look for design mistakes in these files' },
   { word: 'start', name: 'ui', hint: '', about: 'Start ACP and open it in the browser' },
   { word: 'mcp', name: 'mcp', hint: '', about: 'Run ACP as an MCP server for another agent' },
