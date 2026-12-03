@@ -831,8 +831,11 @@ checkpoints, proposals, sessions, the database) is lost with the computer
    knowledge needed. Drawback: the database file can be copied mid-write
    unless acp pauses or snapshots it.
 
-**Recommendation.** Option 1. Notes in a folder you pick (SB3) are already
-safe; backing up the database needs its own careful restore test.
+**Recommendation.** Option 1. Notes in a folder you pick (SB3) survive a
+wiped computer only if that folder is itself backed up (a synced cloud
+folder or a Git repository with a remote); a plain folder on the same
+computer is lost with it. Backing up the database needs its own careful
+restore test.
 
 **Depends on / affects.** Q2 (whether backup ever needs an account), SB5,
 ADR-0007 §4 storage choices (build order item 19).
@@ -1018,8 +1021,11 @@ be the date and title, or the title only.
 
 **Options.**
 1. **`Inbox/acp/`, files named by date then title** (e.g.
-   `2026-12-03 Login bug summary.md`). Benefit: sorts by time, no name
-   clashes. Drawback: longer names.
+   `2026-12-03 Login bug summary.md`). Benefit: sorts by time; fewer
+   clashes than title alone. Drawback: longer names, and two notes with the
+   same title on the same day still clash, so acp adds a short suffix
+   (`… summary 2.md`) or the time (`2026-12-03 1415 …`) instead of
+   overwriting.
 2. **`acp/`, files named by title.** Benefit: short. Drawback: two notes with
    the same title clash.
 3. **A folder and pattern you set.** Benefit: fits your system. Drawback: a
