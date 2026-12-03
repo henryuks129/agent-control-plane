@@ -290,3 +290,14 @@ test('the server gives the same report at /api/usage, from stored readings', asy
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test('routing gets the stored readings as a share from 0 to 1, or nothing when unknown', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const dataDir = tempDir();
+  await refreshUsage({ dataDir, codexHome: tempDir() }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW });
+  const usage = storedUsage(dataDir, () => NOW);
+  assert.equal(usage.remainingCapacity('codex'), 0.98);
+  assert.equal(usage.remainingCapacity('opencode'), undefined);
+  // A data folder that cannot be opened is "not known", never a crash in the middle of routing.
+  assert.equal(storedUsage(path.join(dataDir, 'acp.sqlite', 'no'), () => NOW).remainingCapacity('codex'), undefined);
+});

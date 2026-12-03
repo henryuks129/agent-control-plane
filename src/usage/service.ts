@@ -5,6 +5,7 @@
 // before every routing decision without starting a single tool.
 
 import { AGENTS } from '../providers/registry.js';
+import type { UsageSource } from '../routing/usage.js';
 import { UsageLedger } from './ledger.js';
 import { defaultCodexHome, probeCodex, readCodexLog, type RpcSession } from './probes.js';
 import { capacityFrom, type Capacity, type UsageReading } from './readings.js';
@@ -61,3 +62,22 @@ export function remainingCapacity(agentId: string, where: { dataDir: string; now
   }
 }
 
+
+/**
+ * The stored readings in the shape routing asks for (`src/routing/usage.ts`):
+ * the share of the tightest window still free, from 0 to 1, or undefined
+ * when the agent has reported nothing. Reads only; starts no tool.
+ */
+export function storedUsage(dataDir: string, now: () => Date = () => new Date()): UsageSource {
+  return {
+    remainingCapacity(agentId) {
+      try {
+        const left = remainingCapacity(agentId, { dataDir, now: now() }).remainingPercent;
+        return left === null ? undefined : left / 100;
+      } catch {
+        // An unreadable store means "not known": routing must still choose.
+        return undefined;
+      }
+    },
+  };
+}
