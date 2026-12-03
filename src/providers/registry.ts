@@ -106,11 +106,12 @@ const opencode: AgentDefinition = {
   installHint: 'Install OpenCode from https://opencode.ai',
   parseStatus(output) {
     // Older OpenCode prints "<provider>   <kind>   stored"; 1.19 and later print
-    // "●  <provider> <kind>" between a header and a count. Only the name is kept.
+    // "●  <provider> <kind>" between a header and a count. On Windows the
+    // bullet is "•" instead of "●". Only the name is kept.
     const providers = stripColour(output)
       .split('\n')
       .map(line => line.trim())
-      .map(line => /^●\s+(.+?)\s+\S+$/.exec(line)?.[1] ?? /^(.+?)\s{2,}.+?\s{2,}stored$/.exec(line)?.[1])
+      .map(line => /^[●•]\s+(.+?)\s+\S+$/.exec(line)?.[1] ?? /^(.+?)\s{2,}.+?\s{2,}stored$/.exec(line)?.[1])
       .filter((name): name is string => Boolean(name));
     if (providers.length === 0) return { signedIn: false, detail: 'No providers set up' };
     return { signedIn: true, detail: `${providers.length} provider${providers.length === 1 ? '' : 's'}: ${providers.join(', ')}` };
