@@ -1,0 +1,80 @@
+# The PR limits in CONTRIBUTING.md ("How pull requests are triaged"), for people
+# outside the team and the vouch list:
+#   - at most 3 open pull requests at a time; a 4th is closed with a note;
+#   - a pull request that conflicts with its base gets needs-rebase, and is closed
+#     after 7 days with no activity. The keep-open label exempts a pull request.
+#
+# DRY RUN until the repository variable PR_LIMITS_ENFORCE is "true": until then
+# every run only logs what it would do (lines start with "[dry run]").
+#   Turn on:  gh variable set PR_LIMITS_ENFORCE --body true
+#   Turn off: gh variable delete PR_LIMITS_ENFORCE
+name: PR limits
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only log what the sweep would do, even when enforcing is on.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  open-limit:
+    name: Open pull request limit
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # pull_request_target has a write token: load the script from the default branch
+      # and never run code from the pull request.
+      - name: Check out the trusted lists and script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ vars.PR_LIMITS_ENFORCE != 'true' }}
+        with:
+          script: |
+            const rules = require('./.github/scripts/pr-rules.cjs');
+            await rules.enforceOpenLimit({ github, context, core, dryRun: process.env.DRY_RUN === 'true' });
+
+  sweep:
+    name: Conflict window
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: pr-limits-sweep
+      cancel-in-progress: false
+    steps:
+      - name: Check out the trusted lists and script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ vars.PR_LIMITS_ENFORCE != 'true' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        with:
+          script: |
+            const rules = require('./.github/scripts/pr-rules.cjs');
+            await rules.sweep({ github, context, core, dryRun: process.env.DRY_RUN === 'true' });
