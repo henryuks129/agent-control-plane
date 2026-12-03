@@ -1,8 +1,8 @@
 # Connect and run your agents
 
 ACP uses the coding agents already on your computer: Claude Code, Codex,
-OpenCode, Antigravity CLI, Gemini CLI, Qwen Code, Amp and Grok Build (formerly
-Cursor CLI). You sign in to each one in its maker's own tool. If a tool is
+OpenCode, Antigravity CLI, Gemini CLI, Qwen Code, Amp, Kiro CLI, GitHub
+Copilot CLI, Cline CLI, Goose, Pi, Aider and Grok Build (formerly Cursor CLI). You sign in to each one in its maker's own tool. If a tool is
 already signed in, ACP uses that sign-in; there is no second one. ACP never asks for
 a password, never reads a token, and never signs in for you. The reasons are
 in ADR-0007 §4.
@@ -41,8 +41,9 @@ counted as free when OpenCode's own price list gives it no cost. Models on a
 coding plan you pay for show as free too, because using them costs nothing
 extra.
 
-Gemini CLI, Qwen Code, Antigravity CLI, Amp and Grok Build have no command
-that reports sign-in, so ACP shows it as "not checked". If a run is refused
+Claude Code, Codex, OpenCode and Kiro CLI report their sign-in through their
+own status command. The others have no such command (Pi's needs a provider
+named, and Aider uses API keys only), so ACP shows it as "not checked". If a run is refused
 for sign-in, ACP says so.
 
 ## Sign in
@@ -65,6 +66,12 @@ is not installed, it shows the maker's install command and installs nothing.
 | Gemini CLI | `gemini`; choose "Sign in with Google", then quit it |
 | Qwen Code | `qwen`; type `/auth`, then quit it |
 | Amp | `amp login` |
+| Kiro CLI | `kiro-cli login` |
+| GitHub Copilot CLI | `copilot login` |
+| Cline CLI | `cline auth` |
+| Goose | `goose configure`; choose "Configure Providers" |
+| Pi | `pi`; type `/login`, then quit it |
+| Aider | nothing: set your provider's API key, such as `OPENAI_API_KEY` |
 | Grok Build | `grok login` |
 
 ## Run a request
@@ -104,6 +111,12 @@ Every run:
 | Qwen Code | `--approval-mode plan` | `--approval-mode auto-edit`: shell commands refused |
 | Antigravity CLI | not offered: no documented read-only mode | `--mode accept-edits`: shell commands refused |
 | Amp | not offered: no documented read-only mode | execute mode (`-x`), which runs its tools without asking |
+| Kiro CLI | trusts only `read_file` and `grep_search` | `--trust-all-tools` |
+| GitHub Copilot CLI | `--deny-tool=write`; anything needing approval is denied | `--allow-tool=write` |
+| Cline CLI | not offered: plan mode is not documented to block edits | `--auto-approve true` |
+| Goose | not offered: its mode is set in its own settings, not per run | `goose run -i -` in the mode you set |
+| Pi | only its `read,grep,find,ls` tools | its default tools |
+| Aider | `--chat-mode ask` | its default code mode, with `--no-auto-commits` |
 | Grok Build | not started yet (see below) | not started yet |
 
 An agent with no read-only mode runs only with `--edit`. It still works in its
@@ -148,7 +161,14 @@ is kept until you remove it by name with `--force`.
 
 ACP sends the request to the agent on standard input, not as a
 command-line argument, so other users of the same computer cannot read it
-in the process list.
+in the process list. Aider reads a request only from an argument or a file,
+so ACP writes it to a file only you can read, outside the project, and
+removes it when the run ends. Pi gets a fixed sentence as its prompt and
+the request on standard input, which Pi puts before that sentence.
+
+Sessions (`acp new`) work with Claude Code, Codex and OpenCode, whose
+conversations ACP can follow from one turn to the next. Use `acp run` for
+the other agents.
 
 ## Not built yet
 
