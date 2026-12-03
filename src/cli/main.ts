@@ -10,7 +10,7 @@ import { runImportCommand } from '../skills/cli.js';
 import { serve } from '../mcp/server.js';
 import { runRunsCommand } from '../providers/runs-cli.js';
 import { runAgentsCommand } from '../providers/cli.js';
-import { runCommand } from '../providers/detect.js';
+import { runCommand, runInteractive } from '../providers/detect.js';
 import { resolveCommand, usage as commandList } from './command.js';
 
 const VERSION='0.3.1';
@@ -26,7 +26,7 @@ if(command.startsWith('memory:')){const result=runMemoryCommand(command,args,{ro
 if(command.startsWith('skills:')||command==='design:check'){const result=runDesignCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Import only reads the other agents' files and writes inside .acp/.
 if(command.startsWith('import:')){const result=runImportCommand(args,{home:os.homedir(),root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
-if(command.startsWith('agents:')){const config=loadConfig();const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,say:line=>console.log(line)});console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('agents:')){const config=loadConfig();const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,interactive:runInteractive,say:line=>console.log(line)});console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Session commands need the database, but not the orchestrator or a model key.
 if(command.startsWith('sessions:')){const config=loadConfig();const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}

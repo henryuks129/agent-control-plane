@@ -51,7 +51,8 @@ function fakeAgents(options: { reply?: (call: Call) => Promise<CommandResult | v
     if (key === 'opencode auth list') return ok('●  Z.AI api\n');
     if (key === 'claude --version') return ok('2.1.190 (Claude Code)');
     if (key === 'claude auth status') return ok(JSON.stringify({ loggedIn: false }));
-    if (key.endsWith('--version') || key.includes(' status') || key.includes('auth list')) return missing;
+    // OpenCode's model list is part of its readiness check, not a turn.
+    if (key.endsWith('--version') || key.includes(' status') || key.includes('auth list') || key === 'opencode models --verbose') return missing;
 
     const call = { binary, args, cwd: opts.cwd, input: opts.input };
     calls.push(call);
@@ -292,7 +293,7 @@ test('OpenCode: the session ID from its events is used for the follow-up', async
 test('a failed turn, a refused sign-in and a timeout each leave the session needing you, with the reason', async () => {
   for (const [result, reason] of [
     [ok('', 1), /exited with code 1/],
-    [{ code: 1, stdout: '', stderr: 'API Error: 401 token has been revoked', missing: false }, /sign-in was refused.*codex login/],
+    [{ code: 1, stdout: '', stderr: 'API Error: 401 token has been revoked', missing: false }, /sign-in was refused.*acp connect codex --again/],
     [{ code: null, stdout: '', stderr: '', missing: false, timedOut: true }, /ran out of time after 15 minutes/],
   ] as const) {
     const project = tempProject();
@@ -455,4 +456,15 @@ test('the API will not start an agent for another website or a form post', async
     assert.equal(foreign.status, 403);
     assert.deepEqual(started, []);
   });
+});
+
+test('a session with an agent whose conversations ACP cannot follow yet is refused, pointing to acp run', async () => {
+  const project = tempProject();
+  const { run, calls } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  await assert.rejects(
+    startSession(where(project), { agent: 'gemini', request: 'x', mode: 'ask' }, deps),
+    /Sessions work with claude, codex, opencode for now\. Use acp run gemini/,
+  );
+  assert.equal(calls.length, 0);
 });

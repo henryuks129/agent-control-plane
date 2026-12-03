@@ -6,8 +6,10 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
 import { GitManager } from '../git/worktrees.js';
-import { listAgents, type CommandRunner } from '../providers/detect.js';
-import { AGENTS, agentById, type RunMode } from '../providers/registry.js';
+import { agentStatus, type CommandRunner } from '../providers/detect.js';
+import { AGENTS, agentById, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
+
+const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
 import { SessionStore, type Session, type Turn } from './store.js';
 import { outputFile } from './worker.js';
 
@@ -112,6 +114,9 @@ function launch(store: SessionStore, session: Session, deps: SessionDeps): Sessi
 export async function startSession(where: Where, input: NewSessionInput, deps: SessionDeps): Promise<Session> {
   const agent = agentById(input.agent);
   if (!agent) throw new Error(`Unknown agent "${input.agent}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
+  // A follow-up has to reach the same conversation, and only these tools'
+  // conversation IDs are read so far (see sessionTurnArgs).
+  if (!SESSION_AGENTS.includes(agent.id)) throw new Error(`Sessions work with ${SESSION_AGENTS.join(', ')} for now. Use acp run ${agent.id} for a single request.`);
   const request = input.request.trim();
   if (!request) throw new Error('A session needs a request.');
   if (input.name !== undefined && !NAME.test(input.name)) throw new Error('A session name uses letters, digits and dashes, up to 40 characters.');
@@ -124,9 +129,10 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
     store.checkRoom(limit);
     if (input.name && store.nameTaken(project, input.name)) throw new Error(`A session called "${input.name}" already exists in this project.`);
   });
-  const status = (await listAgents(deps.run)).find(candidate => candidate.id === agent.id)!;
-  if (!status.installed) throw new Error(`${agent.name} is not installed. ${agent.installHint}`);
-  if (!status.signedIn) throw new Error(`${agent.name} is not signed in. Run: ${agent.signInCommand}`);
+  const status = await agentStatus(agent, deps.run);
+  if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
+  // Ready, not only signed in: OpenCode's free models need no sign-in.
+  if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
 
   // Time first, so ids sort by age; the random part keeps two started in the
   // same millisecond apart.

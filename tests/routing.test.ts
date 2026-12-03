@@ -235,7 +235,7 @@ test('acp run --why shows the decision and runs nothing', async () => {
   assert.match(result.output, /^Using Claude Code with haiku \(small tier\) for a size S task/);
   assert.match(result.output, /Nothing was run/);
   // Only the readiness checks ran: no agent was started.
-  assert.ok(calls.every(call => / (--version|auth status|login status|auth list)$/.test(call)), calls.join('\n'));
+  assert.ok(calls.every(call => / (--version|version|auth status|login status|auth list|whoami|models --verbose)$/.test(call)), calls.join('\n'));
 });
 
 test('acp run --why for a large task picks the strong tier', async () => {

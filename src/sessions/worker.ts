@@ -132,14 +132,14 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   let reason: string | undefined;
   if (result.missing) {
     status = 'needs you';
-    reason = `${agent.name} is not installed. ${agent.installHint}`;
+    reason = `${agent.name} is not installed. To install it, run: ${agent.install}`;
   } else if (result.timedOut) {
     status = 'needs you';
     reason = `${agent.name} ran out of time after ${minutes} minutes. Its work so far is kept in the worktree`;
   } else if (result.code !== 0) {
     status = 'needs you';
     reason = SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
-      ? `${agent.name}'s sign-in was refused. Sign in again with: ${agent.signInCommand}`
+      ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
       : `${agent.name} exited with code ${result.code}`;
   }
   // Claude Code's conversation exists once a turn has gone through.
