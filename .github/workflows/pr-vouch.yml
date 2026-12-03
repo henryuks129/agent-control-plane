@@ -1,13 +1,16 @@
 # Labels each pull request by who opened it: vouch:trusted (the team, bots, or
 # .github/VOUCHED.td), vouch:unvouched (everyone else) or vouch:denounced.
-# The label is information for reviewers; it does not block a merge.
+# A feature ("feat" title) from anyone outside the team also gets outside-feature;
+# closing those is not switched on, so the run only logs "[dry run] would close".
+# The labels are information for reviewers; they do not block a merge.
 name: PR vouch
 
 on:
   # pull_request_target runs this file from the default branch with a token that can
   # label forks' pull requests. Nothing from the pull request is checked out or run.
   pull_request_target:
-    types: [opened, reopened, ready_for_review]
+    # edited: a retitled pull request (fix -> feat or back) is relabelled.
+    types: [opened, reopened, edited, ready_for_review]
   # A comment containing /recheck-vouch relabels that pull request.
   issue_comment:
     types: [created]
@@ -54,13 +57,13 @@ jobs:
             let targets;
             if (context.eventName === 'pull_request_target') {
               const pr = context.payload.pull_request;
-              targets = [{ number: pr.number, login: pr.user.login }];
+              targets = [{ number: pr.number, login: pr.user.login, title: pr.title }];
             } else if (context.eventName === 'issue_comment') {
               const issue = context.payload.issue;
-              targets = [{ number: issue.number, login: issue.user.login }];
+              targets = [{ number: issue.number, login: issue.user.login, title: issue.title }];
             } else {
               const open = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 });
-              targets = open.map((pr) => ({ number: pr.number, login: pr.user.login }));
+              targets = open.map((pr) => ({ number: pr.number, login: pr.user.login, title: pr.title }));
             }
             for (const target of targets) {
               await rules.labelVouch({ github, context, core, lists, ...target });

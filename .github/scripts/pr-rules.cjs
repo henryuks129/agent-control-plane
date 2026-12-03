@@ -23,6 +23,12 @@ const MAX_WRITES_PER_SWEEP = 50;
 
 const REBASE_LABEL = 'needs-rebase';
 const KEEP_OPEN_LABEL = 'keep-open';
+const OUTSIDE_FEATURE_LABEL = 'outside-feature';
+const FEATURE_LABEL = {
+  name: OUTSIDE_FEATURE_LABEL,
+  color: 'b60205',
+  description: 'A feature from outside the team. Features are not accepted from outside; see CONTRIBUTING.md.',
+};
 
 const VOUCH_LABELS = [
   { name: 'vouch:trusted', color: '1f883d', description: 'Author is on the team, a bot, or on the vouch list.' },
@@ -128,6 +134,17 @@ function sizeOf(files) {
   return { lines: effective, testLines, label: sizeLabel(effective) };
 }
 
+// CONTRIBUTING.md asks for a conventional title, so the title is the deterministic signal:
+// "feat:", "feat(scope):" and "feat!:" are features. Anything else is not judged here.
+function isFeatureTitle(title) {
+  return /^feat(\([^)]*\))?!?:/i.test((title ?? '').trim());
+}
+
+// Only the team ships features. Vouched people are trusted for bug fixes, not features.
+function outsideFeature(trust, title) {
+  return trust !== 'team' && trust !== 'bot' && isFeatureTitle(title);
+}
+
 function isSubject(trust) {
   return trust === 'unvouched' || trust === 'denounced';
 }
@@ -198,13 +215,31 @@ async function trustFor(github, repo, login, lists) {
   return trustOf({ login, permission: await permissionOf(github, repo, login), ...lists });
 }
 
-async function labelVouch({ github, context, core, number, login, lists = readLists() }) {
+async function labelVouch({ github, context, core, number, login, title, lists = readLists() }) {
   const repo = context.repo;
   const trust = await trustFor(github, repo, login, lists);
   const label = vouchLabel(trust);
-  await ensureLabels(github, repo, VOUCH_LABELS);
+  await ensureLabels(github, repo, [...VOUCH_LABELS, FEATURE_LABEL]);
   await setOneLabel(github, repo, number, VOUCH_LABELS, label);
   core.info(`PR #${number} by ${login}: ${trust} -> ${label}`);
+  await labelOutsideFeature({ github, repo, core, number, trust, title });
+}
+
+// Labels only. Closing is not switched on yet, so it is always a dry run: the log says what
+// would happen so the rule can be checked against real pull requests first.
+async function labelOutsideFeature({ github, repo, core, number, trust, title }) {
+  const { data: current } = await github.rest.issues.listLabelsOnIssue({ ...repo, issue_number: number, per_page: 100 });
+  const has = current.some((label) => label.name === OUTSIDE_FEATURE_LABEL);
+  if (outsideFeature(trust, title)) {
+    if (!has) await github.rest.issues.addLabels({ ...repo, issue_number: number, labels: [OUTSIDE_FEATURE_LABEL] });
+    await act(core, true, `close #${number}: a feature from outside the team ("${title}")`, async () => {});
+  } else if (has) {
+    try {
+      await github.rest.issues.removeLabel({ ...repo, issue_number: number, name: OUTSIDE_FEATURE_LABEL });
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+  }
 }
 
 async function labelSize({ github, context, core }) {
@@ -317,6 +352,8 @@ module.exports = {
   vouchLabel,
   sizeOf,
   sizeLabel,
+  isFeatureTitle,
+  outsideFeature,
   overOpenLimit,
   decideConflict,
   labelVouch,
