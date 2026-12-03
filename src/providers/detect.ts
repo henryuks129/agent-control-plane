@@ -1,6 +1,7 @@
 // Finds which agents are on this computer and whether each is signed in.
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { launchFor } from '../core/launch.js';
 import { AGENTS, type AgentId } from './registry.js';
 
 export interface CommandResult {
@@ -35,6 +36,19 @@ export interface AgentStatus {
   next?: string;
 }
 
+/**
+ * Stops a program and everything it started. On Windows, killing cmd.exe
+ * leaves the agent it started running and using the plan, so the whole
+ * process tree is ended instead.
+ */
+function stopTree(child: ChildProcess): void {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => child.kill());
+  } else {
+    child.kill();
+  }
+}
+
 /** The real runner. */
 export const runCommand: CommandRunner = (binary, args, options = {}) =>
   new Promise(resolve => {
@@ -42,7 +56,9 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
     // such as `fix it; rm -rf ~` is therefore just text, never a command.
     // Standard input is opened only when there is something to send. A tool
     // left with an open, empty input can wait on it forever.
-    const child = spawn(binary, args, { cwd: options.cwd, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    // On Windows an npm-installed tool is a .cmd file, started through cmd.exe.
+    const launch = launchFor(binary, args);
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -50,7 +66,7 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
 
     // A tool waiting for input would otherwise hang ACP forever.
     const limit = options.timeoutMs ?? 30_000;
-    const timer = setTimeout(() => { child.kill(); finish({ code: null, stdout, stderr: `${stderr}\nStopped after ${limit} ms.`, missing: false, timedOut: true }); }, limit);
+    const timer = setTimeout(() => { stopTree(child); finish({ code: null, stdout, stderr: `${stderr}\nStopped after ${limit} ms.`, missing: false, timedOut: true }); }, limit);
 
     if (child.stdin) {
       // A tool that exits before reading must not crash ACP with a broken pipe.

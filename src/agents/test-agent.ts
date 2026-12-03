@@ -1,12 +1,10 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { execCommand } from '../core/launch.js';
 import type { Task, TaskNode } from '../core/types.js';
 import { Store } from '../storage/db.js';
 
-const exec=promisify(execFile);
 export interface TestAgentResult { ok:boolean; summary:string; usage:{inputTokens:number;outputTokens:number;requests:number}; commands:string[]; }
 
 export class DeterministicTestAgent {
@@ -17,7 +15,7 @@ export class DeterministicTestAgent {
     const commands=['typecheck','build','test']; const evidence:string[]=[];
     try {
       for(const command of commands) {
-        const result=await exec('npm',['run',command],{cwd:this.root,maxBuffer:8*1024*1024});
+        const result=await execCommand('npm',['run',command],{cwd:this.root,maxBuffer:8*1024*1024});
         evidence.push(`## npm run ${command}\n\n${result.stdout}${result.stderr}`);
       }
       const artifactBase=path.join(this.artifactsDir,task.id); fs.mkdirSync(artifactBase,{recursive:true});
