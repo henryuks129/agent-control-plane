@@ -1,2 +1,3 @@
-# The maintainer reviews every change before it reaches main (ADR-0008 §1).
-* @henryuks129
+# Every change needs a review from one of these people before it merges
+# (ADR-0008 §1). The maintainer releases dev to main.
+* @henryuks129 @dav3exe @Fabito97
