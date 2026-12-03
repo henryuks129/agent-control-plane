@@ -100,7 +100,10 @@
       <div class="actions">${actions}</div>
     </header>`;
   }
+  // Preview controls are for comparing options only; hidden unless ?controls=1.
+  const CONTROLS = P.get('controls') === '1';
   function strip(r) {
+    if (!CONTROLS) return '';
     const states = {
       thread: ['working', 'plan', 'blocked', 'review', 'offline', 'voice', 'empty'],
       review: ['', 'empty', 'loading'], agents: ['', 'empty', 'loading'], memory: ['', 'empty', 'loading'],
@@ -446,7 +449,7 @@
     const html = view(r);
     if (!html) return;
     $('#root').innerHTML = full
-      ? `<div style="height:calc(100dvh - 30px)">${html}</div>${strip(r)}`
+      ? `<div style="height:${CONTROLS ? 'calc(100dvh - 30px)' : '100dvh'}">${html}</div>${strip(r)}`
       : `<div class="app ${sideCollapsed ? 'collapsed' : ''}">${sidebar(r)}<div class="scrim" id="scrim"></div><div class="main" style="min-height:0">${html}</div></div>${strip(r)}`;
     document.querySelectorAll('#root .table').forEach((t) => { const w = document.createElement('div'); w.className = 'tw'; t.replaceWith(w); w.appendChild(t); });
     document.title = `acp · ${r.page[0].toUpperCase() + r.page.slice(1)}`;
@@ -469,5 +472,6 @@
   });
   document.addEventListener('click', (e) => { if (e.target.id === 'scrim') { $('#sidebar').classList.remove('open'); e.target.classList.remove('open'); } });
   window.addEventListener('hashchange', () => { workerOpen = -1; popover = ''; render(); });
+  if (CONTROLS) document.body.classList.add('controls');
   render();
 })();

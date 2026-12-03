@@ -36,7 +36,7 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
 .mark{color:var(--accent)}
 
 /* Shell */
-.app{height:calc(100dvh - 30px);display:grid;grid-template-columns:var(--sidebar) minmax(0,1fr)}
+.app{height:100dvh;display:grid;grid-template-columns:var(--sidebar) minmax(0,1fr)}
 .sidebar{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;padding:20px 12px 12px}
 .sidebar .brand{padding:0 8px;margin-bottom:20px}
 .new-thread{width:100%;justify-content:flex-start;margin-bottom:18px;background:var(--surface)}
@@ -278,3 +278,7 @@ a.nav-item.quiet{justify-content:center}
 .app.collapsed .sidebar{display:none}
 .app:not(.collapsed) .top .menu-btn{display:none}
 @media (max-width:650px){.app:not(.collapsed) .top .menu-btn,.app .top .menu-btn{display:inline-flex}.app.collapsed .sidebar{display:flex}}
+
+body.controls .app{height:calc(100dvh - 30px)}
+@media (max-width:1000px){body:not(.controls) .panel{bottom:0}}
+@media (max-width:650px){body:not(.controls) .sidebar{bottom:0}}
