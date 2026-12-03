@@ -19,7 +19,8 @@ export interface Word {
 
 export const WORDS: readonly Word[] = [
   { word: 'run', name: 'agents:run', hint: '<agent> [--edit] [--files a,b] [--model name] [--timeout minutes] "<request>"', about: 'Run a request with one agent in its own worktree' },
-  { word: 'agents', name: 'agents:list', hint: '', about: 'Agents on this computer and whether each is signed in' },
+  { word: 'agents', name: 'agents:list', hint: '', about: 'Each agent: installed, signed in, models, what to fix' },
+  { word: 'connect', name: 'agents:connect', hint: '<agent>', about: "Open an agent's own sign-in, then check it again" },
   { word: 'runs', name: 'runs:list', hint: '', about: 'Agent runs still on this computer and what each holds' },
   { word: 'clean', name: 'runs:clean', hint: '', about: 'Remove runs that changed nothing' },
   { word: 'remove', name: 'runs:remove', hint: '<run> [--force]', about: 'Remove one run (--force when it holds work)' },

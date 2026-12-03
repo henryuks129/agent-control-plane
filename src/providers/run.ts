@@ -15,8 +15,8 @@ import { attachSkills, availableSkills, loadDesignSetting, selectSkills, skillsN
 import { GitManager } from '../git/worktrees.js';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
-import { listAgents, type CommandRunner } from './detect.js';
-import { AGENTS, agentById, type RunMode } from './registry.js';
+import { agentStatus, type CommandRunner } from './detect.js';
+import { AGENTS, agentById, signInCommand, type RunMode } from './registry.js';
 
 const exec = promisify(execFile);
 
@@ -70,7 +70,8 @@ export function defaultTimeoutMinutes(mode: RunMode): number {
 
 // A tool can report "signed in" from a saved token that its service has since
 // refused. The status check cannot see that; only a real run does.
-const SIGN_IN_REFUSED = /\b401\b|failed to authenticate|token has been revoked|unauthori[sz]ed|not logged in/i;
+// "authentication required" is what Antigravity prints when it has no sign-in.
+const SIGN_IN_REFUSED = /\b401\b|failed to authenticate|authentication required|token has been revoked|unauthori[sz]ed|not logged in/i;
 
 /**
  * Memory goes first and the request last: the request is the thing to act
@@ -92,9 +93,17 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
 
   // Check before creating anything, so a failed start leaves no empty
   // worktree behind and the user gets the fix instead of a tool's raw error.
-  const status = (await listAgents(deps.run)).find(candidate => candidate.id === agent.id)!;
-  if (!status.installed) throw new Error(`${agent.name} is not installed. ${agent.installHint}`);
-  if (!status.signedIn) throw new Error(`${agent.name} is not signed in. Run: ${agent.signInCommand}`);
+  if (agent.cannotRun) throw new Error(`${agent.name}: acp cannot start it yet, because ${agent.cannotRun}.`);
+  // A question promises that nothing changes. An agent that cannot promise
+  // that is not started for one, rather than started with more power.
+  if (input.mode === 'ask' && !agent.readOnly) {
+    throw new Error(`${agent.name} has no read-only mode. Add --edit to let it work in its own worktree; nothing is merged without you.`);
+  }
+  // Only this agent is asked: starting every tool on the computer would
+  // slow each run down for nothing.
+  const status = await agentStatus(agent, deps.run);
+  if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
+  if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
 
   const worktree = await new GitManager(input.root, input.worktreeDir).ensureWorktree(input.runId);
 
@@ -123,7 +132,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
     cwd: worktree,
     stream: true, // show the agent's progress as it happens
     timeoutMs: minutes * 60_000,
-    input: prompt,
+    input: agent.encodeInput ? agent.encodeInput(prompt) : prompt,
   });
 
   let hint: string | undefined;
@@ -133,7 +142,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
     hint = `Its work so far is kept in the worktree. To give a run longer, add --timeout <minutes>.`;
   } else if (result.code !== 0) {
     hint = SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
-      ? `${agent.name}'s sign-in was refused. Sign in again with: ${agent.signInCommand}`
+      ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id}`
       : 'If the model is not available on your plan, choose another with --model <name>.';
   }
 

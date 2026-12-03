@@ -2,7 +2,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { launchFor } from '../core/launch.js';
-import { AGENTS, type AgentId } from './registry.js';
+import { AGENTS, type AgentDefinition, type AgentId, type Model } from './registry.js';
 
 export interface CommandResult {
   /** The exit code, or null if the program never started or was stopped. */
@@ -30,11 +30,26 @@ export interface AgentStatus {
   name: string;
   installed: boolean;
   version?: string;
-  signedIn: boolean;
+  /** null when the tool has no command that reports its sign-in. */
+  signedIn: boolean | null;
+  /**
+   * True when a run can be started: installed and signed in, or installed
+   * with models it can use without a sign-in (OpenCode's free models), or
+   * installed with a sign-in nobody can check (the run itself will say).
+   */
+  ready: boolean;
   detail: string;
+  /** The models the tool can use now, when it can list them. */
+  models?: Model[];
   /** What the user should do next, when something is missing. */
   next?: string;
 }
+
+/**
+ * Starts a program in the user's own terminal, so they can answer it: a
+ * sign-in asks questions and opens a browser. Nothing it prints reaches ACP.
+ */
+export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ code: number | null; missing: boolean }>;
 
 /**
  * Stops a program and everything it started. On Windows, killing cmd.exe
@@ -80,29 +95,49 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
   });
 
+/** The real interactive runner: the tool shares ACP's terminal until it exits. */
+export const runInteractive: InteractiveRunner = (binary, args) =>
+  new Promise(resolve => {
+    const launch = launchFor(binary, args);
+    const child = spawn(launch.file, launch.args, { stdio: 'inherit', windowsVerbatimArguments: launch.windowsVerbatimArguments });
+    child.on('error', error => resolve({ code: null, missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
+    child.on('close', code => resolve({ code, missing: false }));
+  });
+
+/** What to type for the agent's own sign-in, said the same way everywhere. */
+export function connectHint(agent: AgentDefinition): string {
+  return `run acp connect ${agent.id} (it opens ${[agent.binary, ...agent.signInArgs].join(' ')})`;
+}
+
+export async function agentStatus(agent: AgentDefinition, run: CommandRunner): Promise<AgentStatus> {
+  const version = await run(agent.binary, agent.versionArgs);
+  if (version.missing) {
+    return { id: agent.id, name: agent.name, installed: false, signedIn: false, ready: false, detail: 'Not installed', next: `install it: ${agent.install}` };
+  }
+  const base = { id: agent.id, name: agent.name, installed: true, version: /\d+\.\d+\.\d+/.exec(version.stdout + version.stderr)?.[0] };
+
+  // The sign-in and the model list are independent questions; ask both at once.
+  const [status, listed] = await Promise.all([
+    agent.statusArgs ? run(agent.binary, agent.statusArgs) : undefined,
+    agent.modelsArgs ? run(agent.binary, agent.modelsArgs, { timeoutMs: 60_000 }) : undefined,
+  ]);
+  // Some tools print their status on the error stream, so read both.
+  const signIn = status && agent.parseStatus ? agent.parseStatus(`${status.stdout}\n${status.stderr}`.trim()) : undefined;
+  // A list that failed tells nothing, which is different from an empty list.
+  const models = listed && listed.code === 0 && agent.parseModels ? agent.parseModels(listed.stdout) : undefined;
+
+  if (!signIn) {
+    return { ...base, signedIn: null, ready: true, detail: `not checked: ${agent.name} has no command that reports it` };
+  }
+  const ready = signIn.signedIn || (models?.length ?? 0) > 0;
+  const result: AgentStatus = { ...base, signedIn: signIn.signedIn, ready, detail: signIn.detail, ...(models ? { models } : {}) };
+  // ACP opens the maker's own sign-in only when asked (`acp connect`):
+  // signing in opens a browser and belongs to the user.
+  if (!ready) result.next = connectHint(agent);
+  return result;
+}
+
 export async function listAgents(run: CommandRunner): Promise<AgentStatus[]> {
   // The tools are independent, so ask them all at once.
-  return Promise.all(AGENTS.map(async agent => {
-    const version = await run(agent.binary, ['--version']);
-    if (version.missing) {
-      return { id: agent.id, name: agent.name, installed: false, signedIn: false, detail: 'Not installed', next: agent.installHint };
-    }
-
-    const status = await run(agent.binary, agent.statusArgs);
-    // Some tools print their status on the error stream, so read both.
-    const signIn = agent.parseStatus(`${status.stdout}\n${status.stderr}`.trim());
-
-    const result: AgentStatus = {
-      id: agent.id,
-      name: agent.name,
-      installed: true,
-      version: /\d+\.\d+\.\d+/.exec(version.stdout + version.stderr)?.[0],
-      signedIn: signIn.signedIn,
-      detail: signIn.detail,
-    };
-    // ACP shows the command instead of running it: signing in opens a browser
-    // and belongs to the user, in the maker's own tool.
-    if (!signIn.signedIn) result.next = `Run: ${agent.signInCommand}`;
-    return result;
-  }));
+  return Promise.all(AGENTS.map(agent => agentStatus(agent, run)));
 }

@@ -1,14 +1,17 @@
 // What ACP knows about each coding agent it can start (ADR-0007 §4).
 //
 // ACP never signs anyone in and never reads a token. Each agent is its
-// maker's own command-line tool, already signed in by the user. ACP only
-// asks the tool "are you signed in?" and starts it with a request.
+// maker's own command-line tool, signed in by the user. ACP only asks the
+// tool "are you signed in?", opens the tool's own sign-in when the user asks
+// (`acp connect`), and starts it with a request.
 //
 // Everything specific to one tool lives in this file, so supporting another
 // agent means adding one entry here (AGENTS.md rule 10: provider choice is
-// configuration, not logic spread through the code).
+// configuration, not logic spread through the code). Every command below was
+// checked against the maker's own documentation or the tool's real output;
+// the source is in each entry's `docs`.
 
-export type AgentId = 'claude' | 'codex' | 'opencode';
+export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'gemini' | 'qwen' | 'amp' | 'grok';
 
 /**
  * How much the agent may do on one run.
@@ -23,17 +26,42 @@ export interface SignIn {
   detail: string;
 }
 
+export interface Model {
+  /** The name the agent takes with --model. */
+  id: string;
+  /** True when the tool's own price list says it costs nothing. */
+  free: boolean;
+}
+
 export interface AgentDefinition {
   id: AgentId;
   name: string;
   /** The program to start. Looked up on the user's PATH. */
   binary: string;
-  /** Arguments that make the tool print its sign-in status and exit. */
-  statusArgs: string[];
-  /** What the user types to sign in. Shown, never run, by ACP. */
-  signInCommand: string;
-  installHint: string;
-  parseStatus(output: string): SignIn;
+  /** Arguments that print the version and exit. */
+  versionArgs: string[];
+  /** The maker's own install command, shown and never run by ACP. */
+  install: string;
+  /** Where the commands in this entry are documented. */
+  docs: string;
+  /**
+   * Arguments that print the sign-in status and exit. Missing when the tool
+   * has no such command: its sign-in is then shown as "not checked", and a
+   * run that is refused says how to sign in.
+   */
+  statusArgs?: string[];
+  parseStatus?(output: string): SignIn;
+  /** Arguments that list the models the tool can use now, and how to read them. */
+  modelsArgs?: string[];
+  parseModels?(output: string): Model[];
+  /** What `acp connect` starts: the tool's own sign-in, in the user's terminal. */
+  signInArgs: string[];
+  /** What the user does once the sign-in opens, when it is not obvious. */
+  signInSteps?: string;
+  /** True when the tool has a documented mode that reads without changing files. */
+  readOnly: boolean;
+  /** Set when ACP cannot start this tool yet, and why. */
+  cannotRun?: string;
   /**
    * Arguments for one non-interactive run in `cwd`.
    * `model` is optional: without it the tool uses its own default.
@@ -43,19 +71,31 @@ export interface AgentDefinition {
    * which each of these tools reads when no prompt argument is given.
    */
   runArgs(mode: RunMode, cwd: string, model?: string): string[];
+  /** How the request is written to standard input, when not as plain text. */
+  encodeInput?(prompt: string): string;
+}
+
+/** The command the user would type to sign in, for messages. */
+export function signInCommand(agent: AgentDefinition): string {
+  return [agent.binary, ...agent.signInArgs].join(' ');
 }
 
 const stripColour = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, '');
 
 const capitalise = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
+const withModel = (model?: string) => (model ? ['--model', model] : []);
+
 const claude: AgentDefinition = {
   id: 'claude',
   name: 'Claude Code',
   binary: 'claude',
+  versionArgs: ['--version'],
+  install: 'curl -fsSL https://claude.ai/install.sh | bash',
+  docs: 'https://code.claude.com/docs/en/setup',
   statusArgs: ['auth', 'status'],
-  signInCommand: 'claude auth login',
-  installHint: 'Install Claude Code from https://claude.com/product/claude-code',
+  signInArgs: ['auth', 'login'],
+  readOnly: true,
   parseStatus(output) {
     try {
       const status = JSON.parse(output) as { loggedIn?: boolean; subscriptionType?: string; authMethod?: string };
@@ -74,7 +114,7 @@ const claude: AgentDefinition = {
     // `plan` lets Claude read and reason but not edit. `acceptEdits` allows
     // file edits; shell commands still need an approval that a
     // non-interactive run cannot give, so they are refused.
-    return ['-p', '--permission-mode', mode === 'edit' ? 'acceptEdits' : 'plan', ...(model ? ['--model', model] : [])];
+    return ['-p', '--permission-mode', mode === 'edit' ? 'acceptEdits' : 'plan', ...withModel(model)];
   },
 };
 
@@ -82,18 +122,21 @@ const codex: AgentDefinition = {
   id: 'codex',
   name: 'Codex',
   binary: 'codex',
+  versionArgs: ['--version'],
+  install: 'npm install -g @openai/codex',
+  docs: 'https://github.com/openai/codex',
   statusArgs: ['login', 'status'],
-  signInCommand: 'codex login',
-  installHint: 'Install Codex from https://developers.openai.com/codex/cli',
+  signInArgs: ['login'],
+  readOnly: true,
   parseStatus(output) {
     const using = /logged in using (.+)/i.exec(output);
     if (/not logged in/i.test(output) || !using) return { signedIn: false, detail: 'Not signed in' };
-    return { signedIn: true, detail: `Signed in with ${using[1].trim()}` };
+    return { signedIn: true, detail: `with ${using[1].trim()}` };
   },
   runArgs(mode, cwd, model) {
     // Codex enforces these with its own sandbox: `read-only` cannot write at
     // all, and `workspace-write` can write only inside the folder given by -C.
-    return ['exec', '--sandbox', mode === 'edit' ? 'workspace-write' : 'read-only', '-C', cwd, ...(model ? ['--model', model] : []), '-']; // `-` tells Codex to read the prompt from standard input
+    return ['exec', '--sandbox', mode === 'edit' ? 'workspace-write' : 'read-only', '-C', cwd, ...withModel(model), '-']; // `-` tells Codex to read the prompt from standard input
   },
 };
 
@@ -101,9 +144,18 @@ const opencode: AgentDefinition = {
   id: 'opencode',
   name: 'OpenCode',
   binary: 'opencode',
+  versionArgs: ['--version'],
+  // The command OpenCode's own docs list first. It installs the 2.x line;
+  // the 1.x line came from the `opencode-ai` npm package.
+  install: 'curl -fsSL https://opencode.ai/v2/install | bash',
+  docs: 'https://opencode.ai/docs',
   statusArgs: ['auth', 'list'],
-  signInCommand: 'opencode auth login',
-  installHint: 'Install OpenCode from https://opencode.ai',
+  // OpenCode's free models need no key, so a saved key is not what makes it
+  // ready: the model list is. `--verbose` adds each model's price.
+  modelsArgs: ['models', '--verbose'],
+  signInArgs: ['auth', 'login'],
+  signInSteps: 'Choose a provider and paste its key. OpenCode keeps the key; acp never sees it.',
+  readOnly: true,
   parseStatus(output) {
     // Older OpenCode prints "<provider>   <kind>   stored"; 1.19 and later print
     // "●  <provider> <kind>" between a header and a count. Only the name is kept.
@@ -112,19 +164,130 @@ const opencode: AgentDefinition = {
       .map(line => line.trim())
       .map(line => /^●\s+(.+?)\s+\S+$/.exec(line)?.[1] ?? /^(.+?)\s{2,}.+?\s{2,}stored$/.exec(line)?.[1])
       .filter((name): name is string => Boolean(name));
-    if (providers.length === 0) return { signedIn: false, detail: 'No providers set up' };
+    if (providers.length === 0) return { signedIn: false, detail: 'no provider key saved' };
     return { signedIn: true, detail: `${providers.length} provider${providers.length === 1 ? '' : 's'}: ${providers.join(', ')}` };
+  },
+  parseModels(output) {
+    // Each model is its "<provider>/<model>" line followed by a JSON object
+    // that ends with a closing brace at the start of a line.
+    const models: Model[] = [];
+    for (const match of stripColour(output).matchAll(/^(\S+\/\S+)\n(\{[\s\S]*?\n\})$/gm)) {
+      try {
+        const cost = (JSON.parse(match[2]) as { cost?: { input?: number; output?: number } }).cost;
+        // A model with no price listed is not assumed to be free.
+        models.push({ id: match[1], free: cost?.input === 0 && cost?.output === 0 });
+      } catch {
+        // One entry OpenCode printed differently must not hide the others.
+      }
+    }
+    return models;
   },
   runArgs(mode, _cwd, model) {
     // OpenCode's built-in `plan` agent reads without editing; `build` edits.
     // `--auto` approves the edits a non-interactive run could not confirm.
-    const choice = model ? ['--model', model] : [];
-    return mode === 'edit' ? ['run', '--agent', 'build', '--auto', ...choice] : ['run', '--agent', 'plan', ...choice];
+    return mode === 'edit' ? ['run', '--agent', 'build', '--auto', ...withModel(model)] : ['run', '--agent', 'plan', ...withModel(model)];
+  },
+};
+
+// Google moved free individual use from Gemini CLI to the Antigravity CLI.
+// Antigravity's print mode documents no read-only mode (`plan` still writes
+// once its plan is accepted), so it runs only for edits, in a worktree.
+const antigravity: AgentDefinition = {
+  id: 'antigravity',
+  name: 'Antigravity CLI',
+  binary: 'agy',
+  versionArgs: ['--version'],
+  install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+  docs: 'https://antigravity.google/docs/cli/headless',
+  // Signing in happens inside an interactive `agy` session; there is no
+  // command that reports it.
+  signInArgs: [],
+  signInSteps: 'Antigravity opens. Sign in with Google in the browser it opens, then close it.',
+  readOnly: false,
+  runArgs(_mode, _cwd, model) {
+    // `--input-format stream-json` is the documented way to give a request
+    // on standard input. `accept-edits` approves edits inside the workspace;
+    // anything else needing approval is refused in a run with no one to ask.
+    return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'accept-edits', ...withModel(model)];
+  },
+  encodeInput(prompt) {
+    // Closing standard input after this one line ends the session.
+    return `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`;
+  },
+};
+
+const gemini: AgentDefinition = {
+  id: 'gemini',
+  name: 'Gemini CLI',
+  binary: 'gemini',
+  versionArgs: ['--version'],
+  install: 'npm install -g @google/gemini-cli',
+  docs: 'https://www.geminicli.com/docs/cli/headless/',
+  signInArgs: [],
+  signInSteps: 'Gemini CLI opens. Choose "Sign in with Google" and finish in the browser, then quit it.',
+  readOnly: true,
+  runArgs(mode, _cwd, model) {
+    // Gemini CLI runs headless when standard input is not a terminal, and
+    // reads the request from it. `plan` is documented as read-only.
+    return ['--approval-mode', mode === 'edit' ? 'auto_edit' : 'plan', ...withModel(model)];
+  },
+};
+
+const qwen: AgentDefinition = {
+  id: 'qwen',
+  name: 'Qwen Code',
+  binary: 'qwen',
+  versionArgs: ['--version'],
+  install: 'npm install -g @qwen-code/qwen-code@latest',
+  docs: 'https://qwenlm.github.io/qwen-code-docs/en/users/features/headless/',
+  // `qwen auth` was removed; signing in is `/auth` inside a session.
+  signInArgs: [],
+  signInSteps: 'Qwen Code opens. Type /auth and follow it, then quit it.',
+  readOnly: true,
+  runArgs(mode, _cwd, model) {
+    // `plan` is documented as read-only; `auto-edit` approves file edits
+    // and still asks before shell commands, which a run cannot answer.
+    return ['--approval-mode', mode === 'edit' ? 'auto-edit' : 'plan', ...withModel(model)];
+  },
+};
+
+// Amp runs every tool without asking by default and documents no read-only
+// flag, so it runs only for edits, in a worktree.
+const amp: AgentDefinition = {
+  id: 'amp',
+  name: 'Amp',
+  binary: 'amp',
+  versionArgs: ['version'],
+  install: 'curl -fsSL https://ampcode.com/install.sh | bash',
+  docs: 'https://ampcode.com/docs/cli/execute-mode',
+  signInArgs: ['login'],
+  readOnly: false,
+  runArgs(_mode, _cwd, model) {
+    // Execute mode reads the request piped to it and exits after one turn.
+    return ['-x', ...withModel(model)];
+  },
+};
+
+// The Cursor CLI became Grok Build. Its documentation only shows the request
+// as an argument, which every user of the computer can read, so ACP finds
+// and signs it in but does not start it until standard input is confirmed.
+const grok: AgentDefinition = {
+  id: 'grok',
+  name: 'Grok Build, formerly Cursor CLI',
+  binary: 'grok',
+  versionArgs: ['version'],
+  install: 'curl -fsSL https://x.ai/cli/unified/install.sh | bash',
+  docs: 'https://docs.grok.com/build/cli/headless-scripting',
+  signInArgs: ['login'],
+  readOnly: false,
+  cannotRun: 'its documentation does not say it reads a request from standard input, and acp never puts a request on the command line, where other users of this computer could read it',
+  runArgs(_mode, cwd, model) {
+    return ['--cwd', cwd, '--no-auto-update', ...withModel(model)];
   },
 };
 
 /** In the order they are shown to the user. */
-export const AGENTS: AgentDefinition[] = [claude, codex, opencode];
+export const AGENTS: AgentDefinition[] = [claude, codex, opencode, antigravity, gemini, qwen, amp, grok];
 
 export function agentById(id: string): AgentDefinition | undefined {
   return AGENTS.find(agent => agent.id === id);
