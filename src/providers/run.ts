@@ -70,7 +70,7 @@ export function defaultTimeoutMinutes(mode: RunMode): number {
 
 // A tool can report "signed in" from a saved token that its service has since
 // refused. The status check cannot see that; only a real run does.
-const SIGN_IN_REFUSED = /\b401\b|failed to authenticate|token has been revoked|unauthori[sz]ed|not logged in/i;
+export const SIGN_IN_REFUSED = /\b401\b|failed to authenticate|token has been revoked|unauthori[sz]ed|not logged in/i;
 
 /**
  * Memory goes first and the request last: the request is the thing to act
