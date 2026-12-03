@@ -23,6 +23,8 @@ if(command.startsWith('memory:')){const result=runMemoryCommand(command,args,{ro
 // Skill commands only read the shipped skills and this project's settings.
 if(command.startsWith('skills:')||command==='design:check'){const result=runDesignCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('agents:')){const config=loadConfig();const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand});console.log(result.output);process.exit(result.exitCode)}
+// Usage opens only its own tables, not the task engine.
+if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:loadConfig().dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.
 if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:loadConfig().dataDir});process.exit(0)}

@@ -1,0 +1,292 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { resolveCommand } from '../src/cli/command.js';
+import { capacityFrom, claudeStatusLineReadings, codexLogReadings, codexReadings, windowName, type UsageReading } from '../src/usage/readings.js';
+import { UsageLedger } from '../src/usage/ledger.js';
+import { probeCodex, readCodexLog, type RpcSession } from '../src/usage/probes.js';
+import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/service.js';
+import { runUsageCommand } from '../src/usage/cli.js';
+
+// Real readings, copied from the tools on a maintainer's computer. Account
+// ids in them were replaced: the point of several tests is that ACP drops them.
+const NOW = new Date('2026-12-03T08:05:00.000Z');
+const FIVE_HOURS_RESET = 1796303055; // 2026-12-03T13:04:15Z
+const WEEK_RESET = 1796889855; // 2026-12-10T08:04:15Z
+
+/** `account/rateLimits/read` from `codex app-server`, codex-cli 0.160.0. */
+const CODEX_APP_SERVER = {
+  ordinaryUsageAllowed: true,
+  rateLimits: {
+    limitId: 'codex', limitName: null, normalModelSlug: null,
+    primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: FIVE_HOURS_RESET },
+    secondary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: WEEK_RESET },
+    credits: { hasCredits: false, unlimited: false, balance: '0' },
+    individualLimit: null, spendControlReached: false, planType: 'plus', rateLimitReachedType: null,
+  },
+  accountId: 'ACCOUNT-ID-THAT-MUST-NOT-BE-KEPT',
+  rateLimitUpsell: null,
+};
+
+/** One `token_count` line from a Codex session log, codex-cli 0.160.0. */
+const CODEX_LOG_LINE = JSON.stringify({
+  timestamp: '2026-12-02T08:45:34.444Z', ordinal: 1637, type: 'event_msg',
+  payload: {
+    type: 'token_count',
+    info: { total_token_usage: { input_tokens: 38560036, output_tokens: 138469, total_tokens: 38698505 } },
+    rate_limits: {
+      limit_id: 'codex', limit_name: null,
+      primary: { used_percent: 9.0, window_minutes: 300, resets_at: 1796218387 },
+      secondary: { used_percent: 1.0, window_minutes: 10080, resets_at: 1796805187 },
+      credits: { has_credits: false, unlimited: false, balance: '0' },
+      plan_type: 'plus', rate_limit_reached_type: null,
+    },
+  },
+});
+
+/** The documented status-line input of Claude Code (code.claude.com/docs/en/statusline). */
+const CLAUDE_STATUS_LINE = {
+  model: { id: 'claude-x', display_name: 'X' },
+  cost: { total_cost_usd: 0.01 },
+  rate_limits: {
+    five_hour: { used_percentage: 23.5, resets_at: FIVE_HOURS_RESET },
+    seven_day: { used_percentage: 41.2, resets_at: WEEK_RESET },
+  },
+};
+
+const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'acp-usage-'));
+
+/** Stands in for `codex app-server`: answers each request the way 0.160.0 does. */
+function fakeAppServer(answer: unknown | Error): { rpc: RpcSession; calls: Array<{ binary: string; args: string[]; methods: string[] }> } {
+  const calls: Array<{ binary: string; args: string[]; methods: string[] }> = [];
+  const rpc: RpcSession = async (binary, args, requests) => {
+    calls.push({ binary, args, methods: requests.map(request => String((request as { method: string }).method)) });
+    if (answer instanceof Error) throw answer;
+    return [{ id: 1, result: { userAgent: 'x' } }, { id: 2, result: answer }];
+  };
+  return { rpc, calls };
+}
+
+// ---- Reading what each agent reports ----
+
+test('windows are named the way people say them', () => {
+  assert.equal(windowName(300), '5h');
+  assert.equal(windowName(10080), 'week');
+  assert.equal(windowName(1440), 'day');
+  assert.equal(windowName(90), '90m');
+});
+
+test('Codex app server readings become a 5-hour and a weekly window, reported by Codex', () => {
+  const readings = codexReadings(CODEX_APP_SERVER, NOW, 'Codex app server');
+  assert.deepEqual(readings.map(r => [r.window, r.windowMinutes, r.used, r.limit, r.unit, r.resetsAt, r.source]), [
+    ['5h', 300, 2, 100, 'percent', '2026-12-03T13:04:15.000Z', 'reported'],
+    ['week', 10080, 0, 100, 'percent', '2026-12-10T08:04:15.000Z', 'reported'],
+  ]);
+  assert.equal(readings[0].agentId, 'codex');
+  assert.equal(readings[0].plan, 'plus');
+  assert.equal(readings[0].checkedAt, NOW.toISOString());
+  assert.doesNotMatch(JSON.stringify(readings), /ACCOUNT-ID/);
+});
+
+test('a Codex session log line gives the same windows, dated when Codex wrote it', () => {
+  const readings = codexLogReadings(CODEX_LOG_LINE);
+  assert.deepEqual(readings.map(r => [r.window, r.used, r.checkedAt]), [
+    ['5h', 9, '2026-12-02T08:45:34.444Z'],
+    ['week', 1, '2026-12-02T08:45:34.444Z'],
+  ]);
+  assert.match(readings[0].from, /session log/);
+});
+
+test('lines without rate limits give no readings', () => {
+  assert.deepEqual(codexLogReadings('{"type":"session_meta","payload":{"id":"x"}}'), []);
+  assert.deepEqual(codexLogReadings('not json'), []);
+  assert.deepEqual(codexReadings({ rateLimits: null }, NOW, 'x'), []);
+});
+
+test('the Claude Code status line gives its 5-hour and 7-day windows', () => {
+  const readings = claudeStatusLineReadings(CLAUDE_STATUS_LINE, NOW);
+  assert.deepEqual(readings.map(r => [r.agentId, r.window, r.used, r.resetsAt, r.source]), [
+    ['claude', '5h', 23.5, '2026-12-03T13:04:15.000Z', 'reported'],
+    ['claude', 'week', 41.2, '2026-12-10T08:04:15.000Z', 'reported'],
+  ]);
+});
+
+test('a status line before the first answer, or without a plan, gives nothing', () => {
+  assert.deepEqual(claudeStatusLineReadings({ model: {} }, NOW), []);
+  assert.deepEqual(claudeStatusLineReadings({ rate_limits: { five_hour: { used_percentage: 5, resets_at: FIVE_HOURS_RESET } } }, NOW).map(r => r.window), ['5h']);
+});
+
+// ---- Capacity for the planner ----
+
+const reading = (overrides: Partial<UsageReading>): UsageReading => ({
+  agentId: 'codex', window: '5h', windowMinutes: 300, used: 0, limit: 100, unit: 'percent', source: 'reported',
+  from: 'test', checkedAt: NOW.toISOString(), resetsAt: '2026-12-03T12:00:00.000Z', ...overrides,
+});
+
+test('capacity is what is left of the fullest window', () => {
+  const capacity = capacityFrom('codex', [reading({ used: 20 }), reading({ window: 'week', windowMinutes: 10080, used: 70, resetsAt: '2026-12-09T00:00:00.000Z' })], NOW);
+  assert.deepEqual([capacity.remainingPercent, capacity.window, capacity.source], [30, 'week', 'reported']);
+});
+
+test('a window whose reset time has passed counts as empty again', () => {
+  const capacity = capacityFrom('codex', [reading({ used: 95, resetsAt: '2026-12-03T08:00:00.000Z' })], NOW);
+  assert.equal(capacity.remainingPercent, 100);
+});
+
+test('without a reading from the agent, capacity is unknown, never guessed', () => {
+  assert.deepEqual(capacityFrom('opencode', [], NOW), { agentId: 'opencode', remainingPercent: null, source: 'none' });
+});
+
+// ---- Stored snapshots ----
+
+test('the ledger keeps snapshots in ACP storage and returns the latest per window', () => {
+  const dataDir = tempDir();
+  const ledger = new UsageLedger(dataDir);
+  ledger.save([reading({ used: 10, checkedAt: '2026-12-03T07:00:00.000Z' })]);
+  ledger.save([reading({ used: 15, checkedAt: '2026-12-03T08:00:00.000Z' }), reading({ window: 'week', windowMinutes: 10080, used: 3 })]);
+  assert.deepEqual(ledger.latest('codex').map(r => [r.window, r.used]), [['5h', 15], ['week', 3]]);
+  assert.equal(ledger.history('codex', '5h').length, 2);
+  ledger.close();
+  assert.ok(fs.existsSync(path.join(dataDir, 'acp.sqlite')), 'the same database file as the rest of ACP');
+});
+
+// ---- Probing the real tools ----
+
+test('Codex is asked through its own app server, kept open until it answers', async () => {
+  const { rpc, calls } = fakeAppServer(CODEX_APP_SERVER);
+  const readings = await probeCodex({ rpc, now: () => NOW });
+  assert.deepEqual(calls, [{ binary: 'codex', args: ['app-server'], methods: ['initialize', 'initialized', 'account/rateLimits/read'] }]);
+  assert.deepEqual(readings.map(r => [r.window, r.used]), [['5h', 2], ['week', 0]]);
+  assert.match(readings[0].from, /app server/);
+});
+
+test('when the app server cannot answer, the probe gives nothing instead of failing', async () => {
+  assert.deepEqual(await probeCodex({ rpc: fakeAppServer(new Error('spawn codex ENOENT')).rpc, now: () => NOW }), []);
+  assert.deepEqual(await probeCodex({ rpc: fakeAppServer({ error: 'x' }).rpc, now: () => NOW }), []);
+});
+
+test('the newest Codex session log with rate limits is read, and only its rate limits', () => {
+  const home = tempDir();
+  const older = path.join(home, 'sessions/2026/12/01');
+  const newer = path.join(home, 'sessions/2026/12/02');
+  fs.mkdirSync(older, { recursive: true });
+  fs.mkdirSync(newer, { recursive: true });
+  fs.writeFileSync(path.join(older, 'rollout-2026-12-01T10-00-00-a.jsonl'), CODEX_LOG_LINE.replace('"used_percent":9', '"used_percent":50') + '\n');
+  fs.writeFileSync(path.join(newer, 'rollout-2026-12-02T08-00-00-b.jsonl'), [
+    JSON.stringify({ type: 'session_meta', payload: { creator_account_id: 'ACCOUNT-ID-THAT-MUST-NOT-BE-KEPT' } }),
+    CODEX_LOG_LINE.replace('"used_percent":9', '"used_percent":4'),
+    CODEX_LOG_LINE,
+    '',
+  ].join('\n'));
+  const readings = readCodexLog(home);
+  assert.deepEqual(readings.map(r => [r.window, r.used]), [['5h', 9], ['week', 1]]);
+  assert.doesNotMatch(JSON.stringify(readings), /ACCOUNT-ID/);
+  assert.deepEqual(readCodexLog(path.join(home, 'missing')), []);
+});
+
+// ---- The report, capacity for routing, and the command ----
+
+test('refresh stores what Codex reports; agents that report nothing have no readings and no guess', async () => {
+  const dataDir = tempDir();
+  await refreshUsage({ dataDir, codexHome: tempDir() }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW });
+  const report = usageReport({ dataDir, now: NOW });
+  const byId = Object.fromEntries(report.agents.map(agent => [agent.id, agent]));
+  assert.deepEqual(report.agents.map(agent => agent.id), ['claude', 'codex', 'opencode']);
+  assert.deepEqual(byId.codex.readings.map(r => [r.window, r.source]), [['5h', 'reported'], ['week', 'reported']]);
+  assert.equal(byId.codex.capacity.remainingPercent, 98);
+  assert.deepEqual(byId.opencode.readings, []);
+  assert.deepEqual(byId.opencode.capacity, { agentId: 'opencode', remainingPercent: null, source: 'none' });
+});
+
+test('when the app server fails, refresh falls back to the Codex session log', async () => {
+  const dataDir = tempDir();
+  const codexHome = tempDir();
+  fs.mkdirSync(path.join(codexHome, 'sessions/2026/12/02'), { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'sessions/2026/12/02/rollout-x.jsonl'), CODEX_LOG_LINE + '\n');
+  await refreshUsage({ dataDir, codexHome }, { rpc: fakeAppServer(new Error('no')).rpc, now: () => NOW });
+  assert.deepEqual(new UsageLedger(dataDir).latest('codex').map(r => [r.window, r.used]), [['5h', 9], ['week', 1]]);
+});
+
+test('remainingCapacity reads stored snapshots without starting any tool', async () => {
+  const dataDir = tempDir();
+  await refreshUsage({ dataDir, codexHome: tempDir() }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW });
+  assert.deepEqual(remainingCapacity('codex', { dataDir, now: NOW }), {
+    agentId: 'codex', remainingPercent: 98, window: '5h', resetsAt: '2026-12-03T13:04:15.000Z', source: 'reported', checkedAt: NOW.toISOString(),
+  });
+  assert.equal(remainingCapacity('claude', { dataDir, now: NOW }).source, 'none');
+});
+
+test('`acp usage` is one word', () => {
+  assert.deepEqual(resolveCommand(['usage']), { command: 'usage:show', args: [] });
+  assert.deepEqual(resolveCommand(['usage', '--json']), { command: 'usage:show', args: ['--json'] });
+});
+
+test('acp usage prints a plain table with the source of each number', async () => {
+  const dataDir = tempDir();
+  const result = await runUsageCommand('usage:show', [], { dataDir, codexHome: tempDir() }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW });
+  assert.equal(result.exitCode, 0);
+  const lines = result.output.split('\n');
+  assert.match(lines[0], /^AGENT\s+WINDOW\s+USED\s+LEFT\s+RESETS\s+SOURCE$/);
+  assert.match(result.output, /^Codex\s+5h\s+2%\s+98%\s+in 4h 59m\s+reported by Codex/m);
+  assert.match(result.output, /^Codex\s+week\s+0%\s+100%\s+in 6d 23h\s+reported by Codex/m);
+  assert.match(result.output, /^Claude Code\s+-\s+-\s+-\s+-\s+no reading yet/m);
+  assert.match(result.output, /^OpenCode\s+-\s+-\s+-\s+-\s+OpenCode does not report plan limits/m);
+  assert.doesNotMatch(result.output, /runs?\b.*ACP|estimat/i, 'nothing ACP counted itself is shown as usage');
+});
+
+test('acp usage --json gives the planner the same data', async () => {
+  const dataDir = tempDir();
+  const result = await runUsageCommand('usage:show', ['--json'], { dataDir, codexHome: tempDir() }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW });
+  const report = JSON.parse(result.output);
+  assert.equal(report.agents.find((agent: { id: string }) => agent.id === 'codex').capacity.remainingPercent, 98);
+});
+
+test('acp usage --cached starts no tool', async () => {
+  const { rpc, calls } = fakeAppServer(CODEX_APP_SERVER);
+  await runUsageCommand('usage:show', ['--cached'], { dataDir: tempDir(), codexHome: tempDir() }, { rpc, now: () => NOW });
+  assert.equal(calls.length, 0);
+});
+
+test('acp usage --statusline stores Claude Code readings and prints a short line', async () => {
+  const dataDir = tempDir();
+  const result = await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW, stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.output, 'Claude 5h 24% · week 41%');
+  assert.deepEqual(new UsageLedger(dataDir).latest('claude').map(r => [r.window, r.used, r.source]), [['5h', 23.5, 'reported'], ['week', 41.2, 'reported']]);
+});
+
+test('acp usage --statusline with no plan reading prints nothing and stores nothing', async () => {
+  const dataDir = tempDir();
+  const result = await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW, stdin: async () => '{"model":{}}' });
+  assert.deepEqual(result, { output: '', exitCode: 0 });
+  assert.deepEqual(new UsageLedger(dataDir).latest('claude'), []);
+});
+
+test('until Claude Code has reported, the table says how to get its real numbers', async () => {
+  const dataDir = tempDir();
+  const before = await runUsageCommand('usage:show', ['--cached'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW });
+  assert.match(before.output, /set Claude Code's statusLine command to: acp usage --statusline/);
+  await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW, stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
+  const after = await runUsageCommand('usage:show', ['--cached'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => NOW });
+  assert.match(after.output, /^Claude Code\s+5h\s+24%\s+76%\s+in 4h 59m\s+reported by Claude Code \(Claude Code status line\)/m);
+  assert.doesNotMatch(after.output, /statusLine command/);
+});
+
+test('the server gives the same report at /api/usage, from stored readings', async () => {
+  const { startUi } = await import('../src/cli/ui.js');
+  const dataDir = tempDir();
+  await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => new Date(), stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
+  if (!started) return;
+  try {
+    const { port } = server.address() as { port: number };
+    const report = await (await fetch(`http://127.0.0.1:${port}/api/usage`)).json() as { agents: Array<{ id: string; readings: Array<{ used: number; source: string }> }> };
+    assert.deepEqual(report.agents.map(agent => agent.id), ['claude', 'codex', 'opencode']);
+    assert.deepEqual(report.agents[0].readings.map(r => [r.used, r.source]), [[23.5, 'reported'], [41.2, 'reported']]);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
