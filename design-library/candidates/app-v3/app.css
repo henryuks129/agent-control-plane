@@ -271,3 +271,10 @@ a.nav-item.quiet{justify-content:center}
 .page-head>div>h2{display:none}
 .page-head p{margin-top:0}
 .ref .meta{display:block}
+
+/* Both sides collapse: sidebar from the top-bar button, agent panel from Agents or its close button */
+.menu-btn{display:inline-flex}
+.app.collapsed{grid-template-columns:minmax(0,1fr)}
+.app.collapsed .sidebar{display:none}
+.app:not(.collapsed) .top .menu-btn{display:none}
+@media (max-width:650px){.app:not(.collapsed) .top .menu-btn,.app .top .menu-btn{display:inline-flex}.app.collapsed .sidebar{display:flex}}

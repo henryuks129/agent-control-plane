@@ -72,7 +72,7 @@
     const nav = (h, icon, label, count, extra = '') => `<a class="nav-item ${r.page === h ? 'active' : ''}" href="#${h}" ${extra}>${ic(icon)}<span>${label}</span>${count ? `<span class="count">${count}</span>` : ''}</a>`;
     const th = (title, dot, active) => `<a class="nav-item thread-link ${active ? 'active' : ''}" href="#thread">${title}${dot ? `<span class="dot ${dot}"></span>` : ''}</a>`;
     return `<aside class="sidebar" id="sidebar">
-      <a class="brand" href="#thread" aria-label="acp home">${ACP_LOGO.lockup(LOGO, 24)}</a>
+      <div class="row" style="padding-right:4px"><a class="brand" href="#thread" aria-label="acp home" style="margin-bottom:0">${ACP_LOGO.lockup(LOGO, 24)}</a><button class="quiet icon-btn spacer" id="sideClose" aria-label="Hide sidebar" title="Hide sidebar">${ic('panel')}</button></div><div style="height:18px"></div>
       <a class="nav-item new-thread" href="#thread?s=empty" style="border:1px solid var(--line)">${ic('plus')}New thread</a>
       <button class="project" aria-label="Switch project">${ic('folder')}Fieldwork<span class="chev">${ic('down')}</span></button>
       <nav class="threads" aria-label="Threads">
@@ -95,7 +95,7 @@
   }
   function top(crumb, title, actions = '') {
     return `<header class="top">
-      <button class="quiet icon-btn menu-btn" id="menuBtn" aria-label="Open sidebar">${ic('menu')}</button>
+      <button class="quiet icon-btn menu-btn" id="menuBtn" aria-label="Show or hide sidebar" title="Sidebar">${ic('panel')}</button>
       <div class="grow"><div class="crumb">${crumb}</div><h1>${title}</h1></div>
       <div class="actions">${actions}</div>
     </header>`;
@@ -119,6 +119,7 @@
   }
 
   /* ---------- thread ---------- */
+  let sideCollapsed = localStorage.getItem('acp-side') === 'closed';
   let panelTab = ['work', 'usage', 'context'].includes(P.get('panel')) ? P.get('panel') : 'work', panelOpen = window.innerWidth > 1000, panelWide = false, workerOpen = -1, popover = '';
 
   function workerState(st) {
@@ -165,11 +166,15 @@
       <h3>Changes</h3>${['PricingCard.tsx +64', 'PlanToggle.tsx +31', 'pricing.css +48'].map((f) => `<div class="layer"><span class="mono grow" style="font-size:12px">${f.split(' ')[0]}</span><span class="diff-add mono">${f.split(' ')[1]}</span></div>`).join('')}`;
   }
   function inspector(s) {
-    const head = { plan: 'Waiting for your OK', review: 'Work complete', offline: 'Last known state', empty: 'Ready' }[s] || 'Parallel work';
-    const sub = { plan: 'Nothing starts until you approve the plan.', review: 'Ready for your review.', offline: 'Kept from the last checkpoint.' }[s] || 'One plan, shared across your models.';
+    const head = { plan: 'Waiting for your OK', review: 'Work complete', offline: 'Last known state', empty: 'Ready to work' }[s] || 'Parallel work';
+    const sub = { plan: 'Nothing starts until you approve the plan.', review: 'Ready for your review.', offline: 'Kept from the last checkpoint.', empty: 'Who can take this thread.' }[s] || 'One plan, shared across your models.';
     let inner;
     if (workerOpen >= 0) inner = workerDetail(workerOpen, s);
-    else {
+    else if (s === 'empty') {
+      inner = `<h3>Planner</h3><div class="coord">${prov('codex')}<div class="grow"><strong class="sm" style="font-weight:550">Codex</strong><span class="xs muted" style="display:block">Plans and routes the work</span></div><button class="quiet" style="font-size:12px">Change</button></div>
+        <h3>Available</h3>${AGENTS.map((a) => `<div class="worker" style="cursor:default">${prov(a.k)}<span class="grow"><strong>${PROV[a.k].name}</strong><span class="sub">${a.plan}</span></span><span class="state ${a.cls === 'wait' ? 'wait' : ''}">${a.cls === 'wait' ? 'At limit' : 'Ready'}</span></div>`).join('')}
+        <div style="margin-top:20px">${usageBlock(false)}</div>`;
+    } else {
       const ws = threadWorkers(s);
       const work = `<h3>Coordinating</h3>
         <div class="coord">${prov(s === 'plan' ? 'claude' : 'codex')}<div class="grow"><strong class="sm" style="font-weight:550">${s === 'plan' ? 'Claude' : 'Codex'}</strong><span class="xs muted" style="display:block">${s === 'plan' ? 'Planning' : 'Continuing from checkpoint'}</span></div></div>
@@ -249,11 +254,11 @@
   }
   function threadView(r) {
     const s = r.s || 'working';
-    const panelBtn = s === 'empty' ? '' : `<button class="${panelOpen ? 'on' : ''}" data-act="panel">${ic('agents')}<span class="lbl">Agents</span> 4</button>`;
+    const panelBtn = `<button class="${panelOpen ? 'on' : ''}" data-act="panel">${ic('agents')}<span class="lbl">Agents</span> ${s === 'empty' ? 3 : 4}</button>`;
     return top('Fieldwork', s === 'empty' ? 'New thread' : 'Pricing page', `${s === 'empty' ? '' : `<a class="nav-item" href="#review/1" style="width:auto;border:1px solid var(--line);font-size:12px">${ic('branch')}<span class="lbl">Changes</span> 6</a>`}${panelBtn}`) +
-      `<div class="body ${s === 'empty' ? '' : 'with-panel'} ${panelWide ? 'wide' : ''}">
+      `<div class="body ${panelOpen ? 'with-panel' : ''} ${panelWide ? 'wide' : ''}">
         <section class="main" style="min-width:0"><div class="scroll" style="flex:1"><div class="convo" style="${s === 'empty' ? 'height:100%;padding:0' : ''}">${conversation(s)}</div></div>${composer(s)}</section>
-        ${s === 'empty' ? '' : inspector(s)}
+        ${panelOpen ? inspector(s) : ''}
       </div>`;
   }
 
@@ -442,7 +447,7 @@
     if (!html) return;
     $('#root').innerHTML = full
       ? `<div style="height:calc(100dvh - 30px)">${html}</div>${strip(r)}`
-      : `<div class="app">${sidebar(r)}<div class="scrim" id="scrim"></div><div class="main" style="min-height:0">${html}</div></div>${strip(r)}`;
+      : `<div class="app ${sideCollapsed ? 'collapsed' : ''}">${sidebar(r)}<div class="scrim" id="scrim"></div><div class="main" style="min-height:0">${html}</div></div>${strip(r)}`;
     document.querySelectorAll('#root .table').forEach((t) => { const w = document.createElement('div'); w.className = 'tw'; t.replaceWith(w); w.appendChild(t); });
     document.title = `acp · ${r.page[0].toUpperCase() + r.page.slice(1)}`;
   }
@@ -450,7 +455,10 @@
     const t = e.target.closest('button,[data-act]');
     if (!t) return;
     if (t.id === 'themeBtn') { const n = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('acp-theme', n); const p = new URLSearchParams(location.search); p.delete('theme'); location.search = p.toString(); return; }
-    if (t.id === 'menuBtn') { $('#sidebar').classList.add('open'); $('#scrim').classList.add('open'); return; }
+    if (t.id === 'menuBtn' || t.id === 'sideClose') {
+      if (window.innerWidth <= 650) { const open = t.id === 'menuBtn'; $('#sidebar').classList.toggle('open', open); $('#scrim').classList.toggle('open', open); return; }
+      sideCollapsed = !sideCollapsed; localStorage.setItem('acp-side', sideCollapsed ? 'closed' : 'open'); render(); return;
+    }
     if (t.dataset.act === 'panel') { panelOpen = !panelOpen; render(); return; }
     if (t.dataset.act === 'wide') { panelWide = !panelWide; render(); return; }
     if (t.dataset.act === 'worker-back') { workerOpen = -1; render(); return; }
