@@ -52,7 +52,8 @@ acp connect codex
 ```
 
 `acp connect <agent>` opens that agent's own sign-in in your terminal, then
-checks again. If the agent is already signed in, it does nothing. If the agent
+checks again. If the agent is already signed in, it does nothing; add
+`--again` when a run was refused even though the tool says it is signed in. If the agent
 is not installed, it shows the maker's install command and installs nothing.
 
 | Agent | `acp connect` opens |
@@ -117,7 +118,8 @@ These limits are enforced by each tool, not by ACP.
 ## If a run fails
 
 - **"sign-in was refused":** the tool reported it was signed in, but its
-  service rejected the saved sign-in. Sign in again with `acp connect <agent>`.
+  service rejected the saved sign-in. Sign in again with
+  `acp connect <agent> --again`.
 - **A model is not available on your plan or in your country:** choose
   another with `--model`. `opencode models` lists OpenCode's.
 - **"was stopped after N minutes":** the run reached its time limit. The

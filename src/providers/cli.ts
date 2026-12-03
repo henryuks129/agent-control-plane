@@ -8,7 +8,8 @@ import { AGENTS, agentById, signInCommand, type AgentDefinition } from './regist
 
 export const AGENTS_USAGE = `Agent commands:
   acp agents                                           show each agent: installed, signed in, its models, and what to fix
-  acp connect <agent>                                  open that agent's own sign-in, then check it again
+  acp connect <agent> [--again]                        open that agent's own sign-in, then check it again
+                                                       (--again signs in even when the tool says it already is)
   acp run <agent> [--edit] [--files a,b] "<request>"   run one request in its own worktree
                                                        (without --edit the agent can read and answer but not change files)
                                                        add --model <name> to use a specific model
@@ -54,7 +55,7 @@ function describe(agent: AgentDefinition, status: AgentStatus): string[] {
 
 const CONNECT_USAGE = `Use: acp connect <agent>, where <agent> is one of: ${AGENTS.map(agent => agent.id).join(', ')}`;
 
-async function connect(agentId: string | undefined, deps: { run: CommandRunner; interactive?: InteractiveRunner; say?: (line: string) => void }): Promise<{ output: string; exitCode: number }> {
+async function connect(agentId: string | undefined, again: boolean, deps: { run: CommandRunner; interactive?: InteractiveRunner; say?: (line: string) => void }): Promise<{ output: string; exitCode: number }> {
   const agent = agentId ? agentById(agentId) : undefined;
   if (!agent) return { output: CONNECT_USAGE, exitCode: 1 };
 
@@ -62,7 +63,9 @@ async function connect(agentId: string | undefined, deps: { run: CommandRunner; 
   // ACP never installs a tool: that is the user's choice, from the maker's own command.
   if (!before.installed) return { output: `${agent.name} is not installed. To install it, run: ${agent.install}\nThen run acp connect ${agent.id}.`, exitCode: 1 };
   // A sign-in the tool already has is used as it is: no second sign-in.
-  if (before.signedIn === true) return { output: `${agent.name} is already signed in (${before.detail}). Nothing to do.`, exitCode: 0 };
+  // `--again` is for the one case the status cannot see: a saved sign-in
+  // the tool's service has since refused, which only a run reveals.
+  if (before.signedIn === true && !again) return { output: `${agent.name} is already signed in (${before.detail}). Nothing to do.`, exitCode: 0 };
 
   const say = deps.say ?? (() => {});
   say(`Opening ${agent.name}'s own sign-in: ${signInCommand(agent)}`);
@@ -93,7 +96,7 @@ export async function runAgentsCommand(
     return { output: blocks.join('\n\n'), exitCode: 0 };
   }
 
-  if (command === 'agents:connect') return connect(args[0], deps);
+  if (command === 'agents:connect') return connect(args.find(arg => !arg.startsWith('--')), args.includes('--again'), deps);
 
   if (command === 'agents:run') {
     const agentId = args[0];

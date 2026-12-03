@@ -142,7 +142,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
     hint = `Its work so far is kept in the worktree. To give a run longer, add --timeout <minutes>.`;
   } else if (result.code !== 0) {
     hint = SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
-      ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id}`
+      ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
       : 'If the model is not available on your plan, choose another with --model <name>.';
   }
 

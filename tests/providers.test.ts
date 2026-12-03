@@ -211,7 +211,7 @@ test('when a tool says it is signed in but the run is refused, the user is told 
   };
   const result = await runAgentsCommand('agents:run', ['claude', 'Say hi'], { root, worktreeDir: path.join(root, 'worktrees'), dataDir: root }, { run: refused });
   assert.equal(result.exitCode, 1);
-  assert.match(result.output, /Claude Code's sign-in was refused\. Sign in again with: acp connect claude/);
+  assert.match(result.output, /Claude Code's sign-in was refused\. Sign in again with: acp connect claude --again/);
 });
 
 test('an ordinary failure is not mistaken for a sign-in problem', async () => {

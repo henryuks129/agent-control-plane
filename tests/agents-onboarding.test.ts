@@ -241,7 +241,7 @@ test('a run refused for an expired sign-in points to acp connect', async () => {
     return failed('Error: authentication required\n');
   };
   const { output } = await runAgentsCommand('agents:run', ['gemini', 'Say hi'], { root, worktreeDir: path.join(root, 'w'), dataDir: root }, { run: tools });
-  assert.match(output, /Gemini CLI's sign-in was refused\. Sign in again with: acp connect gemini/);
+  assert.match(output, /Gemini CLI's sign-in was refused\. Sign in again with: acp connect gemini --again/);
 });
 
 // ---- `acp connect` ----
@@ -263,6 +263,14 @@ test('acp connect leaves an agent that is already signed in alone', async () => 
   assert.equal(result.exitCode, 0);
   assert.match(result.output, /Claude Code is already signed in \(Claude Pro plan\)\. Nothing to do\./);
   assert.deepEqual(launched, []);
+});
+
+test('acp connect --again signs in again when the tool says signed in but its service refused the sign-in', async () => {
+  const launched: string[] = [];
+  const { deps } = connectDeps(fakeTools({ 'claude --version': ok('2.1.190'), 'claude auth status': ok(CLAUDE_IN) }), launched);
+  const result = await runAgentsCommand('agents:connect', ['claude', '--again'], here, deps);
+  assert.deepEqual(launched, ['claude auth login']);
+  assert.equal(result.exitCode, 0);
 });
 
 test('acp connect opens the agent\'s own sign-in, then checks again', async () => {
