@@ -9,7 +9,7 @@ import { GitManager } from '../git/worktrees.js';
 import { agentStatus, type CommandRunner } from '../providers/detect.js';
 import { AGENTS, agentById, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
 
-const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
+export const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
 import { SessionStore, type Session, type Turn } from './store.js';
 import { outputFile } from './worker.js';
 

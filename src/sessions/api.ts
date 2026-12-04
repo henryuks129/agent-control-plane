@@ -35,7 +35,7 @@ async function body(request: http.IncomingMessage): Promise<Record<string, unkno
  * another site, which this server never allows. So writes take JSON only,
  * and a request that names another site as its origin is refused outright.
  */
-function writeRefusal(request: http.IncomingMessage): [number, string] | undefined {
+export function writeRefusal(request: http.IncomingMessage): [number, string] | undefined {
   const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') return [415, 'Send JSON, with content-type: application/json'];
   const origin = request.headers.origin;
@@ -49,7 +49,7 @@ const optionalString = (value: unknown, field: string) => {
   return value;
 };
 
-function statusFor(message: string): number {
+export function statusFor(message: string): number {
   if (/^No session called/.test(message)) return 404;
   if (/still working|already working|already exists/.test(message)) return 409;
   return 400;

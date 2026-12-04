@@ -32,6 +32,50 @@ function append(file: string, text: string) {
 }
 
 /**
+ * The same turn as structured events, one JSON object per line, beside the
+ * readable log. The app streams these: the log stays the person's terminal
+ * view, and nothing has to guess which of its lines was a command.
+ */
+export function eventsFile(dataDir: string, sessionId: string): string {
+  return path.join(dataDir, 'sessions', sessionId, 'events.jsonl');
+}
+
+export interface SessionEvent {
+  /** The event's place in the session's log, from 1. */
+  seq: number;
+  turn: number;
+  kind: 'request' | 'message' | 'action' | 'error' | 'status';
+  text: string;
+  at: string;
+  status?: SessionStatus;
+}
+
+/** Events after `afterSeq`, in order. A torn last line (still being written) is left for the next read. */
+export function readEvents(dataDir: string, sessionId: string, afterSeq: number): SessionEvent[] {
+  let text: string;
+  try { text = fs.readFileSync(eventsFile(dataDir, sessionId), 'utf8'); } catch { return []; }
+  const events: SessionEvent[] = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try {
+      const event = JSON.parse(line) as SessionEvent;
+      if (event.seq > afterSeq) events.push(event);
+    } catch { /* a line still being written */ }
+  }
+  return events;
+}
+
+/** Appends events for one turn. Only one worker runs a session's turn at a time, so it owns the numbering. */
+function eventWriter(dataDir: string, sessionId: string, turn: number) {
+  const file = eventsFile(dataDir, sessionId);
+  let seq = readEvents(dataDir, sessionId, 0).at(-1)?.seq ?? 0;
+  return (kind: SessionEvent['kind'], text: string, status?: SessionStatus) => {
+    const event: SessionEvent = { seq: ++seq, turn, kind, text, at: new Date().toISOString(), ...(status ? { status } : {}) };
+    append(file, `${JSON.stringify(event)}\n`);
+  };
+}
+
+/**
  * What the agent is sent. A turn that starts a new agent conversation gets
  * ACP's memory, as a run does. A follow-up gets only the new message: the
  * agent already holds the earlier turns, so sending them again would only
@@ -76,13 +120,16 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     const turn = turns.at(-1)!;
     if (turn.endedAt) return;
     const log = outputFile(where.dataDir, sessionId);
+    const emit = eventWriter(where.dataDir, sessionId, turn.n);
     append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
+    emit('request', turn.request);
 
     try {
-      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, deps);
+      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, deps);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       append(log, `\n· needs you: ${reason}\n`);
+      emit('status', `needs you: ${reason}`, 'needs you');
       store.needsYou(sessionId, reason);
     }
   } finally {
@@ -90,7 +137,7 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
   }
 }
 
-async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, deps: { run: CommandRunner }) {
+async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, emit: ReturnType<typeof eventWriter>, deps: { run: CommandRunner }) {
   const agent = agentById(session.agent)!;
   // No conversation yet: this turn starts one. Claude Code takes an ID chosen
   // here; it is recorded once the turn shows the conversation exists.
@@ -104,13 +151,16 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   let pending = '';
   const read = (line: string) => {
     const event = readAgentLine(session.agent, line);
-    if (event.sessionId && event.sessionId !== reported) {
+    // Claude Code's ID is the one ACP chose; it is recorded only once a turn
+    // has gone through (below), even though its first event repeats it.
+    if (event.sessionId && session.agent !== 'claude' && event.sessionId !== reported) {
       reported = event.sessionId;
       store.setAgentSessionId(session.id, event.sessionId);
     }
     if (event.text !== undefined) {
       append(log, `${event.text}\n`);
-      if (event.kind === 'message') lastMessage = session.agent === 'claude' ? `${lastMessage}\n${event.text}` : event.text;
+      emit(event.kind ?? 'message', event.text);
+      if (event.kind === 'message') lastMessage = event.text;
     }
   };
 
@@ -172,4 +222,5 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   };
   store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
   append(log, `\n· ${status}${reason ? `: ${reason}` : ''}\n`);
+  emit('status', `${status}${reason ? `: ${reason}` : ''}`, status);
 }
