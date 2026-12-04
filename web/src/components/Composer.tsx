@@ -67,6 +67,8 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   };
 
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // While an input method is composing, Enter confirms the composition.
+    if (event.nativeEvent.isComposing) return;
     if (menu && items) {
       if (event.key === 'ArrowDown') { event.preventDefault(); setSelected(value => (value + 1) % items); return; }
       if (event.key === 'ArrowUp') { event.preventDefault(); setSelected(value => (value - 1 + items) % items); return; }
@@ -77,7 +79,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
       }
     }
     if (event.key === 'Escape') { setMenu(''); return; }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(); }
   };
 
   const change = (value: string) => {
@@ -97,7 +99,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
             {slashError && <div className="empty-row">Could not load the list: {slashError}</div>}
             {slash && slashItems.length === 0 && <div className="empty-row">Nothing starts with /{query}</div>}
             {slashItems.map((entry, i) => (
-              <button key={entry.label} role="menuitem" className={i === selected ? 'sel' : ''} onMouseDown={event => { event.preventDefault(); pickSlash(entry); }} title={entry.source ?? undefined}>
+              <button key={entry.label} role="menuitem" className={i === selected ? 'sel' : ''} onMouseDown={event => event.preventDefault()} onClick={() => pickSlash(entry)} title={entry.source ?? undefined}>
                 <span className="mono">{entry.label}</span><span className="k" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 170 }}>{entry.kind === 'skill' ? `skill · ${entry.about}` : entry.about}</span>
               </button>
             ))}
@@ -107,7 +109,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           <div className="popover" role="menu" aria-label="Choose an agent">
             {atItems.length === 0 && <div className="empty-row">No agents found yet</div>}
             {atItems.map((candidate, i) => (
-              <button key={candidate.id} role="menuitem" className={i === selected ? 'sel' : ''} disabled={!candidate.canStartThreads} onMouseDown={event => { event.preventDefault(); pickAgent(candidate); }}>
+              <button key={candidate.id} role="menuitem" className={i === selected ? 'sel' : ''} disabled={!candidate.canStartThreads} onMouseDown={event => event.preventDefault()} onClick={() => pickAgent(candidate)}>
                 <AgentMark agent={candidate.id} name={candidate.name} size="sm" />{candidate.name}
                 <span className="k">{candidate.canStartThreads ? 'ready' : candidate.readiness === 'ready' ? 'not in threads yet' : candidate.readiness.replace('-', ' ')}</span>
               </button>
@@ -141,7 +143,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
         </div>
       </div>
       <div className="hint">
-        <span>{blocked ?? (working ? 'The agent is working. Follow-ups open when it finishes.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
+        <span>{blocked ?? (working ? 'The agent is working. Follow-ups open when it finishes.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
         <span className="row" style={{ gap: 4 }}><Icon name="lock" className="xs" />Changes need your approval</span>
       </div>
     </div>

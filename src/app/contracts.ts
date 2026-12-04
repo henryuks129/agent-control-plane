@@ -177,6 +177,14 @@ export interface ChangedFile {
   /** A file Git sees as binary has no line counts. */
   binary: boolean;
   status: 'added' | 'modified' | 'deleted' | 'renamed';
+  /** For a rename: the name it had. */
+  previousPath: string | null;
+}
+
+/** The whole readable diff of one revision, for when `Changes.diff` was cut. */
+export interface FullDiff {
+  revision: string;
+  diff: string;
 }
 
 export interface Changes {
@@ -187,7 +195,7 @@ export interface Changes {
   files: ChangedFile[];
   added: number;
   removed: number;
-  /** The unified diff. Cut at `DIFF_LIMIT_BYTES`; `truncated` then says so. */
+  /** The unified diff. Cut at `DIFF_LIMIT_BYTES`; `truncated` then says so, and `/diff` has the rest. */
   diff: string;
   truncated: boolean;
   /** False when the worktree is gone, so nothing can be read. */
@@ -255,7 +263,6 @@ export interface MemoryResponse {
   knowledge: string;
   rules: MemoryRule[];
   proposals: Array<{ name: string; paths: string[]; body: string }>;
-  user: string;
 }
 
 export interface ResolvedMemory {

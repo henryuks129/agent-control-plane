@@ -17,6 +17,7 @@
 //   POST /threads/:id/messages         a follow-up: {text}
 //   POST /threads/:id/stop             stop the agent
 //   GET  /threads/:id/changes          what the thread changed, from Git
+//   GET  /threads/:id/diff?revision=…  the whole diff of that revision, when the page's copy was cut
 //   GET  /threads/:id/review           changes, evidence, decision
 //   POST /threads/:id/decision         approve or reject one reviewed revision
 //   GET  /memory                       the layers and their files
@@ -42,9 +43,9 @@ import { readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
-import { addedLines, applyToProject, checkApplies, projectEditsIn, readChanges } from './changes.js';
+import { addedLines, alreadyApplied, applyToProject, checkApplies, projectEditsIn, readChanges, touchedPaths, type FullChange } from './changes.js';
 import {
-  API_PREFIX, type AgentInfo, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
+  API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type ThreadStatus, type ThreadSummary,
 } from './contracts.js';
@@ -219,14 +220,30 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
     };
   }
 
-  async function review(ref: string): Promise<Review & { patch: string; overlap: string[] }> {
+  /**
+   * Settles an approval left half done by a process that stopped between
+   * writing the files and recording the decision (see decisions.ts).
+   * Returns why approval must wait, when the project cannot tell.
+   */
+  async function settleInterrupted(sessionId: string, project: string, full: FullChange): Promise<string | null> {
+    const pending = withDecisions(where.dataDir, store => store.pending(sessionId));
+    if (!pending) return null;
+    if (pending.revision === full.changes.revision && full.patch.length) {
+      if (await alreadyApplied(project, full.patch)) { withDecisions(where.dataDir, store => store.finish(sessionId)); return null; }
+      if (!(await checkApplies(project, full.patch))) { withDecisions(where.dataDir, store => store.drop(sessionId)); return null; }
+    }
+    return 'An earlier approval stopped part way and your project no longer matches either side of it. Check the files it lists, then reject or approve again from a clean state';
+  }
+
+  async function review(ref: string): Promise<Review & { patch: Buffer; fullDiff: string }> {
     const { session } = await showSession(where, ref, deps);
-    const { changes, patch } = await readChanges(session.worktree, session.base, session.branch);
+    const full = await readChanges(session.worktree, session.base, session.branch);
+    const { changes, patch, gitlinks } = full;
+    const interrupted = await settleInterrupted(session.id, session.project, full);
     const decision = withDecisions(where.dataDir, store => store.get(session.id));
-    const files = changes.files.map(file => file.path);
-    const overlap = files.length ? await projectEditsIn(session.project, files) : [];
-    const secrets = patch ? findSecrets(addedLines(patch)) : [];
-    const applies = patch ? await checkApplies(session.project, patch) : null;
+    const overlap = await projectEditsIn(session.project, touchedPaths(changes.files));
+    const secrets = patch.length ? findSecrets(addedLines(patch.toString('utf8'))) : [];
+    const applies = patch.length && !decision ? await checkApplies(session.project, patch) : null;
 
     const checks: Evidence['checks'] = [];
     checks.push(session.status === 'done' ? { name: 'Agent finished', state: 'passed', detail: `Turn ${session.turns} ended normally` }
@@ -235,23 +252,30 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
     checks.push(changes.files.length
       ? { name: 'Changes', state: 'passed', detail: `${plural(changes.files.length, 'file')} · +${changes.added} −${changes.removed}` }
       : { name: 'Changes', state: changes.available ? 'failed' : 'unknown', detail: changes.available ? 'Nothing changed in the worktree' : 'The worktree is gone' });
-    if (patch) {
+    if (patch.length) {
       checks.push(secrets.length ? { name: 'Secret scan', state: 'failed', detail: `Found in added lines: ${secrets.join(', ')}` } : { name: 'Secret scan', state: 'passed', detail: 'No secrets in added lines' });
-      checks.push(overlap.length ? { name: 'Applies to your project', state: 'failed', detail: `You have your own edits in ${overlap.join(', ')}` }
-        : applies ? { name: 'Applies to your project', state: 'failed', detail: applies } : { name: 'Applies to your project', state: 'passed', detail: 'Applies cleanly' });
+      if (gitlinks.length) checks.push({ name: 'Submodules', state: 'failed', detail: `Moves the submodule pointer of ${gitlinks.join(', ')}` });
+      if (!decision) {
+        checks.push(overlap.length ? { name: 'Applies to your project', state: 'failed', detail: `You have your own edits in ${overlap.join(', ')}` }
+          : applies ? { name: 'Applies to your project', state: 'failed', detail: applies } : { name: 'Applies to your project', state: 'passed', detail: 'Applies cleanly' });
+      }
     }
     checks.push({ name: 'Tests', state: 'not-run', detail: "acp has not run this project's tests for this thread" });
 
     const blockedBy = decision ? `Already ${decision.verdict}`
-      : session.status === 'working' ? 'The agent is still working'
+      : interrupted
+      ?? (session.status === 'working' ? 'The agent is still working'
       : !changes.available ? 'The worktree is gone, so there is nothing to apply'
       : !changes.files.length ? 'There are no changes to apply'
       : secrets.length ? 'The secret scan failed'
+      : gitlinks.length ? `It moves a submodule pointer (${gitlinks.join(', ')}), which writing files cannot apply. Update the submodule yourself`
       : overlap.length ? `You have your own edits in ${overlap.join(', ')}. Commit or put them aside first`
       : applies ? `It does not apply to your project: ${applies}`
-      : null;
-    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, patch, overlap };
+      : null);
+    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, patch, fullDiff: full.fullDiff };
   }
+
+  const publicReview = ({ patch: _patch, fullDiff: _fullDiff, ...rest }: Awaited<ReturnType<typeof review>>): Review => rest;
 
   async function decide(ref: string, input: Record<string, unknown>): Promise<Review> {
     const verdict = input.verdict;
@@ -261,17 +285,28 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
     const note = optionalString(input.note, 'note') ?? null;
     const run = async () => {
       const current = await review(ref);
+      const id = current.thread.id;
       if (current.decision) throw new HttpError(409, `This change was already ${current.decision.verdict}`);
+      if (withDecisions(where.dataDir, store => store.pending(id))) throw new HttpError(409, current.evidence.blockedBy ?? 'An earlier approval is still being settled');
       if (current.changes.revision !== revision) throw new HttpError(409, 'The changes moved on since you reviewed them. Review the new revision');
-      let applied: string[] = [];
+      let decision: ReviewDecision;
       if (verdict === 'approved') {
         if (current.evidence.blockedBy) throw new HttpError(409, current.evidence.blockedBy);
-        await applyToProject((await showSession(where, ref, deps)).session.project, current.patch);
-        applied = current.changes.files.map(file => file.path);
+        const applied = current.changes.files.map(file => file.path);
+        // Recorded before the files are written, so a stop in between is found and settled later.
+        withDecisions(where.dataDir, store => store.begin(id, revision, note, applied));
+        try {
+          await applyToProject((await showSession(where, ref, deps)).session.project, current.patch);
+        } catch (error) {
+          withDecisions(where.dataDir, store => store.drop(id));
+          throw new HttpError(409, `It could not be written to your project: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+        }
+        decision = withDecisions(where.dataDir, store => store.finish(id));
+      } else {
+        decision = { verdict, revision, note, applied: [], at: new Date().toISOString() };
+        withDecisions(where.dataDir, store => store.save(id, decision));
       }
-      const decision: ReviewDecision = { verdict, revision, note, applied, at: new Date().toISOString() };
-      withDecisions(where.dataDir, store => store.save(current.thread.id, decision));
-      const { patch: _patch, overlap: _overlap, ...rest } = current;
+      const rest = publicReview(current);
       return { ...rest, thread: { ...rest.thread, decided: verdict }, decision, evidence: { ...rest.evidence, blockedBy: `Already ${verdict}` } } satisfies Review;
     };
     const next = approvals.then(run, run);
@@ -279,8 +314,13 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
     return next;
   }
 
-  function memory(): MemoryResponse {
-    const root = where.root;
+  /** The repository's top, where `.acp/` lives, even when acp ui was started in a subfolder. */
+  async function projectRoot(): Promise<string> {
+    try { return await projectOf(where.root); } catch { return where.root; }
+  }
+
+  async function memory(): Promise<MemoryResponse> {
+    const root = await projectRoot();
     const project = loadProjectMemory(root);
     const userFile = path.join(where.dataDir, 'memory', 'user.md');
     const user = textInfo(userFile);
@@ -298,12 +338,13 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
       knowledge: project.knowledge,
       rules: project.rules.map(rule => ({ name: rule.name, paths: rule.paths, keywords: rule.keywords, check: rule.check ?? null, learnedFrom: rule.learnedFrom ?? null, body: rule.body })),
       proposals: listProposals(root),
-      user: loadUserMemory(where.dataDir),
+      // The text of the personal layer stays out: it holds notes about every
+      // project, and this page only needs to show that it exists.
     };
   }
 
-  function resolved(file: string): ResolvedMemory {
-    const bundle = resolveMemory({ project: loadProjectMemory(where.root), user: loadUserMemory(where.dataDir), files: [file] });
+  async function resolved(file: string): Promise<ResolvedMemory> {
+    const bundle = resolveMemory({ project: loadProjectMemory(await projectRoot()), user: loadUserMemory(where.dataDir), files: [file] });
     return { file, sections: bundle.sections.map(section => ({ layer: section.layer, title: section.title, bytes: Buffer.byteLength(section.content) })), omittedRules: bundle.omittedRules };
   }
 
@@ -320,8 +361,9 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
         seq = event.seq;
       }
       try {
-        const thread = toSummary((await showSession(where, ref, deps)).session);
-        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}`;
+        const session = (await showSession(where, ref, deps)).session;
+        const thread = toSummary(session, withDecisions(where.dataDir, store => store.get(session.id)));
+        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}`;
         if (key !== last && !closed) { last = key; send({ type: 'thread', thread }); }
       } catch { /* read again next time */ }
     };
@@ -345,8 +387,8 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
       if (request.method === 'GET') {
         if (area === 'overview' && !ref) return json(response, 200, await overview()), true;
         if (area === 'agents' && !ref) return json(response, 200, await agents(url.searchParams.get('refresh') === '1')), true;
-        if (area === 'memory' && !ref) return json(response, 200, memory()), true;
-        if (area === 'memory' && ref === 'resolve') return json(response, 200, resolved(url.searchParams.get('file') ?? '')), true;
+        if (area === 'memory' && !ref) return json(response, 200, await memory()), true;
+        if (area === 'memory' && ref === 'resolve') return json(response, 200, await resolved(url.searchParams.get('file') ?? '')), true;
         if (area === 'slash' && !ref) return json(response, 200, { entries: slashEntries(where.root).map((entry): SlashEntry => ({ ...entry, source: entry.source ?? null })) }), true;
         if (area === 'threads' && !ref) {
           const sessions = (await listSessions(where, deps)).reverse();
@@ -365,8 +407,13 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
           return json(response, 200, (await readChanges(session.worktree, session.base, session.branch)).changes), true;
         }
         if (area === 'threads' && ref && action === 'review') {
-          const { patch: _patch, overlap: _overlap, ...rest } = await review(ref);
-          return json(response, 200, rest satisfies Review), true;
+          return json(response, 200, publicReview(await review(ref))), true;
+        }
+        if (area === 'threads' && ref && action === 'diff') {
+          const { session } = await showSession(where, ref, deps);
+          const full = await readChanges(session.worktree, session.base, session.branch);
+          if (!full.changes.revision || full.changes.revision !== url.searchParams.get('revision')) throw new HttpError(409, 'The changes moved on since this revision. Review the new one');
+          return json(response, 200, { revision: full.changes.revision, diff: full.fullDiff } satisfies FullDiff), true;
         }
         return false;
       }
@@ -396,7 +443,13 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
           }, deps);
           return json(response, 201, toSummary(session)), true;
         }
-        if (area === 'threads' && ref && action === 'messages') return json(response, 200, toSummary(await sendFollowUp(where, ref, optionalString(input.text, 'text') ?? '', deps))), true;
+        if (area === 'threads' && ref && action === 'messages') {
+          // A decided thread is closed: more work there could never be approved.
+          const { session } = await showSession(where, ref, deps);
+          const closed = withDecisions(where.dataDir, store => store.get(session.id) ?? store.pending(session.id));
+          if (closed) throw new HttpError(409, `This thread's change was ${closed.verdict}, so the thread is closed. Start a new thread to carry on`);
+          return json(response, 200, toSummary(await sendFollowUp(where, ref, optionalString(input.text, 'text') ?? '', deps))), true;
+        }
         if (area === 'threads' && ref && action === 'stop') return json(response, 200, toSummary(await stopSession(where, ref, deps))), true;
         if (area === 'threads' && ref && action === 'decision') return json(response, 200, await decide(ref, input)), true;
         return false;

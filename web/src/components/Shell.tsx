@@ -5,26 +5,10 @@ import { Icon } from '../icons';
 import { Link, usePath } from '../router';
 import { useApp } from '../state';
 import { Banner, Lockup, StatusDot } from './ui';
+import { resolvedTheme, useTheme } from '../theme';
 
 interface ShellControls { toggleSidebar: () => void }
 const ShellContext = createContext<ShellControls>({ toggleSidebar: () => {} });
-
-export function useTheme(): [string, (theme: string) => void] {
-  const [theme, setTheme] = useState(() => localStorage.getItem('acp-theme') || 'dark');
-  useEffect(() => {
-    const apply = () => {
-      const resolved = theme === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : theme;
-      document.documentElement.dataset.theme = resolved;
-    };
-    apply();
-    localStorage.setItem('acp-theme', theme);
-    if (theme !== 'system') return;
-    const media = matchMedia('(prefers-color-scheme: light)');
-    media.addEventListener('change', apply);
-    return () => media.removeEventListener('change', apply);
-  }, [theme]);
-  return [theme, setTheme];
-}
 
 function Sidebar({ open, onClose, onHide }: { open: boolean; onClose: () => void; onHide: () => void }) {
   const { overview, threads } = useApp();
@@ -36,7 +20,7 @@ function Sidebar({ open, onClose, onHide }: { open: boolean; onClose: () => void
       <Icon name={icon} /><span>{label}</span>{count ? <span className="count">{count}</span> : null}
     </Link>
   );
-  const resolvedDark = theme === 'dark' || (theme === 'system' && document.documentElement.dataset.theme === 'dark');
+  const resolvedDark = resolvedTheme(theme) === 'dark';
   return (
     <aside className={`sidebar ${open ? 'open' : ''}`} id="sidebar">
       <div className="row" style={{ paddingRight: 4 }}>

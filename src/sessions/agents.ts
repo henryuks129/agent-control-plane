@@ -82,7 +82,25 @@ function describeTool(name: string, input: Record<string, any> | undefined): str
   return target ? `[${name}] ${target}` : `[${name}]`;
 }
 
-/** Reads one line of an agent's standard output. */
+/**
+ * Everything one line of output says, in order. A Claude Code message can
+ * hold text and several tool calls; each becomes its own event. Other
+ * tools say one thing per line.
+ */
+export function readAgentEvents(agent: AgentId, line: string): AgentLine[] {
+  const event = agent === 'claude' ? parse(line) : undefined;
+  if (event?.type === 'assistant' && Array.isArray(event.message?.content)) {
+    return (event.message.content as Array<Record<string, any>>).flatMap((block): AgentLine[] => {
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) return [{ text: block.text.trim(), kind: 'message' }];
+      if (block.type === 'tool_use' && typeof block.name === 'string') return [{ text: describeTool(block.name, block.input), kind: 'action' }];
+      return [];
+    });
+  }
+  const one = readAgentLine(agent, line);
+  return one.text === undefined && one.sessionId === undefined ? [] : [one];
+}
+
+/** Reads one line of an agent's standard output: its first event. */
 export function readAgentLine(agent: AgentId, line: string): AgentLine {
   const event = parse(line);
 

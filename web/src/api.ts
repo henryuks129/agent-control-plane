@@ -1,7 +1,7 @@
 // The typed client for acp's `/api/app` endpoints. Types come from the
 // server's own contract file, so the two cannot drift apart unnoticed.
 import type {
-  AgentsResponse, Changes, ConnectResponse, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
+  AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
 } from '../../src/app/contracts';
 
@@ -46,6 +46,7 @@ export const api = {
   send: (id: string, text: string) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text }),
   stop: (id: string) => post<ThreadSummary>(`/threads/${enc(id)}/stop`),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),
+  fullDiff: (id: string, revision: string) => call<FullDiff>(`/threads/${enc(id)}/diff?revision=${enc(revision)}`),
   review: (id: string) => call<Review>(`/threads/${enc(id)}/review`),
   decide: (id: string, request: DecideRequest) => post<Review>(`/threads/${enc(id)}/decision`, request),
   memory: () => call<MemoryResponse>('/memory'),

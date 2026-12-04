@@ -45,10 +45,23 @@ export function serveWeb(request: http.IncomingMessage, response: http.ServerRes
   const inside = wanted.startsWith(dist + path.sep);
   const file = inside && fs.existsSync(wanted) && fs.statSync(wanted).isFile() ? wanted : path.join(dist, 'index.html');
   const type = TYPES[path.extname(file)] ?? 'application/octet-stream';
+  // Opened before any header is sent, so a file that cannot be read gets an
+  // error reply instead of a stream error nobody is listening for.
+  let fd: number;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch {
+    response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    response.end('acp could not read this page from web/dist. Build it again with: npm run web:build');
+    return true;
+  }
   // Built assets carry a content hash in their names, so they never change.
   const cache = file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-store';
   response.writeHead(200, { 'content-type': type, 'cache-control': cache, 'x-content-type-options': 'nosniff' });
-  if (request.method === 'HEAD') response.end();
-  else fs.createReadStream(file).pipe(response);
+  if (request.method === 'HEAD') { fs.closeSync(fd); response.end(); return true; }
+  const stream = fs.createReadStream(file, { fd });
+  // A read that fails part way can only end this one response.
+  stream.on('error', () => response.destroy());
+  stream.pipe(response);
   return true;
 }

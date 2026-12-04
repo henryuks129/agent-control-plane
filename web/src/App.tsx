@@ -11,8 +11,8 @@ import { useApp } from './state';
 
 function Route({ path }: { path: string }) {
   const [page, id] = segments(path);
-  if (page === 'threads' && id) return <ThreadPage id={id} />;
-  if (page === 'review') return id && id !== 'decided' ? <ReviewDetailPage id={id} /> : <ReviewQueuePage tab={id ?? 'waiting'} />;
+  if (page === 'threads' && id) return <ThreadPage key={id} id={id} />;
+  if (page === 'review') return id && id !== 'decided' ? <ReviewDetailPage key={id} id={id} /> : <ReviewQueuePage tab={id ?? 'waiting'} />;
   if (page === 'agents') return <AgentsPage />;
   if (page === 'memory') return <MemoryPage tab={id ?? 'layers'} />;
   if (page === 'library') return <NotBuiltPage title="Library" what="Design references that become skills, and the shared skills and plugins." />;

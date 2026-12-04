@@ -210,7 +210,7 @@ export function ThreadPage({ id }: { id: string }) {
               {sendError && <Banner tone="bad" icon="alert">{sendError}</Banner>}
             </div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={thread.agent} onSend={send} working={working} onStop={() => void stop()} placeholder={`Follow up with ${thread.agentName}…`} />
+          <Composer agents={agents?.agents ?? []} agent={thread.agent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={`Follow up with ${thread.agentName}…`} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>

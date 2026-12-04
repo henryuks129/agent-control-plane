@@ -382,7 +382,9 @@ test('local dashboard exposes patch approval endpoints when local binding is per
       const root=await fetch(`${base}${page}`);
       assert.match(root.headers.get('content-type')??'',/text\/html; charset=utf-8/);
       const html=await root.text();
-      assert.match(html,/<div id="root">|npm run web:build/);
+      // Built, the page is the app; not built, it says how to build it. Never one in place of the other.
+      if (fs.existsSync(path.join(process.cwd(),'web','dist','index.html'))) assert.match(html,/<div id="root">/);
+      else assert.match(html,/npm run web:build/);
       assert.doesNotMatch(html,/Decision brief|Control room/);
     }
     assert.equal((await fetch(`${base}/api/nothing-here`)).status,404,'an unknown API path is not answered with the page');

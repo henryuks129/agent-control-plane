@@ -1,7 +1,7 @@
 // The review queue and one change: deterministic evidence apart from the
 // agent's own words, the files and the diff, then approve or reject.
-import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, type Review } from '../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError, type FullDiff, type Review } from '../api';
 import { Page, Top } from '../components/Shell';
 import { AgentMark, Banner, Empty, Skeleton, STATUS_LABEL, timeAgo } from '../components/ui';
 import { Icon } from '../icons';
@@ -62,7 +62,9 @@ function Diff({ text }: { text: string }) {
 const DOT = { passed: '', failed: 'bad', 'not-run': 'off', unknown: 'wait' } as const;
 
 export function ReviewDetailPage({ id }: { id: string }) {
-  const { overview, reloadThreads, noteOffline } = useApp();
+  const { overview, threads, reloadThreads, noteOffline } = useApp();
+  const [full, setFull] = useState<FullDiff | null>(null);
+  const [fullError, setFullError] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,6 +77,15 @@ export function ReviewDetailPage({ id }: { id: string }) {
     try { const [next, detail] = await Promise.all([api.review(id), api.thread(id)]); setReview(next); setGoal(detail.turnsList[0]?.request ?? null); setError(null); } catch (failure) { noteOffline(failure); setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure))); }
   }, [id, noteOffline]);
   useEffect(() => { setReview(null); void load(); }, [load]);
+  // The shared thread list refreshes on a timer; when this thread's state
+  // changes (the agent finished, say), read the review again.
+  const listed = threads?.find(thread => thread.id === id);
+  const seen = useRef<string | null>(null);
+  useEffect(() => {
+    const key = listed ? `${listed.status}|${listed.updatedAt}` : null;
+    if (seen.current !== null && key !== seen.current) void load();
+    seen.current = key;
+  }, [listed, load]);
   useEffect(() => { if (review) document.title = `acp · Review ${review.thread.name}`; }, [review]);
 
   const back = <Link className="nav-item" to="/review" style={{ width: 'auto', border: '1px solid var(--line)', fontSize: 12 }}><Icon name="back" />Queue</Link>;
@@ -99,6 +110,13 @@ export function ReviewDetailPage({ id }: { id: string }) {
     }
   };
   const failed = evidence.checks.filter(check => check.state === 'failed');
+  // A diff cut for display must be read in full, for this revision, before it can be approved.
+  const unread = changes.truncated && full?.revision !== changes.revision;
+  const loadFull = async () => {
+    if (!changes.revision) return;
+    setFullError(null);
+    try { setFull(await api.fullDiff(id, changes.revision)); } catch (failure) { setFullError(failure instanceof Error ? failure.message : String(failure)); if (failure instanceof ApiError && failure.status === 409) void load(); }
+  };
 
   return (
     <>
@@ -117,7 +135,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
           {!decision && (
             <div className="actions">
               <button className="quiet" onClick={() => setRejecting(open => !open)} disabled={busy || !changes.revision}>Reject</button>
-              <button className="primary" onClick={() => void decide('approved')} disabled={busy || Boolean(evidence.blockedBy)} title={evidence.blockedBy ?? 'Writes these changes into your project files. Nothing is committed.'}><Icon name="check" />Approve &amp; apply</button>
+              <button className="primary" onClick={() => void decide('approved')} disabled={busy || Boolean(evidence.blockedBy) || unread} title={evidence.blockedBy ?? (unread ? 'Read the whole diff first' : 'Writes these changes into your project files. Nothing is committed.')}><Icon name="check" />Approve &amp; apply</button>
             </div>
           )}
         </div>
@@ -143,11 +161,15 @@ export function ReviewDetailPage({ id }: { id: string }) {
         <div className="section-title">Files</div>
         {changes.files.length === 0 ? <Empty icon="file" title={changes.available ? 'No changes' : 'The worktree is gone'}>{changes.available ? 'The agent has not changed any file.' : 'Its files can no longer be read.'}</Empty> : (
           <div className="tw"><table className="table"><tbody>{changes.files.map(file => (
-            <tr key={file.path}><td className="mono">{file.path}<span className="xs muted"> · {file.status}</span></td>
+            <tr key={file.path}><td className="mono">{file.path}<span className="xs muted"> · {file.previousPath ? `renamed from ${file.previousPath}` : file.status}</span></td>
               <td className="num mono" style={{ textAlign: 'right', width: 110 }}>{file.binary ? <span className="muted">binary</span> : <><span className="diff-add">+{file.added}</span> <span className="diff-del">−{file.removed}</span></>}</td></tr>
           ))}</tbody></table></div>
         )}
-        {changes.diff && <><div className="section-title">Diff{changes.truncated && <span className="pill warn">Cut short for display; approval applies all of it</span>}</div><Diff text={changes.diff} /></>}
+        {changes.diff && <>
+          <div className="section-title">Diff{unread && <><span className="pill warn">Only the start is shown</span><button className="link" onClick={() => void loadFull()}>Show all to approve</button></>}</div>
+          {fullError && <Banner tone="bad" icon="alert">{fullError}</Banner>}
+          <Diff text={full?.revision === changes.revision ? full.diff : changes.diff} />
+        </>}
       </div></section></div>
     </>
   );

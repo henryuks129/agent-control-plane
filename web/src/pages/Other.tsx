@@ -1,7 +1,8 @@
 // Settings, the pages designed but not built yet, and the full-page states
 // for when acp cannot be used at all.
 import type { ReactNode } from 'react';
-import { Page, useTheme } from '../components/Shell';
+import { Page } from '../components/Shell';
+import { useTheme, type Theme } from '../theme';
 import { Empty, Lockup } from '../components/ui';
 import { Icon } from '../icons';
 import { useApp } from '../state';
@@ -14,7 +15,7 @@ export function SettingsPage() {
     <Page crumb="Workspace" title="Settings">
       <div className="page-head"><div><h2>Settings</h2><p>Kept in this browser unless it says otherwise.</p></div></div>
       <div className="section-title">Appearance</div>
-      <div className="list">{row('Theme', '', <div className="seg" style={{ margin: 0 }}>{[['dark', 'Dark'], ['light', 'Light'], ['system', 'System']].map(([key, label]) => <button key={key} className={theme === key ? 'on' : ''} style={{ padding: '0 10px' }} onClick={() => setTheme(key)}>{label}</button>)}</div>)}</div>
+      <div className="list">{row('Theme', '', <div className="seg" style={{ margin: 0 }}>{([['dark', 'Dark'], ['light', 'Light'], ['system', 'System']] as Array<[Theme, string]>).map(([key, label]) => <button key={key} className={theme === key ? 'on' : ''} style={{ padding: '0 10px' }} onClick={() => setTheme(key)}>{label}</button>)}</div>)}</div>
       <div className="section-title">Work</div>
       <div className="list">
         {row('Changes need your approval', 'Always on. Approval writes files into your project; acp never commits, pushes or merges.', <span className="muted"><Icon name="lock" /></span>)}

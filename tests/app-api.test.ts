@@ -235,34 +235,59 @@ test('the event stream sends what happened so far, then new events and thread ch
   const deps = fakeDeps(run);
   await withApp(project, deps, async base => {
     const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello' })).json() as ThreadSummary;
-    const controller = new AbortController();
-    const response = await fetch(`${base}/api/app/threads/${thread.id}/events`, { signal: controller.signal });
+    // The timeout aborts a read that is waiting, not only between reads.
+    const response = await fetch(`${base}/api/app/threads/${thread.id}/events`, { signal: AbortSignal.timeout(5000) });
     assert.equal(response.headers.get('content-type'), 'text/event-stream');
     const reader = response.body!.getReader();
     let text = '';
     const runEvents: RunEvent[] = [];
     const statuses: string[] = [];
     const turn = runTurn({ dataDir: project.dataDir }, thread.id, { run });
-    const deadline = Date.now() + 5000;
-    while (!statuses.includes('done') && Date.now() < deadline) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      text += new TextDecoder().decode(value);
-      const blocks = text.split('\n\n');
-      text = blocks.pop()!;
-      for (const block of blocks) {
-        const data = block.split('\n').find(line => line.startsWith('data: '))?.slice(6);
-        if (!data) continue;
-        const message = JSON.parse(data);
-        if (message.type === 'event') runEvents.push(message.event);
-        if (message.type === 'thread') statuses.push(message.thread.status);
+    try {
+      while (!(statuses.includes('done') && runEvents.some(event => event.kind === 'status'))) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+        const blocks = text.split('\n\n');
+        text = blocks.pop()!;
+        for (const block of blocks) {
+          const data = block.split('\n').find(line => line.startsWith('data: '))?.slice(6);
+          if (!data) continue;
+          const message = JSON.parse(data);
+          if (message.type === 'event') runEvents.push(message.event);
+          if (message.type === 'thread') statuses.push(message.thread.status);
+        }
       }
+    } finally {
+      await reader.cancel().catch(() => {});
+      await turn;
     }
-    controller.abort();
-    await turn;
     assert.deepEqual(runEvents.map(event => event.kind), ['request', 'action', 'message', 'status']);
+    assert.deepEqual(runEvents.map(event => event.seq), [1, 2, 3, 4]);
     assert.ok(statuses.includes('done'));
   });
+});
+
+test('a page file that cannot be read fails that request only', async () => {
+  const { serveWeb } = await import('../src/app/static.js');
+  const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-dist-'));
+  fs.writeFileSync(path.join(dist, 'index.html'), '<div id="root"></div>');
+  fs.chmodSync(path.join(dist, 'index.html'), 0o000);
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    if (!serveWeb(request, response, url, dist)) { response.writeHead(404); response.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    // Running as root reads the file anyway; anyone else gets an error, not a crash.
+    assert.ok(reply.status === 500 || reply.status === 200);
+    assert.ok(server.listening, 'the server is still up');
+  } finally {
+    fs.chmodSync(path.join(dist, 'index.html'), 0o644);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
 
 // ---- Changes and review ----
@@ -378,7 +403,7 @@ test('memory shows each layer from its real file, and what one file would receiv
     assert.equal(memory.layers[0].inGit, false);
     assert.equal(memory.layers[1].inGit, true);
     assert.match(memory.knowledge, /Test first/);
-    assert.equal(memory.user, 'Short answers.');
+    assert.equal(memory.layers[0].summary, '1 line');
     assert.deepEqual(memory.rules.map(rule => [rule.name, rule.paths]), [['docker-env', ['compose.yaml']]]);
     const resolved = await get<ResolvedMemory>(base, '/api/app/memory/resolve?file=compose.yaml');
     assert.deepEqual(resolved.sections.map(section => section.layer), ['user', 'project', 'rule']);
@@ -394,5 +419,205 @@ test('the / menu lists acp words first, then the project\'s skills', async () =>
     assert.ok(entries.length > 0);
     assert.equal(entries[0].kind, 'command');
     assert.ok(entries.every(entry => entry.label.startsWith('/')));
+  });
+});
+
+// ---- Review fixes: exact bytes, literal names, renames, secrets, submodules, recovery ----
+
+/** A project with `setup` committed before the thread starts, and an agent that runs `edit` in its worktree. */
+async function threadThatEdits(setup: (project: ReturnType<typeof tempProject>) => void | 'staged', edit: (cwd: string) => void, use: (base: string, project: ReturnType<typeof tempProject>, id: string) => Promise<void>) {
+  const project = tempProject();
+  // 'staged': setup staged exactly what it wants committed.
+  if (setup(project) !== 'staged') project.git('add', '-A');
+  project.git('commit', '-q', '--allow-empty', '-m', 'setup');
+  const run = fakeAgents({ edit });
+  const deps = fakeDeps(run);
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Edit', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    await use(base, project, thread.id);
+  });
+}
+
+const approve = async (base: string, id: string) => {
+  const { changes } = await get<Review>(base, `/api/app/threads/${id}/review`);
+  return post(base, `/api/app/threads/${id}/decision`, { verdict: 'approved', revision: changes.revision });
+};
+
+test('approval writes the agent\'s exact bytes, even in a file that is not UTF-8', async () => {
+  const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "café\n" in Latin-1
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'menu.txt'), 'tea\n'), cwd => fs.writeFileSync(path.join(cwd, 'menu.txt'), Buffer.concat([Buffer.from('tea\n'), latin1])), async (base, project, id) => {
+    assert.equal((await approve(base, id)).status, 200);
+    assert.deepEqual(fs.readFileSync(path.join(project.root, 'menu.txt')), Buffer.concat([Buffer.from('tea\n'), latin1]));
+  });
+});
+
+test('a file whose name contains " => " keeps its literal name', async () => {
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'draft => final.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'draft => final.txt'), 'a\nb\n'), async (base, _project, id) => {
+    const changes = await get<Changes>(base, `/api/app/threads/${id}/changes`);
+    assert.deepEqual(changes.files.map(file => [file.path, file.status]), [['draft => final.txt', 'modified']]);
+  });
+});
+
+test('a rename is checked against your own edits to the old name too', async () => {
+  const body = 'line one\nline two\nline three\nline four\n';
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'old.txt'), body), cwd => fs.renameSync(path.join(cwd, 'old.txt'), path.join(cwd, 'new.txt')), async (base, project, id) => {
+    const changes = await get<Changes>(base, `/api/app/threads/${id}/changes`);
+    assert.deepEqual(changes.files.map(file => [file.path, file.previousPath, file.status]), [['new.txt', 'old.txt', 'renamed']]);
+    // A staged edit to old.txt, with the working copy put back as it was.
+    fs.writeFileSync(path.join(project.root, 'old.txt'), `${body}mine\n`);
+    project.git('add', 'old.txt');
+    fs.writeFileSync(path.join(project.root, 'old.txt'), body);
+    const refused = await approve(base, id);
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json() as { error: string }).error, /old\.txt/);
+  });
+});
+
+test('the secret scan reads added lines by hunk, so content that starts like a header is still scanned', async () => {
+  const token = `ghp_${'a'.repeat(36)}`;
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), `++ ${token}\n`), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.equal(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'failed');
+    assert.match(review.evidence.blockedBy!, /secret/);
+  });
+});
+
+test('a change to a submodule pointer cannot be approved, because writing files cannot apply it', async () => {
+  const sub = tempProject();
+  const first = sub.git('rev-parse', 'HEAD').trim();
+  fs.writeFileSync(path.join(sub.root, 'more.txt'), 'x\n');
+  sub.git('add', '-A');
+  sub.git('commit', '-q', '-m', 'more');
+  const second = sub.git('rev-parse', 'HEAD').trim();
+  await threadThatEdits(
+    project => { project.git('update-index', '--add', '--cacheinfo', `160000,${first},vendor/lib`); return 'staged'; },
+    cwd => execFileSync('git', ['update-index', '--cacheinfo', `160000,${second},vendor/lib`], { cwd }),
+    async (base, _project, id) => {
+      const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+      assert.equal(review.evidence.checks.find(check => check.name === 'Submodules')!.state, 'failed');
+      assert.match(review.evidence.blockedBy!, /submodule/i);
+    });
+});
+
+test('a diff too large to show whole can be read in full for the reviewed revision', async () => {
+  const big = `${'x'.repeat(200)}\n`.repeat(2500);
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'big.txt'), big), async (base, _project, id) => {
+    const changes = await get<Changes>(base, `/api/app/threads/${id}/changes`);
+    assert.equal(changes.truncated, true);
+    const full = await get<{ revision: string; diff: string }>(base, `/api/app/threads/${id}/diff?revision=${changes.revision}`);
+    assert.equal(full.revision, changes.revision);
+    assert.ok(full.diff.length > changes.diff.length);
+    assert.equal((await fetch(`${base}/api/app/threads/${id}/diff?revision=aaaaaaaaaaaa`)).status, 409);
+  });
+});
+
+test('an approval interrupted after writing the files is finished on the next look, never applied twice', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const { changes } = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    // What a crash between writing the files and recording the decision leaves behind.
+    const store = new DecisionStore(project.dataDir);
+    store.begin(thread.id, changes.revision!, null, changes.files.map(file => file.path));
+    store.close();
+    fs.writeFileSync(path.join(project.root, 'README.md'), 'hello\nworld\n');
+    fs.writeFileSync(path.join(project.root, 'greeting.txt'), 'hi\n');
+    const review = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    assert.equal(review.decision?.verdict, 'approved');
+    assert.equal(fs.readFileSync(path.join(project.root, 'README.md'), 'utf8'), 'hello\nworld\n');
+  });
+});
+
+test('an approval interrupted before writing anything is dropped, so the change can be approved again', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const { changes } = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    const store = new DecisionStore(project.dataDir);
+    store.begin(thread.id, changes.revision!, null, []);
+    store.close();
+    const review = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    assert.equal(review.decision, null);
+    assert.equal(review.evidence.blockedBy, null);
+    assert.equal((await approve(base, thread.id)).status, 200);
+  });
+});
+
+test('after a decision, a follow-up is refused: the thread is closed', async () => {
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const { changes } = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    await post(base, `/api/app/threads/${thread.id}/decision`, { verdict: 'rejected', revision: changes.revision });
+    const refused = await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Try again' });
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json() as { error: string }).error, /rejected/);
+  });
+});
+
+test('memory is read from the repository root even when acp ui starts in a subfolder, and never returns your personal notes\' text', async () => {
+  const project = tempProject();
+  fs.mkdirSync(path.join(project.root, '.acp'), { recursive: true });
+  fs.writeFileSync(path.join(project.root, '.acp', 'knowledge.md'), '# Project knowledge\n\n- Root.\n');
+  fs.mkdirSync(path.join(project.root, 'packages', 'web'), { recursive: true });
+  fs.mkdirSync(path.join(project.dataDir, 'memory'), { recursive: true });
+  fs.writeFileSync(path.join(project.dataDir, 'memory', 'user.md'), 'Private preference.\n');
+  await withApp({ ...project, root: path.join(project.root, 'packages', 'web') }, fakeDeps(fakeAgents()), async base => {
+    const memory = await get<MemoryResponse & { user?: string }>(base, '/api/app/memory');
+    assert.match(memory.knowledge, /Root\./);
+    assert.equal(memory.user, undefined);
+    assert.equal(memory.layers[0].summary, '1 line');
+  });
+});
+
+test('a Claude message with text and several tool calls keeps all of them, in order', async () => {
+  const { readAgentEvents } = await import('../src/sessions/agents.js');
+  const line = JSON.stringify({ type: 'assistant', message: { content: [
+    { type: 'text', text: 'Checking.' },
+    { type: 'tool_use', name: 'Bash', input: { command: 'ls' } },
+    { type: 'tool_use', name: 'Read', input: { file_path: 'a.ts' } },
+  ] } });
+  assert.deepEqual(readAgentEvents('claude', line), [{ text: 'Checking.', kind: 'message' }, { text: '$ ls', kind: 'action' }, { text: '[Read] a.ts', kind: 'action' }]);
+  assert.deepEqual(readAgentEvents('claude', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'a' } }, { type: 'tool_use', name: 'Bash', input: { command: 'b' } }] } })).map(event => event.text), ['$ a', '$ b']);
+});
+
+test('a torn last line in the event log is left behind, and new events start on a line of their own', async () => {
+  const project = tempProject();
+  const run = fakeAgents();
+  const deps = fakeDeps(run);
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello' })).json() as ThreadSummary;
+    const { eventsFile } = await import('../src/sessions/worker.js');
+    fs.mkdirSync(path.dirname(eventsFile(project.dataDir, thread.id)), { recursive: true });
+    fs.writeFileSync(eventsFile(project.dataDir, thread.id), `${JSON.stringify({ seq: 1, turn: 0, kind: 'message', text: 'kept', at: 'x' })}\n{"seq":2,"tu`);
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const events = readEvents(project.dataDir, thread.id, 0);
+    assert.deepEqual(events.map(event => [event.seq, event.kind]), [[1, 'message'], [2, 'request'], [3, 'action'], [4, 'message'], [5, 'status']]);
+  });
+});
+
+test('the stream\'s thread state carries the decision', async () => {
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const { changes } = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    await post(base, `/api/app/threads/${thread.id}/decision`, { verdict: 'rejected', revision: changes.revision });
+    const response = await fetch(`${base}/api/app/threads/${thread.id}/events`, { signal: AbortSignal.timeout(5000) });
+    const reader = response.body!.getReader();
+    let text = '';
+    try {
+      while (!/"type":"thread"/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    const message = JSON.parse(text.split('\n').find(line => line.startsWith('data: ') && line.includes('"type":"thread"'))!.slice(6));
+    assert.equal(message.thread.decided, 'rejected');
   });
 });

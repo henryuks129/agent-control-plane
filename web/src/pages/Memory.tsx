@@ -16,8 +16,12 @@ function Receives() {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!file.trim()) { setResult(null); return; }
-    const timer = setTimeout(() => { api.resolve(file.trim()).then(next => { setResult(next); setError(null); }, failure => setError(String(failure.message ?? failure))); }, 250);
-    return () => clearTimeout(timer);
+    // An answer for a path the person has since changed must not show.
+    let active = true;
+    const timer = setTimeout(() => {
+      api.resolve(file.trim()).then(next => { if (active) { setResult(next); setError(null); } }, failure => { if (active) setError(String(failure.message ?? failure)); });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
   }, [file]);
   return (
     <>
@@ -43,7 +47,8 @@ export function MemoryPage({ tab }: { tab: string }) {
   const [error, setError] = useState<string | null>(null);
   const current = TABS.some(([key]) => key === tab) ? tab : 'layers';
   useEffect(() => { api.memory().then(setMemory, failure => { noteOffline(failure); setError(failure instanceof Error ? failure.message : String(failure)); }); }, [noteOffline]);
-  const empty = memory && !memory.knowledge && memory.rules.length === 0 && !memory.user;
+  // "No memory yet" is about the layers; proposals and lookups have their own empty states.
+  const empty = memory && !memory.knowledge && memory.rules.length === 0 && memory.layers[0].bytes === null && current !== 'proposed';
   return (
     <Page crumb={overview?.project.name} title="Memory">
       <div className="page-head"><div><h2>Memory</h2><p>One memory every agent reads. Plain files; the narrower layer wins.</p></div></div>
