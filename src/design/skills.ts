@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { linkedSkillFiles } from '../skills/import.js';
 
 const exec = promisify(execFile);
 
@@ -155,9 +156,25 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
       skipped.push(skill.name);
       continue;
     }
+    const source = skill.dir ?? path.join(dir, skill.name);
+    // A skill linked by `acp import --link` points into the person's home
+    // folder. Copying the link itself would let the marker below be written
+    // there and hand the worktree the credential files import leaves out, so
+    // only the files a copy-mode import would keep are copied, as files.
+    const linked = fs.lstatSync(source).isSymbolicLink() ? fs.realpathSync(source) : undefined;
+    const files = linked ? linkedSkillFiles(linked) : undefined;
+    if (linked && !files) {
+      skipped.push(skill.name);
+      continue;
+    }
     for (const target of targets) {
       fs.rmSync(target, { recursive: true, force: true });
-      fs.cpSync(skill.dir ?? path.join(dir, skill.name), target, { recursive: true });
+      if (linked) {
+        for (const file of files!) {
+          fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
+          fs.copyFileSync(path.join(linked, file), path.join(target, file));
+        }
+      } else fs.cpSync(source, target, { recursive: true });
       fs.writeFileSync(path.join(target, MARKER), `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`);
     }
     ignore.push(...SKILL_FOLDERS.map(folder => `/${folder}/${skill.name}/`));

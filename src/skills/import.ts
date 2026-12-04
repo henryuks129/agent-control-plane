@@ -102,6 +102,15 @@ function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: s
   return { keep, left, scripts };
 }
 
+/**
+ * The files of a linked skill that may reach a worktree: the same ones a
+ * copy-mode import keeps. Undefined when a file now looks like a secret.
+ */
+export function linkedSkillFiles(dir: string): string[] | undefined {
+  const check = inspectSkill(dir);
+  return check.secret ? undefined : check.keep;
+}
+
 function licenceOf(dir: string, files: string[], licenceDir?: string): { name: string; copyFrom?: string } {
   const own = files.find(file => LICENCE.test(path.basename(file)) && !file.includes(path.sep));
   if (own) return { name: own };
