@@ -65,8 +65,9 @@ fixed by default:
   agents and apply approved patches. Keep it on `127.0.0.1`, or put a
   sign-in in front of it before exposing it to a network or tailnet.
   `127.0.0.1` keeps other machines out, not other users of the same machine:
-  on a shared computer or server, any account there can reach the port. Use a
-  machine of your own, or put a sign-in in front of ACP.
+  on a shared computer or server, any account there can reach the port, and a
+  sign-in in front of ACP does not stop them, because they can connect to the
+  port directly. Use a machine of your own.
 - **A worktree is not a sandbox.** In `edit` mode, and always for agents
   that approve every tool (Amp, Cline, Goose, Aider with `--yes-always`), an
   agent can run any command as the user. Prompt injection can turn that
