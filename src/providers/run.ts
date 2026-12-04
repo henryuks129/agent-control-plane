@@ -19,7 +19,7 @@ import { GitManager } from '../git/worktrees.js';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { agentStatus, type CommandRunner } from './detect.js';
-import { AGENTS, agentById, signInCommand, type RunMode } from './registry.js';
+import { AGENTS, agentById, checkModelName, signInCommand, type RunMode } from './registry.js';
 
 const exec = promisify(execFile);
 
@@ -96,6 +96,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
 
   // Check before creating anything, so a failed start leaves no empty
   // worktree behind and the user gets the fix instead of a tool's raw error.
+  if (input.model) checkModelName(input.model);
   if (agent.cannotRun) throw new Error(`${agent.name}: acp cannot start it yet, because ${agent.cannotRun}.`);
   // A question promises that nothing changes. An agent that cannot promise
   // that is not started for one, rather than started with more power.

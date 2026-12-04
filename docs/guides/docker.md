@@ -37,6 +37,8 @@ create a file called `.env` next to `compose.yaml`:
 | `ACP_MAX_CONCURRENCY` | Tasks running at once | `4` |
 | `ACP_REQUEST_TIMEOUT_MS` | How long to wait for a model | `45000` |
 | `CODERABBIT_ENABLED` | Use CodeRabbit in review | `false` |
+| `ACP_ALLOWED_HOSTS` | Extra names ACP answers to, comma-separated, for example the name you reach it by on a private network. `localhost` and any numeric address always work | empty |
+| `ACP_PUBLIC_BASE_URL` | The address people open when ACP is behind a proxy, for example `https://acp.example.com`. Changes made from pages on it are accepted even when the proxy rewrites the Host. The Host the proxy sends must still be allowed: a numeric address such as `127.0.0.1` always is, and a name such as `acp` (a Compose service) must be added to `ACP_ALLOWED_HOSTS`. A proxy that keeps the public Host needs neither | empty |
 
 Then restart: `docker compose up -d`.
 
@@ -61,6 +63,10 @@ settings are for running ACP without Docker.
 
 - **Only your computer can reach it.** The port is bound to `127.0.0.1`. Do
   not change this unless you put something with sign-in in front of ACP.
+- **Web pages cannot use it.** ACP answers only requests sent to
+  `localhost`, a numeric address or a name in `ACP_ALLOWED_HOSTS`, and takes
+  changes only as JSON from its own pages, so a site open in your browser
+  cannot start an agent or approve a patch.
 - **Runs as a normal user**, not root, with every Linux capability dropped
   and no way to gain new privileges.
 - **Read-only file system.** ACP can write only to its data volume

@@ -385,7 +385,7 @@ test('local dashboard exposes patch approval endpoints when local binding is per
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches`)).json() as any[])[0].id,'PATCH-1');
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/graph`)).json() as any).nodes[0].status,'ready');
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/history`)).json() as any).artifacts.length,0);
-    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches/PATCH-1/validate`,{method:'POST'})).json() as any).valid,true);
+    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches/PATCH-1/validate`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json() as any).valid,true);
     assert.deepEqual(calls,['validate']);
   } finally { await new Promise<void>(resolve=>server.close(()=>resolve())); }
 });
