@@ -99,7 +99,8 @@ const capitalise = (word: string) => word.charAt(0).toUpperCase() + word.slice(1
  * off the agent's permission checks.
  */
 export function checkModelName(model: string): string {
-  if (!/^[A-Za-z0-9][\w.:/@+-]*$/.test(model)) throw new Error(`"${model}" is not a model name. Use letters, digits and . _ - : / @ +, starting with a letter or digit.`);
+  // Claude Code documents a `[1m]` suffix for its long-context models.
+  if (!/^[A-Za-z0-9][\w.:/@+-]*(?:\[1m\])?$/.test(model)) throw new Error(`"${model}" is not a model name. Use letters, digits and . _ - : / @ +, starting with a letter or digit.`);
   return model;
 }
 

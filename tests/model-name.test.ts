@@ -33,3 +33,20 @@ test('a session with a flag for a model name is refused before anything starts',
   const deps = { run: async () => { throw new Error('should not run'); } } as any;
   await assert.rejects(startSession({ root: '/nowhere', worktreeDir: '/nowhere/w', dataDir: '/nowhere/d' }, { agent: 'codex', request: 'x', mode: 'ask', model: '--yolo' }, deps), /model name/i);
 });
+
+test("Claude's [1m] context suffix is a model name, not a flag", () => {
+  for (const model of ['sonnet[1m]', 'opus[1m]', 'claude-sonnet-4-5[1m]']) {
+    assert.ok(AGENTS[0].runArgs('ask', '/w', model).includes(model), model);
+  }
+  for (const model of ['[1m]', '-x[1m]', 'sonnet[1m] --yolo', 'sonnet[2]']) {
+    assert.throws(() => AGENTS[0].runArgs('ask', '/w', model), /model name/i, model);
+  }
+});
+
+test('a single run with a flag for a model name is refused before anything is asked or made', async () => {
+  const { runAgent } = await import('../src/providers/run.js');
+  const calls: string[] = [];
+  const deps = { run: async (binary: string) => { calls.push(binary); return { code: 0, stdout: '', stderr: '', missing: false, timedOut: false }; } } as any;
+  await assert.rejects(runAgent({ agentId: 'codex', mode: 'ask', model: '--yolo', request: 'x', root: '/nowhere', worktreeDir: '/nowhere/w', dataDir: '/nowhere/d', runId: 'r1', files: [] } as any, deps), /model name/i);
+  assert.deepEqual(calls, []);
+});
