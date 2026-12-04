@@ -1,0 +1,95 @@
+# Desktop app: builds unsigned installers for every OS and architecture on
+# each pull request, starts each built app once, and uploads the installers
+# to the workflow run. Nothing is released or signed here (ADR-0010 §4, §5).
+name: Desktop
+
+on:
+  pull_request:
+    paths:
+      - desktop/**
+      - src/**
+      - web/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/desktop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Desktop ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each build runs on its own architecture, so the smoke test starts
+          # the real app on that kind of machine.
+          - { name: macOS arm64, runner: macos-15, target: --mac --arm64 }
+          - { name: macOS x64, runner: macos-15-intel, target: --mac --x64 }
+          - { name: Windows x64, runner: windows-2025, target: --win --x64 }
+          - { name: Windows arm64, runner: windows-11-arm, target: --win --arm64 }
+          - { name: Linux x64, runner: ubuntu-24.04, target: --linux --x64 }
+          - { name: Linux arm64, runner: ubuntu-24.04-arm, target: --linux --arm64 }
+    env:
+      # No signing in pull requests: no certificates exist yet, and a pull
+      # request must never receive signing secrets.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - name: Build acp and its web app
+        run: |
+          npm ci
+          npm run build
+          npm run --if-present web:build
+      - name: Build the installers
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run dist -- ${{ matrix.target }}
+      - name: Install the deb and start it (Linux, stock settings)
+        # The deb installs an AppArmor profile, so it must start with Ubuntu
+        # 24.04's own restriction on user namespaces still in place.
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ./release/*.deb
+          xvfb-run -a node scripts/smoke.mjs /opt/acp/acp
+      - name: Allow Electron's sandbox for the unpacked app (Linux)
+        # The unpacked folder (the same files the AppImage holds) has no
+        # AppArmor profile; Chromium's sandbox needs user namespaces.
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Start the built app
+        working-directory: desktop
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node scripts/smoke.mjs; else node scripts/smoke.mjs; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: acp-desktop-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.exe
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+            desktop/release/smoke-*.png
