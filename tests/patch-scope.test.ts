@@ -71,3 +71,24 @@ test('an escaped non-ASCII name in a rename is read as the real path', async () 
   assert.equal(result.valid, false);
   assert.ok(result.files.includes('café.ts'), result.files.join(','));
 });
+
+test('a scope folder does not cover a sibling whose name starts the same', async () => {
+  const root = repo();
+  try {
+    fs.mkdirSync(path.join(root, 'src-private'));
+    fs.writeFileSync(path.join(root, 'src-private', 'a.ts'), 'one\n');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'sibling'], { cwd: root });
+    const file = path.join(root, '..', `${path.basename(root)}-sibling.patch`);
+    fs.writeFileSync(file, 'diff --git a/src-private/a.ts b/src-private/a.ts\n--- a/src-private/a.ts\n+++ b/src-private/a.ts\n@@ -1 +1 @@\n-one\n+two\n');
+    const result = await new GitManager(root, path.join(root, 'worktrees')).validatePatch(root, file, ['src/**']);
+    fs.rmSync(file, { force: true });
+    assert.equal(result.valid, false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a quoted header cut off after a backslash is refused, not thrown', async () => {
+  const result = await check(`${inScope}diff --git "a/src/x\\`);
+  assert.equal(result.valid, false);
+  assert.ok(result.reason);
+});
