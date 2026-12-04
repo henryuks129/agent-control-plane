@@ -84,8 +84,11 @@ possible. Windows on Arm and Linux on Arm count as fully supported too.
   found, in a new terminal or in the app.
 - **Electron fuses:** `NODE_OPTIONS` and the inspect flags are turned off
   in the packaged app; running the binary as Node stays on, because acp's
-  session workers need it; cookies are encrypted; the app loads only from
-  its checked asar archive.
+  session workers need it; the app loads only from its checked asar
+  archive. Cookie encryption stays off until the Mac build is signed: its
+  key lives in the Keychain, which ties access to the app's signature, and
+  an unsigned build's signature changes with every build (the app hung on
+  quit waiting for Keychain access). It is turned on with signing.
 - **Shutdown:** quitting asks the server to stop, and ends it after five
   seconds if it has not. Session workers keep running, as they do when a
   terminal `acp ui` stops; the server picks them up next time.
@@ -149,7 +152,8 @@ CI smoke test.
 
 - **macOS:** a Developer ID Application certificate, the hardened runtime
   with only the entitlement Electron needs (`allow-jit`), and notarisation
-  with an App Store Connect API key. Unsigned Mac builds open only after
+  with an App Store Connect API key. Cookie encryption (an Electron fuse)
+  is turned on at the same time. Unsigned Mac builds open only after
   right-click → Open (or `xattr -d com.apple.quarantine`).
 - **Windows:** a code-signing certificate (or a cloud signing service) so
   SmartScreen does not warn. Unsigned builds show "Windows protected your
