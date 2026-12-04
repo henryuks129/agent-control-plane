@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { GithubAuth } from '../src/auth/github.js';
+import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
+import { startUi } from '../src/cli/ui.js';
+import { Store } from '../src/storage/db.js';
+
+const encryptionKey = Buffer.alloc(32, 7).toString('base64');
+const config = { clientId: 'client-id', clientSecret: 'client-secret', callbackUrl: 'https://acp.example/auth/github/callback', encryptionKey };
+
+/** Answers GitHub's token and profile requests without the network. */
+const github: typeof fetch = (async (input: string | URL | Request) => {
+  const url = String(input);
+  if (url.endsWith('/login/oauth/access_token')) return new Response(JSON.stringify({ access_token: 'test-access-token' }));
+  if (url.endsWith('/user')) return new Response(JSON.stringify({ id: 1, login: 'octo' }));
+  return new Response('{}', { status: 404 });
+}) as typeof fetch;
+
+function withStore(work: (store: Store) => Promise<void> | void) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-auth-'));
+  const store = new Store(root);
+  return Promise.resolve(work(store)).finally(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+}
+
+test('the return path after sign-in cannot lead to another site', async () => {
+  await withStore(store => {
+    const auth = new GithubAuth(store, config, github);
+    // Browsers read a backslash after the first slash as a second slash, so
+    // "/\evil.example" goes to evil.example.
+    for (const returnTo of ['/\\evil.example', '/\\/evil.example', '//evil.example', 'https://evil.example', '/\tevil', '/%5Cevil.example']) {
+      assert.throws(() => auth.begin(returnTo), /Invalid return path/, returnTo);
+    }
+    assert.ok(auth.begin('/workspace?tab=repos'));
+  });
+});
+
+test('a sign-in only completes in the browser that started it', async () => {
+  await withStore(async store => {
+    const auth = new GithubAuth(store, config, github);
+    // Someone starts a sign-in with their own GitHub account and sends the
+    // callback link to the person, who would be signed in as them.
+    const state = new URL(auth.begin('/app')).searchParams.get('state')!;
+    await assert.rejects(auth.complete('code', state, undefined), /sign-in was started in another browser/);
+    const again = new URL(auth.begin('/app')).searchParams.get('state')!;
+    await assert.rejects(auth.complete('code', again, 'some-other-state'), /sign-in was started in another browser/);
+    const mine = new URL(auth.begin('/app')).searchParams.get('state')!;
+    const session = await auth.complete('code', mine, mine);
+    assert.equal(session.returnTo, '/app');
+  });
+});
+
+test('the sign-in start sets the state cookie the callback checks', async () => {
+  const previous = { ...process.env };
+  Object.assign(process.env, { GITHUB_OAUTH_CLIENT_ID: 'id', GITHUB_OAUTH_CLIENT_SECRET: 'secret', GITHUB_OAUTH_CALLBACK_URL: 'http://127.0.0.1/auth/github/callback', ACP_SECRET_ENCRYPTION_KEY: encryptionKey });
+  await withStore(async store => {
+    const server = startUi({ store, config: { worktreeDir: 'w', dataDir: 'd' } } as any, 0);
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual' });
+      const state = new URL(response.headers.get('location')!).searchParams.get('state');
+      const cookie = response.headers.get('set-cookie') ?? '';
+      assert.match(cookie, new RegExp(`acp_oauth_state=${state};`));
+      assert.match(cookie, /HttpOnly/);
+      assert.match(cookie, /Path=\/auth\/github/);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      process.env = previous;
+    }
+  });
+});
+
+test('a linked repository must be a GitHub address', async () => {
+  const saved: unknown[] = [];
+  const acp = { store: { userSession: () => ({ id: 's' }), saveGithubProject: (project: unknown) => saved.push(project) }, config: { worktreeDir: 'w', dataDir: 'd' } };
+  const server = startUi(acp as any, 0);
+  await new Promise<void>(resolve => server.once('listening', () => resolve()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const link = (htmlUrl: string) => fetch(`${base}/api/projects/github`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: 'acp_session=s' }, body: JSON.stringify({ id: '1', fullName: 'o/r', htmlUrl, defaultBranch: 'main' }) });
+  try {
+    // The page shows this address as a link, so javascript: would run on click.
+    assert.equal((await link('javascript:alert(document.cookie)')).status, 400);
+    assert.equal((await link('https://evil.example/o/r')).status, 400);
+    assert.equal(saved.length, 0);
+    assert.equal((await link('https://github.com/o/r')).status, 201);
+    assert.equal(saved.length, 1);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('an encrypted secret with a shortened tag is refused', () => {
+  const [iv, tag, ciphertext] = encryptSecret('token-value', encryptionKey).split('.');
+  // GCM checks only as many tag bytes as it is given unless told the length.
+  const short = Buffer.from(tag, 'base64url').subarray(0, 4).toString('base64url');
+  assert.throws(() => decryptSecret([iv, short, ciphertext].join('.'), encryptionKey));
+  assert.equal(decryptSecret([iv, tag, ciphertext].join('.'), encryptionKey), 'token-value');
+});
