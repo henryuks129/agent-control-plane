@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../storage/db.js';
 import { decryptSecret, encryptSecret } from '../security/secrets.js';
@@ -25,7 +26,14 @@ function sameState(state:string,browserState:string|undefined) { if(!browserStat
  * own, named from its state, so starting a second one does not replace the
  * first, and finishing one clears only its own.
  */
-export function oauthCookieName(state:string) { return `acp_oauth_${createHash('sha256').update(state).digest('hex').slice(0,16)}`; }
+export function oauthCookieName(state:string,instance:string) { return `acp_oauth_${instance}_${createHash('sha256').update(state).digest('hex').slice(0,16)}`; }
+
+/**
+ * Tells one ACP's sign-in cookies from another's. Browsers share cookies
+ * across ports, so two ACPs on one host see each other's; each only counts
+ * and clears its own, named from its own data folder.
+ */
+export function instanceTag(dataDir:string) { return createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0,8); }
 
 export class GithubAuth {
   constructor(private readonly store:Store,private readonly config:GithubAuthConfig|undefined=githubAuthConfig(),private readonly send:Fetcher=fetch) {}

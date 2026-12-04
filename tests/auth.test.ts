@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GithubAuth, oauthCookieName } from '../src/auth/github.js';
+import { GithubAuth, oauthCookieName as nameFor, instanceTag } from '../src/auth/github.js';
+
+// The test servers below keep their data in "d".
+const oauthCookieName = (state: string) => nameFor(state, instanceTag('d'));
 import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
 import { startUi } from '../src/cli/ui.js';
 import { Store } from '../src/storage/db.js';
@@ -163,6 +166,25 @@ test('sign-in cookies stay bounded: stale ones are cleared, and five pending is 
       const sixth = await start(jar.join('; '));
       assert.notEqual(sixth.status, 302);
       assert.match(await sixth.text(), /Too many GitHub sign-ins/);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      process.env = previous;
+    }
+  });
+});
+
+test('another ACP on the same host keeps its sign-in cookies', async () => {
+  const previous = { ...process.env };
+  Object.assign(process.env, { GITHUB_OAUTH_CLIENT_ID: 'id', GITHUB_OAUTH_CLIENT_SECRET: 'secret', GITHUB_OAUTH_CALLBACK_URL: 'http://127.0.0.1/auth/github/callback', ACP_SECRET_ENCRYPTION_KEY: encryptionKey });
+  await withStore(async store => {
+    const server = startUi({ store, config: { worktreeDir: 'w', dataDir: 'd' } } as any, 0);
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    try {
+      // Browsers share cookies across ports, so a second ACP's cookies arrive here too.
+      const others = Array.from({ length: 5 }, (_, i) => `${nameFor(`s${i}`, instanceTag('other-data'))}=s${i}`).join('; ');
+      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual', headers: { cookie: others } });
+      assert.equal(response.status, 302);
+      assert.deepEqual(response.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)), []);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       process.env = previous;
