@@ -161,7 +161,7 @@ test('project onboarding registers an existing Git checkout without changing rem
     const before=(await git(['remote'])).stdout;
     const registry=new ProjectRegistry(store);
     const first=await registry.onboard(root); const second=await registry.onboard(path.join(root,'.'));
-    assert.equal(first.root,fs.realpathSync(root)); assert.equal(first.defaultBranch,'main'); assert.equal(first.id,second.id); assert.equal(registry.list().length,1);
+    assert.equal(first.root,fs.realpathSync.native(root)); assert.equal(first.defaultBranch,'main'); assert.equal(first.id,second.id); assert.equal(registry.list().length,1);
     assert.equal((await git(['remote'])).stdout,before); assert.equal(JSON.stringify(first).includes('API_KEY'),false);
     await assert.rejects(registry.onboard(path.join(root,'missing')),/does not exist/);
   } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
