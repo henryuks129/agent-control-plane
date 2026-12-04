@@ -17,6 +17,25 @@ function patchFiles(patch:string) {
   return files;
 }
 
+/**
+ * Every path `git apply` would touch, read by git itself. Reading only the
+ * `diff --git` lines missed plain `---`/`+++` sections and quoted names,
+ * which git applies all the same, so a patch could reach outside its scope.
+ */
+async function appliedFiles(worktree:string,patchPath:string) {
+  const {stdout}=await exec('git',['apply','--numstat','-z',patchPath],{cwd:worktree,maxBuffer:16*1024*1024});
+  const fields=stdout.split('\0');
+  const files:string[]=[];
+  for(let i=0;i<fields.length;i++) {
+    const match=/^(?:\d+|-)\t(?:\d+|-)\t(.*)$/s.exec(fields[i]);
+    if(!match) continue;
+    // A rename leaves the third field empty and gives both paths next.
+    const paths=match[1]===''?[fields[++i],fields[++i]]:[match[1]];
+    for(const file of paths) if(file&&!files.includes(file)) files.push(file);
+  }
+  return files;
+}
+
 function scopeAllows(file:string,allowed:string[]) {
   if(file.startsWith('/')||file.split('/').includes('..')) return false;
   return allowed.some(rule=>rule.endsWith('/**')?file.startsWith(rule.slice(0,-3)):file===rule);
@@ -48,6 +67,8 @@ export class GitManager {
   async validatePatch(worktree:string,patchPath:string,allowed:string[]):Promise<PatchValidation>{
     const files=patchFiles(fs.readFileSync(patchPath,'utf8'));
     if(!files.length) return {valid:false,files,reason:'Patch has no supported file headers.'};
+    try { for(const file of await appliedFiles(worktree,patchPath)) if(!files.includes(file)) files.push(file); }
+    catch(error) { const failure=error as {stderr?:string;message?:string}; return {valid:false,files,reason:(failure.stderr||failure.message||'Patch cannot be read.').trim()}; }
     const outside=files.filter(file=>!scopeAllows(file,allowed));
     if(outside.length) return {valid:false,files,reason:`Patch changes files outside task scope: ${outside.join(', ')}`};
     try { await exec('git',['apply','--check',patchPath],{cwd:worktree}); return {valid:true,files}; }
