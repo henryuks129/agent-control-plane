@@ -89,7 +89,8 @@ function cleanArgs(args: string[], removed: string[]): string[] {
 // A segment the URL parser accepts can still hold an escape that is not
 // valid UTF-8; it is then judged as written rather than losing the address.
 function decoded(segment: string): string {
-  try { return decodeURIComponent(segment); } catch { return segment; }
+  // Without its escapes, so a broken one cannot hide a key from looksLikeKey.
+  try { return decodeURIComponent(segment); } catch { return segment.replace(/%[0-9A-Fa-f]{0,2}/g, ''); }
 }
 
 function cleanUrl(url: string, removed: string[]): string {
@@ -107,6 +108,11 @@ function cleanUrl(url: string, removed: string[]): string {
     parsed.password = '';
     parsed.search = '';
     parsed.hash = '';
+    // A key can also run across path parts, which no single part shows.
+    if (findSecrets(decoded(parsed.pathname)).length) {
+      removed.push('the address path, which looks like it holds a secret');
+      parsed.pathname = `/${REMOVED}`;
+    }
     return parsed.toString();
   } catch {
     // Not an address ACP can read, so nothing in it can be trusted to keep.

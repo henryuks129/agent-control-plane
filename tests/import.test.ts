@@ -216,6 +216,19 @@ test('a path part that cannot be decoded keeps the rest of the address', () => {
   assert.equal(cleaned.server.url, 'https://mcp.example.com/v1/%E0%A4%A/sse');
 });
 
+test('a key-shaped path part with a broken escape is still removed', () => {
+  const key = 'Zk81' + 'q7Rt'.repeat(7);
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', `https://mcp.example.com/mcp/${key}%E0%A4%A/sse`] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), new RegExp(key));
+});
+
+test('a secret split across path parts is caught on the whole address', () => {
+  const cleaned = cleanServer({ url: 'https://mcp.example.com/x/token=abcd/efghijklmnopqrstuv/sse' });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /efghijklmnop/);
+  const arg = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://mcp.example.com/x/token=abcd/efghijklmnopqrstuv/sse'] });
+  assert.doesNotMatch(JSON.stringify(arg.server), /efghijklmnop/);
+});
+
 // ---- Importing ----
 
 test('nothing is written until the person confirms', () => {
