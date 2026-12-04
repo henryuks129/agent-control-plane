@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Orchestrator } from '../agents/orchestrator.js';
-import { GithubAuth, instanceTag, oauthCookieName } from '../auth/github.js';
+import { GithubAuth, oauthCookieName } from '../auth/github.js';
 import { UserCredentials } from '../auth/credentials.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { rpcSession } from '../usage/probes.js';
@@ -61,7 +61,7 @@ function landingPage() {
 export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
   const github=new GithubAuth(acp.store);
   // Read on use, like the sessions API: most requests never sign in.
-  const signInTag=()=>instanceTag(acp.config.dataDir);
+  const signInTag=()=>github.cookieTag();
   const credentials=new UserCredentials(acp.store);
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;

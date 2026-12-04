@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../storage/db.js';
 import { decryptSecret, encryptSecret } from '../security/secrets.js';
@@ -28,12 +27,6 @@ function sameState(state:string,browserState:string|undefined) { if(!browserStat
  */
 export function oauthCookieName(state:string,instance:string) { return `acp_oauth_${instance}_${createHash('sha256').update(state).digest('hex').slice(0,16)}`; }
 
-/**
- * Tells one ACP's sign-in cookies from another's. Browsers share cookies
- * across ports, so two ACPs on one host see each other's; each only counts
- * and clears its own, named from its own data folder.
- */
-export function instanceTag(dataDir:string) { return createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0,8); }
 
 export class GithubAuth {
   constructor(private readonly store:Store,private readonly config:GithubAuthConfig|undefined=githubAuthConfig(),private readonly send:Fetcher=fetch) {}
@@ -43,6 +36,12 @@ export class GithubAuth {
     if(!sameState(state,browserState)) throw new Error('This GitHub sign-in was started in another browser; please sign in again'); const request=this.store.consumeOAuthState(state); if(!request) throw new Error('GitHub sign-in session expired; please try again'); const tokenResponse=await this.send('https://github.com/login/oauth/access_token',{method:'POST',headers:{Accept:'application/json','content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:this.config.clientId,client_secret:this.config.clientSecret,code,redirect_uri:this.config.callbackUrl}).toString()}); if(!tokenResponse.ok) throw new Error('GitHub token exchange failed'); const token=await tokenResponse.json() as {access_token?:string}; if(!token.access_token) throw new Error('GitHub did not provide an access token'); const profileResponse=await this.send('https://api.github.com/user',{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token.access_token}`}}); if(!profileResponse.ok) throw new Error('GitHub profile lookup failed'); const profile=await profileResponse.json() as {id:number;login:string;email?:string|null}; const createdAt=new Date().toISOString(); const id=randomUUID(); this.store.saveUserSession({id,provider:'github',providerUserId:String(profile.id),login:profile.login,email:profile.email??undefined,accessTokenCiphertext:encryptSecret(token.access_token,this.config.encryptionKey),createdAt,expiresAt:new Date(Date.now()+8*60*60_000).toISOString()}); return {id,returnTo:request.returnTo}; }
   /** Whether a sign-in with this state is still waiting for its callback. */
   pending(state:string) { return this.store.oauthStatePending(state); }
+  /**
+   * Tells this ACP's sign-in cookies from another's. Browsers share cookies
+   * across ports, so two ACPs on one host see each other's; each counts and
+   * clears only its own, tagged with its database's instance id.
+   */
+  cookieTag() { return this.store.instanceId(); }
   publicSession(id:string|undefined) { const session=id?this.store.userSession(id):undefined; return session?{authenticated:true,provider:session.provider,login:session.login,email:session.email,expiresAt:session.expiresAt}:{authenticated:false}; }
   async repositories(id:string|undefined):Promise<GithubRepository[]> { if(!this.config) throw new Error('GitHub sign-in is not configured'); const session=id?this.store.userSession(id):undefined; if(!session) throw new Error('Sign in with GitHub first'); const accessToken=decryptSecret(session.accessTokenCiphertext,this.config.encryptionKey); const response=await this.send('https://api.github.com/user/repos?visibility=public&per_page=100&sort=updated',{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${accessToken}`}}); if(!response.ok) throw new Error('GitHub repository list failed'); return (await response.json() as Array<{id:number;full_name:string;html_url:string;default_branch:string;private:boolean}>).map(repo=>({id:String(repo.id),fullName:repo.full_name,htmlUrl:repo.html_url,defaultBranch:repo.default_branch,private:repo.private})); }
   logout(id:string|undefined) { if(id) this.store.deleteUserSession(id); }

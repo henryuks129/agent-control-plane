@@ -3,10 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GithubAuth, oauthCookieName as nameFor, instanceTag } from '../src/auth/github.js';
-
-// The test servers below keep their data in "d".
-const oauthCookieName = (state: string) => nameFor(state, instanceTag('d'));
+import { GithubAuth, oauthCookieName as nameFor } from '../src/auth/github.js';
 import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
 import { startUi } from '../src/cli/ui.js';
 import { Store } from '../src/storage/db.js';
@@ -65,7 +62,7 @@ test('the sign-in start sets the state cookie the callback checks', async () => 
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual' });
       const state = new URL(response.headers.get('location')!).searchParams.get('state');
       const cookie = response.headers.get('set-cookie') ?? '';
-      assert.match(cookie, new RegExp(`${oauthCookieName(state!)}=${state};`));
+      assert.match(cookie, new RegExp(`${nameFor(state!, store.instanceId())}=${state};`));
       assert.match(cookie, /HttpOnly/);
       assert.match(cookie, /Path=\/auth\/github/);
     } finally {
@@ -124,7 +121,7 @@ test('two sign-ins in one browser each keep their own binding', async () => {
       assert.equal(done.status, 302);
       const cleared = done.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)).map(value => value.split('=')[0]);
       // Finishing the older flow clears its own cookie and leaves the newer one.
-      assert.deepEqual(cleared, [oauthCookieName(older.state)]);
+      assert.deepEqual(cleared, [nameFor(older.state, store.instanceId())]);
       const second = await realFetch(`${base}/auth/github/callback?code=c&state=${newer.state}`, { redirect: 'manual', headers: { cookie: newer.cookie } });
       assert.equal(second.status, 302);
     } finally {
@@ -155,11 +152,11 @@ test('sign-in cookies stay bounded: stale ones are cleared, and five pending is 
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const start = (cookie: string) => fetch(`${base}/auth/github/start`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
     try {
-      const stale = `${oauthCookieName('gone')}=gone`;
+      const stale = `${nameFor('gone', store.instanceId())}=gone`;
       const first = await start(stale);
       assert.equal(first.status, 302);
       const cleared = first.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)).map(value => value.split('=')[0]);
-      assert.deepEqual(cleared, [oauthCookieName('gone')]);
+      assert.deepEqual(cleared, [nameFor('gone', store.instanceId())]);
       const jar = [first.headers.getSetCookie()[0].split(';')[0]];
       for (let i = 0; i < 4; i++) jar.push((await start(jar.join('; '))).headers.getSetCookie()[0].split(';')[0]);
       assert.equal(jar.length, 5);
@@ -181,7 +178,9 @@ test('another ACP on the same host keeps its sign-in cookies', async () => {
     await new Promise<void>(resolve => server.once('listening', () => resolve()));
     try {
       // Browsers share cookies across ports, so a second ACP's cookies arrive here too.
-      const others = Array.from({ length: 5 }, (_, i) => `${nameFor(`s${i}`, instanceTag('other-data'))}=s${i}`).join('; ');
+      const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-auth-other-'));
+      const other = new Store(otherDir); const otherTag = other.instanceId(); other.close(); fs.rmSync(otherDir, { recursive: true, force: true });
+      const others = Array.from({ length: 5 }, (_, i) => `${nameFor(`s${i}`, otherTag)}=s${i}`).join('; ');
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual', headers: { cookie: others } });
       assert.equal(response.status, 302);
       assert.deepEqual(response.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)), []);
@@ -190,4 +189,16 @@ test('another ACP on the same host keeps its sign-in cookies', async () => {
       process.env = previous;
     }
   });
+});
+
+test('each ACP database has its own lasting instance id, even at the same path', () => {
+  // Containers all keep their data at /var/lib/acp, on separate volumes.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-instance-'));
+  try {
+    const first = new Store(dir); const id = first.instanceId(); first.close();
+    const again = new Store(dir); assert.equal(again.instanceId(), id); again.close();
+    fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+    const other = new Store(dir); assert.notEqual(other.instanceId(), id); other.close();
+    assert.match(id, /^[0-9a-f]{16}$/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
