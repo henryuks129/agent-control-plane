@@ -1,0 +1,58 @@
+// Starting acp's own server for the window: where it runs, with what
+// environment, on which port, and knowing when it is ready.
+
+import net from 'node:net';
+import path from 'node:path';
+
+type Env = Record<string, string | undefined>;
+
+/** acp's CLI inside the app (`acpRoot` holds dist/, web/dist and package.json), run as `acp ui` in the project. */
+export function serverLaunch({ acpRoot, project }: { acpRoot: string; project: string }) {
+  return { entry: path.join(acpRoot, 'dist', 'src', 'cli', 'main.js'), args: ['ui'], cwd: project };
+}
+
+/**
+ * The server's environment. Loopback only, whatever a `.env` or the shell
+ * says: the app's server has no sign-in. The login shell's PATH, when it was
+ * read, replaces the short one a program started from the Dock gets.
+ */
+export function serverEnvironment({ base, port, shellPath }: { base: Env; port: number; shellPath?: string }): Env {
+  const env: Env = { ...base, ACP_UI_HOST: '127.0.0.1', ACP_UI_PORT: String(port) };
+  delete env.ELECTRON_RUN_AS_NODE;
+  if (shellPath) env.PATH = shellPath;
+  return env;
+}
+
+/** A port nothing listens on, on 127.0.0.1. Never 4317, which a terminal `acp ui` uses. */
+export async function freePort(): Promise<number> {
+  for (;;) {
+    const port = await new Promise<number>((resolve, reject) => {
+      const server = net.createServer();
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        const { port } = server.address() as net.AddressInfo;
+        server.close(() => resolve(port));
+      });
+    });
+    if (port !== 4317) return port;
+  }
+}
+
+/**
+ * Waits until `${origin}/healthz` answers 200. Stops early when `exited`
+ * says the server has gone, so a crash is reported at once, not after the
+ * time limit.
+ */
+export async function waitForHealth(origin: string, { timeoutMs = 20_000, intervalMs = 150, exited }: { timeoutMs?: number; intervalMs?: number; exited?: () => string | undefined } = {}): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const gone = exited?.();
+    if (gone) throw new Error(`acp's server ${gone}`);
+    try {
+      const response = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(Math.max(100, Math.min(2000, deadline - Date.now()))) });
+      if (response.ok) return;
+    } catch { /* not listening yet */ }
+    if (Date.now() >= deadline) throw new Error(`acp's server did not start within ${Math.round(timeoutMs / 1000)} seconds`);
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+  }
+}

@@ -1,0 +1,204 @@
+// The desktop app's rules that do not need Electron to check: which pages the
+// window may show, its security settings, the page's Content Security
+// Policy, the server's environment, the menu and the recent projects.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { navigation, permissionAllowed } from '../desktop/src/core/policy.js';
+import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
+import { freePort, waitForHealth } from '../desktop/src/core/server.js';
+import { serverEnvironment, serverLaunch } from '../desktop/src/core/server.js';
+import { parseShellPath, shellPathCommand } from '../desktop/src/core/shell-path.js';
+import { menuTemplate, type MenuItem } from '../desktop/src/core/menu.js';
+import { rememberProject } from '../desktop/src/core/recent.js';
+import { secureWebPreferences, windowOptions } from '../desktop/src/core/window.js';
+
+const ORIGIN = 'http://127.0.0.1:51234';
+
+// ---- Where the window may go ----
+
+test('pages on acp’s own origin open in the window', () => {
+  assert.equal(navigation(`${ORIGIN}/threads/abc?x=1`, ORIGIN), 'allow');
+  assert.equal(navigation(`${ORIGIN}/`, ORIGIN), 'allow');
+});
+
+test('other web pages open in the person’s browser', () => {
+  assert.equal(navigation('https://github.com/henryuks129/agent-control-plane', ORIGIN), 'external');
+  assert.equal(navigation('http://example.com/', ORIGIN), 'external');
+});
+
+test('the same host on another port, or localhost by name, is another site', () => {
+  assert.equal(navigation('http://127.0.0.1:4317/', ORIGIN), 'external');
+  assert.equal(navigation('http://localhost:51234/', ORIGIN), 'external');
+});
+
+test('every other scheme is refused', () => {
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,hi', 'vscode://file/x', 'smb://server/share', 'not a url', 'https://user:pw@github.com/']) assert.equal(navigation(url, ORIGIN), 'deny', url);
+});
+
+test('no permission is granted to the page', () => {
+  for (const permission of ['media', 'notifications', 'geolocation', 'clipboard-read', 'openExternal', 'fileSystem', 'hid', 'serial', 'usb']) assert.equal(permissionAllowed(permission), false, permission);
+});
+
+// ---- The window's security settings ----
+
+test('the page gets no Node, no filesystem and a sandbox', () => {
+  const prefs = secureWebPreferences('/app/preload.cjs');
+  assert.equal(prefs.contextIsolation, true);
+  assert.equal(prefs.sandbox, true);
+  assert.equal(prefs.nodeIntegration, false);
+  assert.equal(prefs.nodeIntegrationInWorker, false);
+  assert.equal(prefs.nodeIntegrationInSubFrames, false);
+  assert.equal(prefs.webSecurity, true);
+  assert.equal(prefs.webviewTag, false);
+  assert.equal(prefs.allowRunningInsecureContent, false);
+  assert.equal(prefs.experimentalFeatures, false);
+  assert.equal(prefs.preload, '/app/preload.cjs');
+});
+
+test('each OS keeps its native titlebar; Windows and Linux hide nothing', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const options = windowOptions(platform, '/p.cjs');
+    assert.equal(options.frame, true, platform);
+    assert.equal(options.titleBarStyle, 'default', platform);
+    assert.equal(options.show, false, 'shown once ready, so it never flashes white');
+    assert.equal(options.webPreferences.sandbox, true);
+  }
+});
+
+// ---- Content Security Policy ----
+
+test('the hashes of the page’s inline scripts are worked out from its HTML', () => {
+  const html = '<html><head><script>\n  var t = 1;\n</script><script type="module" src="/assets/a.js"></script><script>x()</script></head></html>';
+  // sha256 of "\n  var t = 1;\n" and of "x()", as browsers compute them.
+  assert.deepEqual(inlineScriptHashes(html), ["'sha256-G8hizTZevorhZKzPuENg84jAxZc4YPW7+TrGM8qLpZI='", "'sha256-D6IGS8VMvCoyaR/l0h9tERrBTATY01CoPS7l6xDv0kI='"]);
+});
+
+test('the policy allows only acp’s own scripts and the page’s known inline ones', () => {
+  const policy = contentSecurityPolicy(["'sha256-abc='"]);
+  const directive = (name: string) => policy.split(';').map(part => part.trim()).find(part => part.startsWith(`${name} `));
+  assert.equal(directive('default-src'), "default-src 'self'");
+  assert.equal(directive('script-src'), "script-src 'self' 'sha256-abc='");
+  assert.equal(directive('object-src'), "object-src 'none'");
+  assert.equal(directive('base-uri'), "base-uri 'none'");
+  assert.equal(directive('frame-ancestors'), "frame-ancestors 'none'");
+  assert.equal(directive('form-action'), "form-action 'self'");
+  assert.equal(directive('connect-src'), "connect-src 'self'");
+  assert.ok(!policy.includes("'unsafe-eval'"));
+  assert.ok(!/script-src[^;]*'unsafe-inline'/.test(policy));
+});
+
+// ---- acp's server ----
+
+test('the server is acp’s own CLI running `ui`, in the project folder', () => {
+  const launch = serverLaunch({ acpRoot: '/Applications/acp.app/Contents/Resources/acp', project: '/Users/dev/code/shop' });
+  assert.equal(launch.entry.replaceAll('\\', '/'), '/Applications/acp.app/Contents/Resources/acp/dist/src/cli/main.js');
+  assert.deepEqual(launch.args, ['ui']);
+  assert.equal(launch.cwd, '/Users/dev/code/shop');
+});
+
+test('the server listens on loopback only, on the port chosen, with the shell’s PATH', () => {
+  const env = serverEnvironment({ base: { PATH: '/usr/bin', HOME: '/Users/dev', ACP_UI_HOST: '0.0.0.0', ACP_UI_PORT: '9999', ELECTRON_RUN_AS_NODE: '1' }, port: 51234, shellPath: '/opt/homebrew/bin:/usr/bin' });
+  assert.equal(env.ACP_UI_HOST, '127.0.0.1', 'a .env or shell setting cannot expose the app’s server');
+  assert.equal(env.ACP_UI_PORT, '51234');
+  assert.equal(env.PATH, '/opt/homebrew/bin:/usr/bin');
+  assert.equal(env.HOME, '/Users/dev');
+  assert.equal('ELECTRON_RUN_AS_NODE' in env, false);
+});
+
+test('without a shell PATH the app’s own PATH is kept', () => {
+  assert.equal(serverEnvironment({ base: { PATH: '/usr/bin' }, port: 1 }).PATH, '/usr/bin');
+});
+
+test('a free port is found on 127.0.0.1 and is never 4317', async () => {
+  const port = await freePort();
+  assert.ok(port > 1024 && port !== 4317);
+  // It really is free: something can listen on it.
+  await new Promise<void>((resolve, reject) => { const server = net.createServer().once('error', reject).listen(port, '127.0.0.1', () => server.close(() => resolve())); });
+});
+
+test('waitForHealth returns once /healthz answers', async () => {
+  let calls = 0;
+  const server = http.createServer((request, response) => { calls++; response.writeHead(request.url === '/healthz' && calls > 2 ? 200 : 503).end(); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as net.AddressInfo;
+  try {
+    await waitForHealth(`http://127.0.0.1:${port}`, { timeoutMs: 5000, intervalMs: 10 });
+    assert.ok(calls >= 3);
+  } finally { server.close(); }
+});
+
+test('waitForHealth gives up after its time limit, or as soon as the server has exited', async () => {
+  await assert.rejects(waitForHealth('http://127.0.0.1:9', { timeoutMs: 150, intervalMs: 20 }), /did not start within/);
+  await assert.rejects(waitForHealth('http://127.0.0.1:9', { timeoutMs: 5000, intervalMs: 20, exited: () => 'exited with code 1' }), /exited with code 1/);
+});
+
+// ---- The login shell's PATH ----
+
+test('the PATH is read between markers, so shell greetings do not matter', () => {
+  const output = 'Welcome back!\nnvm: using node 22\n__ACP_PATH__/Users/dev/.nvm/versions/node/v22/bin:/opt/homebrew/bin:/usr/bin__ACP_PATH__\n';
+  assert.equal(parseShellPath(output), '/Users/dev/.nvm/versions/node/v22/bin:/opt/homebrew/bin:/usr/bin');
+  assert.equal(parseShellPath('no markers here'), undefined);
+  assert.equal(parseShellPath('__ACP_PATH____ACP_PATH__'), undefined);
+});
+
+test('the login shell is asked for PATH on macOS and Linux, never on Windows', () => {
+  assert.deepEqual(shellPathCommand('darwin', { SHELL: '/bin/zsh' }), { file: '/bin/zsh', args: ['-ilc', 'printf "__ACP_PATH__%s__ACP_PATH__" "$PATH"'] });
+  assert.equal(shellPathCommand('linux', {})?.file, '/bin/sh', 'a missing SHELL falls back to /bin/sh');
+  assert.equal(shellPathCommand('win32', { SHELL: 'C:\\bash.exe' }), undefined);
+  // A SHELL that is not an absolute path is not run.
+  assert.equal(shellPathCommand('linux', { SHELL: 'zsh; rm -rf ~' })?.file, '/bin/sh');
+});
+
+// ---- The menu ----
+
+const labels = (items: MenuItem[]) => items.map(item => item.label ?? item.role);
+const find = (items: MenuItem[], label: string) => items.find(item => item.label === label || item.role === label);
+const flat = (items: MenuItem[]): MenuItem[] => items.flatMap(item => [item, ...flat(item.submenu ?? [])]);
+
+test('macOS has the app menu first and a Window menu', () => {
+  const menu = menuTemplate('darwin', { appName: 'acp', dev: false });
+  assert.deepEqual(labels(menu), ['acp', 'File', 'Edit', 'View', 'Window', 'Help']);
+  const app = flat(find(menu, 'acp')!.submenu!);
+  for (const role of ['about', 'hide', 'quit']) assert.ok(app.some(item => item.role === role), role);
+});
+
+test('Windows and Linux have File, Edit, View and Help, with Quit in File', () => {
+  for (const platform of ['win32', 'linux'] as const) {
+    const menu = menuTemplate(platform, { appName: 'acp', dev: false });
+    assert.deepEqual(labels(menu), ['File', 'Edit', 'View', 'Help'], platform);
+    assert.ok(find(menu, 'File')!.submenu!.some(item => item.role === 'quit'));
+  }
+});
+
+test('copy and paste work, because the Edit menu has their roles', () => {
+  const edit = find(menuTemplate('darwin', { appName: 'acp', dev: false }), 'Edit')!.submenu!;
+  for (const role of ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll']) assert.ok(edit.some(item => item.role === role), role);
+});
+
+test('Open Project is in File, and developer tools only in development', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const file = find(menuTemplate(platform, { appName: 'acp', dev: false }), 'File')!.submenu!;
+    assert.ok(file.some(item => item.action === 'open-project' && item.accelerator === 'CmdOrCtrl+O'));
+    assert.ok(!flat(menuTemplate(platform, { appName: 'acp', dev: false })).some(item => item.role === 'toggleDevTools'));
+    assert.ok(flat(menuTemplate(platform, { appName: 'acp', dev: true })).some(item => item.role === 'toggleDevTools'));
+  }
+});
+
+test('recent projects appear under File > Open Recent', () => {
+  const file = find(menuTemplate('linux', { appName: 'acp', dev: false, recent: ['/home/dev/a', '/home/dev/b'] }), 'File')!.submenu!;
+  const recent = find(file, 'Open Recent')!.submenu!;
+  assert.deepEqual(recent.map(item => [item.label, item.action, item.project]), [['/home/dev/a', 'open-recent', '/home/dev/a'], ['/home/dev/b', 'open-recent', '/home/dev/b']]);
+});
+
+// ---- Recent projects ----
+
+test('the newest project comes first, without repeats, at most eight', () => {
+  let list: string[] = [];
+  for (let i = 0; i < 10; i++) list = rememberProject(list, `/p/${i}`);
+  list = rememberProject(list, '/p/5');
+  assert.equal(list.length, 8);
+  assert.equal(list[0], '/p/5');
+  assert.equal(list.filter(item => item === '/p/5').length, 1);
+});
