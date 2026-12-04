@@ -9,7 +9,7 @@ import { GitManager } from '../git/worktrees.js';
 import { agentStatus, type CommandRunner } from '../providers/detect.js';
 import { AGENTS, agentById, checkModelName, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
 
-const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
+export const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
 import { SessionStore, type Session, type Turn } from './store.js';
 import { outputFile } from './worker.js';
 
@@ -41,6 +41,8 @@ export interface NewSessionInput {
   model?: string;
   files?: string[];
   timeoutMinutes?: number;
+  /** Runs once the worktree exists and before the agent starts, to put files there. Its failure cancels the start. */
+  prepare?: (worktree: string) => Promise<void>;
 }
 
 export const DEFAULT_SESSION_LIMIT = 3;
@@ -144,6 +146,7 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   const branch = `acp/session-${id}`;
 
   try {
+    await input.prepare?.(worktree);
     return withStore(where.dataDir, store => {
       const name = input.name ?? nameFrom(request, agent.id, candidate => store.nameTaken(project, candidate));
       const session = store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.mode, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
