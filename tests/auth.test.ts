@@ -62,7 +62,7 @@ test('the sign-in start sets the state cookie the callback checks', async () => 
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual' });
       const state = new URL(response.headers.get('location')!).searchParams.get('state');
       const cookie = response.headers.get('set-cookie') ?? '';
-      assert.match(cookie, new RegExp(`${nameFor(state!, store.instanceId())}=${state};`));
+      assert.match(cookie, new RegExp(`${nameFor(state!, new GithubAuth(store).cookieTag())}=${state};`));
       assert.match(cookie, /HttpOnly/);
       assert.match(cookie, /Path=\/auth\/github/);
     } finally {
@@ -121,7 +121,7 @@ test('two sign-ins in one browser each keep their own binding', async () => {
       assert.equal(done.status, 302);
       const cleared = done.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)).map(value => value.split('=')[0]);
       // Finishing the older flow clears its own cookie and leaves the newer one.
-      assert.deepEqual(cleared, [nameFor(older.state, store.instanceId())]);
+      assert.deepEqual(cleared, [nameFor(older.state, new GithubAuth(store).cookieTag())]);
       const second = await realFetch(`${base}/auth/github/callback?code=c&state=${newer.state}`, { redirect: 'manual', headers: { cookie: newer.cookie } });
       assert.equal(second.status, 302);
     } finally {
@@ -152,11 +152,11 @@ test('sign-in cookies stay bounded: stale ones are cleared, and five pending is 
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const start = (cookie: string) => fetch(`${base}/auth/github/start`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
     try {
-      const stale = `${nameFor('gone', store.instanceId())}=gone`;
+      const stale = `${nameFor('gone', new GithubAuth(store).cookieTag())}=gone`;
       const first = await start(stale);
       assert.equal(first.status, 302);
       const cleared = first.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)).map(value => value.split('=')[0]);
-      assert.deepEqual(cleared, [nameFor('gone', store.instanceId())]);
+      assert.deepEqual(cleared, [nameFor('gone', new GithubAuth(store).cookieTag())]);
       const jar = [first.headers.getSetCookie()[0].split(';')[0]];
       for (let i = 0; i < 4; i++) jar.push((await start(jar.join('; '))).headers.getSetCookie()[0].split(';')[0]);
       assert.equal(jar.length, 5);
@@ -179,7 +179,7 @@ test('another ACP on the same host keeps its sign-in cookies', async () => {
     try {
       // Browsers share cookies across ports, so a second ACP's cookies arrive here too.
       const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-auth-other-'));
-      const other = new Store(otherDir); const otherTag = other.instanceId(); other.close(); fs.rmSync(otherDir, { recursive: true, force: true });
+      const other = new Store(otherDir); const otherTag = new GithubAuth(other).cookieTag(); other.close(); fs.rmSync(otherDir, { recursive: true, force: true });
       const others = Array.from({ length: 5 }, (_, i) => `${nameFor(`s${i}`, otherTag)}=s${i}`).join('; ');
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual', headers: { cookie: others } });
       assert.equal(response.status, 302);
@@ -201,4 +201,23 @@ test('each ACP database has its own lasting instance id, even at the same path',
     const other = new Store(dir); assert.notEqual(other.instanceId(), id); other.close();
     assert.match(id, /^[0-9a-f]{16}$/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a copy of the database run at another address keeps its own sign-in cookies', () => {
+  // A copied database keeps the instance id, so the tag must also follow where GitHub sends the browser back.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-copy-'));
+  const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-copy-'));
+  try {
+    const original = new Store(dir); original.instanceId(); original.close();
+    fs.cpSync(dir, copyDir, { recursive: true });
+    const first = new Store(dir); const copy = new Store(copyDir);
+    try {
+      assert.equal(copy.instanceId(), first.instanceId());
+      const here = new GithubAuth(first, config, github).cookieTag();
+      const there = new GithubAuth(copy, { ...config, callbackUrl: 'https://acp.example:8443/auth/github/callback' }, github).cookieTag();
+      assert.notEqual(here, there);
+      assert.equal(new GithubAuth(first, config, github).cookieTag(), here);
+      assert.match(here, /^[0-9a-f]{16}$/);
+    } finally { first.close(); copy.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(copyDir, { recursive: true, force: true }); }
 });

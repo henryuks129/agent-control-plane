@@ -39,9 +39,11 @@ export class GithubAuth {
   /**
    * Tells this ACP's sign-in cookies from another's. Browsers share cookies
    * across ports, so two ACPs on one host see each other's; each counts and
-   * clears only its own, tagged with its database's instance id.
+   * clears only its own. The database's instance id survives a copy of the
+   * database, so the callback address is mixed in too: two ACPs that share
+   * it could not both finish a sign-in anyway, since GitHub returns to one.
    */
-  cookieTag() { return this.store.instanceId(); }
+  cookieTag() { return createHash('sha256').update(`${this.store.instanceId()}\n${this.config?.callbackUrl ?? ''}`).digest('hex').slice(0,16); }
   publicSession(id:string|undefined) { const session=id?this.store.userSession(id):undefined; return session?{authenticated:true,provider:session.provider,login:session.login,email:session.email,expiresAt:session.expiresAt}:{authenticated:false}; }
   async repositories(id:string|undefined):Promise<GithubRepository[]> { if(!this.config) throw new Error('GitHub sign-in is not configured'); const session=id?this.store.userSession(id):undefined; if(!session) throw new Error('Sign in with GitHub first'); const accessToken=decryptSecret(session.accessTokenCiphertext,this.config.encryptionKey); const response=await this.send('https://api.github.com/user/repos?visibility=public&per_page=100&sort=updated',{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${accessToken}`}}); if(!response.ok) throw new Error('GitHub repository list failed'); return (await response.json() as Array<{id:number;full_name:string;html_url:string;default_branch:string;private:boolean}>).map(repo=>({id:String(repo.id),fullName:repo.full_name,htmlUrl:repo.html_url,defaultBranch:repo.default_branch,private:repo.private})); }
   logout(id:string|undefined) { if(id) this.store.deleteUserSession(id); }
