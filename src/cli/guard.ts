@@ -55,11 +55,25 @@ export function hostRefusal(host: string | undefined, allowed: Set<string>): str
   return `${name} is not an address ACP answers on. To use it, add it to ACP_ALLOWED_HOSTS.`;
 }
 
+/**
+ * The public addresses ACP is served from. A proxy in front of ACP may send
+ * its own upstream address as Host, so a page on the public address has an
+ * Origin that matches no Host; these origins are trusted as they are.
+ */
+export function trustedOrigins(env: NodeJS.ProcessEnv): Set<string> {
+  const origins = new Set<string>();
+  for (const url of [env.ACP_PUBLIC_BASE_URL, env.GITHUB_OAUTH_CALLBACK_URL]) {
+    if (!url?.trim()) continue;
+    try { origins.add(new URL(url.trim()).origin); } catch { /* checked where it is used */ }
+  }
+  return origins;
+}
+
 /** Why a write is refused, as a status and a message, or nothing when it may go ahead. */
-export function writeRefusal(request: http.IncomingMessage): [number, string] | undefined {
+export function writeRefusal(request: http.IncomingMessage, trusted: Set<string> = new Set()): [number, string] | undefined {
   const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') return [415, 'Send JSON, with content-type: application/json'];
   const origin = request.headers.origin;
-  if (origin && origin !== `http://${request.headers.host}` && origin !== `https://${request.headers.host}`) return [403, 'Changes can only be made from ACP itself'];
+  if (origin && origin !== `http://${request.headers.host}` && origin !== `https://${request.headers.host}` && !trusted.has(origin)) return [403, 'Changes can only be made from ACP itself'];
   return undefined;
 }

@@ -96,3 +96,22 @@ test('signing out and saving keys are refused from other websites', async () => 
     assert.equal((await send(port, { method: 'POST', path: '/api/credentials/nvidia', headers: { 'content-type': 'text/plain' }, body: '{"apiKey":"x"}' })).status, 415);
   });
 });
+
+test('behind a proxy that rewrites Host, writes from the public address still work', async () => {
+  const env = { ACP_PUBLIC_BASE_URL: 'https://acp.example.com' };
+  await withUi(env, async (port, calls) => {
+    const path = '/api/tasks/TASK-UI/patches/PATCH-1/approve';
+    // The proxy sends its upstream address as Host; the browser's Origin is the public one.
+    const proxied = await send(port, { method: 'POST', path, host: `127.0.0.1:${port}`, headers: { 'content-type': 'application/json', origin: 'https://acp.example.com' }, body: '{}' });
+    assert.equal(proxied.status, 200);
+    const other = await send(port, { method: 'POST', path, host: `127.0.0.1:${port}`, headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{}' });
+    assert.equal(other.status, 403);
+    // Only the configured origin, not any page on the same name and another port or scheme.
+    const otherPort = await send(port, { method: 'POST', path, host: `127.0.0.1:${port}`, headers: { 'content-type': 'application/json', origin: 'http://acp.example.com:8080' }, body: '{}' });
+    assert.equal(otherPort.status, 403);
+    assert.deepEqual(calls, ['approve']);
+    // The sessions API applies the same rule.
+    const session = await send(port, { method: 'POST', path: '/api/sessions', host: `127.0.0.1:${port}`, headers: { 'content-type': 'application/json', origin: 'https://acp.example.com' }, body: JSON.stringify({ agent: 'nobody', request: 'x' }) });
+    assert.notEqual(session.status, 403, session.body);
+  });
+});

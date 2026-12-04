@@ -43,7 +43,7 @@ function statusFor(message: string): number {
 }
 
 /** Returns a handler that answers the session routes and returns false for any other path. */
-export function createSessionsApi(where: Where, deps: SessionDeps) {
+export function createSessionsApi(where: Where, deps: SessionDeps, trusted: Set<string> = new Set()) {
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if (parts[0] !== 'api' || parts[1] !== 'sessions' || parts.length > 4) return false;
@@ -66,7 +66,7 @@ export function createSessionsApi(where: Where, deps: SessionDeps) {
       }
 
       if (request.method === 'POST') {
-        const refusal = writeRefusal(request);
+        const refusal = writeRefusal(request, trusted);
         if (refusal) { json(response, refusal[0], { error: refusal[1] }); return true; }
         const input = await body(request);
         if (!ref) {
