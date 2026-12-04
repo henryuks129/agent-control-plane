@@ -74,10 +74,16 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
       if (await sessionsApi(request, response, url)) return;
 
       if (url.pathname === '/auth/github/start' && request.method === 'GET') {
+        // Each sign-in has its own cookie. Ones whose sign-in is finished or
+        // expired are cleared here, and a few pending at once is enough, so
+        // abandoned attempts cannot pile up until the browser drops cookies.
+        const bindings=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>/^acp_oauth_[0-9a-f]{16}=/.test(value)).map(value=>{const [name,state='']=value.split('=');return {name,live:name===oauthCookieName(state)&&github.pending(state)};});
+        if(bindings.filter(binding=>binding.live).length>=5) throw new Error('Too many GitHub sign-ins are in progress in this browser. Finish one, or wait 10 minutes and try again.');
         const target=github.begin(url.searchParams.get('returnTo') ?? '/app');
         const state=new URL(target).searchParams.get('state');
         const secure=process.env.NODE_ENV==='production'?'; Secure':'';
-        response.writeHead(302,{location:target,'set-cookie':`${oauthCookieName(state ?? '')}=${state}; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=600${secure}`,'cache-control':'no-store'}); return response.end();
+        const stale=bindings.filter(binding=>!binding.live).map(binding=>`${binding.name}=; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=0`);
+        response.writeHead(302,{location:target,'set-cookie':[`${oauthCookieName(state ?? '')}=${state}; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=600${secure}`,...stale],'cache-control':'no-store'}); return response.end();
       }
       if (url.pathname === '/auth/github/callback' && request.method === 'GET') {
         const state=url.searchParams.get('state') ?? ''; const session=await github.complete(url.searchParams.get('code') ?? '',state,cookie(request,oauthCookieName(state)));

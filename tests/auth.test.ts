@@ -131,3 +131,41 @@ test('two sign-ins in one browser each keep their own binding', async () => {
     }
   });
 });
+
+test('a callback refused by the browser check leaves the sign-in to finish', async () => {
+  await withStore(async store => {
+    const auth = new GithubAuth(store, config, github);
+    const state = new URL(auth.begin('/app')).searchParams.get('state')!;
+    await assert.rejects(auth.complete('code', state, 'someone-else'), /another browser/);
+    // The browser that started it can still finish, once.
+    assert.equal((await auth.complete('code', state, state)).returnTo, '/app');
+    await assert.rejects(auth.complete('code', state, state), /expired/);
+  });
+});
+
+test('sign-in cookies stay bounded: stale ones are cleared, and five pending is the limit', async () => {
+  const previous = { ...process.env };
+  Object.assign(process.env, { GITHUB_OAUTH_CLIENT_ID: 'id', GITHUB_OAUTH_CLIENT_SECRET: 'secret', GITHUB_OAUTH_CALLBACK_URL: 'http://127.0.0.1/auth/github/callback', ACP_SECRET_ENCRYPTION_KEY: encryptionKey });
+  await withStore(async store => {
+    const server = startUi({ store, config: { worktreeDir: 'w', dataDir: 'd' } } as any, 0);
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const start = (cookie: string) => fetch(`${base}/auth/github/start`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+    try {
+      const stale = `${oauthCookieName('gone')}=gone`;
+      const first = await start(stale);
+      assert.equal(first.status, 302);
+      const cleared = first.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)).map(value => value.split('=')[0]);
+      assert.deepEqual(cleared, [oauthCookieName('gone')]);
+      const jar = [first.headers.getSetCookie()[0].split(';')[0]];
+      for (let i = 0; i < 4; i++) jar.push((await start(jar.join('; '))).headers.getSetCookie()[0].split(';')[0]);
+      assert.equal(jar.length, 5);
+      const sixth = await start(jar.join('; '));
+      assert.notEqual(sixth.status, 302);
+      assert.match(await sixth.text(), /Too many GitHub sign-ins/);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      process.env = previous;
+    }
+  });
+});
