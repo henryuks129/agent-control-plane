@@ -101,11 +101,18 @@ function decoded(segment: string): string {
 
 function cleanUrl(url: string, removed: string[]): string {
   // The address as written first: the parser resolves "..", which can drop
-  // the part holding a key, and lower-cases the host, which hides one.
-  if (findSecrets(url).length || findSecrets(decoded(url)).length) {
+  // the part holding a key, and lower-cases the host, which hides one. The
+  // query, fragment and user name are removed below in any case, so a key
+  // there does not cost the rest of the address.
+  const written = url.replace(/[?#][\s\S]*$/, '').replace(/^([a-z][\w+.-]*:\/\/)[^/@]*@/i, '$1');
+  if (findSecrets(written).length || findSecrets(decoded(written)).length) {
     removed.push('the address, which looks like it holds a secret');
     return REMOVED;
   }
+  // A key-shaped part the parser would drop must still count as removed,
+  // so the caller keeps the cleaned address, not the one as written.
+  const writtenPath = written.replace(/^[a-z][\w+.-]*:\/\/[^/]*/i, '');
+  const droppedKey = writtenPath.split('/').some(segment => looksLikeKey(decoded(segment)));
   try {
     const parsed = new URL(url);
     if (parsed.username || parsed.password) removed.push('user name and password in the address');
@@ -122,7 +129,7 @@ function cleanUrl(url: string, removed: string[]): string {
       parsed.pathname = `/${REMOVED}`;
     } else {
       const segments = parsed.pathname.split('/');
-      if (segments.some(segment => looksLikeKey(decoded(segment)))) {
+      if (droppedKey || segments.some(segment => looksLikeKey(decoded(segment)))) {
         removed.push('what looks like a key in the address path');
         parsed.pathname = segments.map(segment => (looksLikeKey(decoded(segment)) ? REMOVED : segment)).join('/');
       }

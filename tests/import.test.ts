@@ -263,6 +263,18 @@ test('a secret is checked in the address as written, before the parser changes i
   assert.deepEqual(cleanServer({ command: 'npx', args: ['mcp-remote', 'https://Mcp.Example.com/sse'] }).server.args, ['mcp-remote', 'https://Mcp.Example.com/sse']);
 });
 
+test('a key-shaped path part the parser would drop is still removed', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://x.test/Zk81q7RtZk81q7RtZk81q7Rt/../mcp'] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /Zk81q7Rt/);
+  assert.ok(cleaned.removed.length > 0);
+});
+
+test('a secret only in the query loses the query, not the address', () => {
+  const token = 'ghp_' + 'c'.repeat(36);
+  assert.equal(cleanServer({ url: `https://mcp.example.com/mcp?api_key=${token}` }).server.url, 'https://mcp.example.com/mcp');
+  assert.deepEqual(cleanServer({ command: 'npx', args: ['mcp-remote', `https://mcp.example.com/mcp#t=${token}`] }).server.args, ['mcp-remote', 'https://mcp.example.com/mcp']);
+});
+
 // ---- Importing ----
 
 test('nothing is written until the person confirms', () => {
