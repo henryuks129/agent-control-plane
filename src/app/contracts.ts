@@ -1,0 +1,281 @@
+// The one wire contract between acp's server and its web app.
+//
+// Both sides import these types: the server builds them in `src/app/api.ts`
+// from core types (sessions, agents, usage, memory, skills) through small
+// adapters, and the client in `web/` reads them. Nothing here is stored; a
+// stored format stays with the module that owns it.
+//
+// Every field that can be unknown says so (`null` or a `known: false`
+// shape), so the app shows "not known" instead of a guess.
+
+export const API_PREFIX = '/api/app';
+
+export interface ApiError { error: string }
+
+// ---- Project ----
+
+export interface ProjectInfo {
+  /** The folder `acp ui` serves, or null when it is not inside a Git repository. */
+  root: string | null;
+  name: string;
+  /** The checked-out branch, or null when detached or not a repository. */
+  branch: string | null;
+  /** Why the project cannot be used, for example "not a Git repository". */
+  problem?: string;
+}
+
+export interface Overview {
+  version: string;
+  project: ProjectInfo;
+  /** Other projects that have threads on this computer. They open from their own `acp ui`. */
+  otherProjects: Array<{ root: string; name: string; threads: number }>;
+}
+
+// ---- Agents and usage ----
+
+export type AgentReadiness = 'ready' | 'signed-out' | 'not-installed' | 'unchecked';
+
+export interface UsageWindow {
+  /** `5h`, `week`, `day`, or minutes. */
+  window: string;
+  usedPercent: number;
+  resetsAt: string | null;
+  /** Where the number came from, in words a person can check. */
+  from: string;
+  checkedAt: string;
+  plan: string | null;
+}
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  readiness: AgentReadiness;
+  installed: boolean;
+  version: string | null;
+  /** null: the tool has no command that reports its sign-in. */
+  signedIn: boolean | null;
+  /** Safe to show: a plan or provider name, never an email or key. */
+  detail: string;
+  /** null: the tool cannot list its models. */
+  models: Array<{ id: string; free: boolean }> | null;
+  /** True when threads can run on this agent from the app today. */
+  canStartThreads: boolean;
+  /** What the person should do next, as text, when something is missing. */
+  next: string | null;
+  install: string;
+  /** The terminal command that opens this tool's own sign-in. Never run by the app. */
+  connectCommand: string;
+  usage: {
+    /** null when the agent has reported nothing. */
+    remainingPercent: number | null;
+    windows: UsageWindow[];
+  };
+}
+
+export interface AgentsResponse {
+  checkedAt: string;
+  agents: AgentInfo[];
+}
+
+export interface ConnectResponse {
+  /** Signing in opens a browser and belongs to the person, so the app hands back the command. */
+  command: string;
+  steps: string | null;
+}
+
+// ---- Threads ----
+
+export type ThreadStatus = 'working' | 'needs-you' | 'done' | 'stopped';
+export type ThreadMode = 'ask' | 'edit';
+
+export interface ThreadSummary {
+  id: string;
+  name: string;
+  agent: string;
+  agentName: string;
+  model: string | null;
+  mode: ThreadMode;
+  status: ThreadStatus;
+  reason: string | null;
+  turns: number;
+  /** Files changed in the thread's worktree, from its last checkpoint. */
+  changedFiles: number;
+  /** The person's verdict on its change, or null while undecided. */
+  decided: 'approved' | 'rejected' | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadCheckpoint {
+  turn: number;
+  status: ThreadStatus;
+  goal: string;
+  lastRequest: string;
+  branch: string;
+  worktree: string;
+  changed: string[];
+  commits: number;
+  lastMessage: string;
+  next: string;
+  at: string;
+}
+
+export interface ThreadTurn {
+  n: number;
+  request: string;
+  startedAt: string;
+  endedAt: string | null;
+  outcome: ThreadStatus | null;
+}
+
+export interface ThreadDetail extends ThreadSummary {
+  branch: string;
+  worktree: string;
+  base: string;
+  turnsList: ThreadTurn[];
+  checkpoint: ThreadCheckpoint | null;
+  decision: ReviewDecision | null;
+}
+
+export interface NewThreadRequest {
+  agent: string;
+  request: string;
+  mode?: ThreadMode;
+  model?: string;
+  name?: string;
+}
+
+// ---- Run events, streamed live ----
+
+/**
+ * One thing that happened in a thread, in order. `seq` is the event's place in
+ * the thread's event log: the stream resumes from the last `seq` it saw.
+ */
+export type RunEventKind = 'request' | 'message' | 'action' | 'error' | 'status';
+
+export interface RunEvent {
+  seq: number;
+  turn: number;
+  kind: RunEventKind;
+  text: string;
+  at: string;
+  /** For `status`: how the turn ended. */
+  status?: ThreadStatus;
+}
+
+/** Server-sent event names on `GET /api/app/threads/:id/events`. */
+export type StreamMessage =
+  | { type: 'event'; event: RunEvent }
+  | { type: 'thread'; thread: ThreadSummary };
+
+// ---- Changes and review ----
+
+export interface ChangedFile {
+  path: string;
+  added: number;
+  removed: number;
+  /** A file Git sees as binary has no line counts. */
+  binary: boolean;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  /** For a rename: the name it had. */
+  previousPath: string | null;
+}
+
+/** The whole readable diff of one revision, for when `Changes.diff` was cut. */
+export interface FullDiff {
+  revision: string;
+  diff: string;
+}
+
+export interface Changes {
+  /** A hash of exactly this diff. Approval names it, so a later change cannot ride on an older approval. */
+  revision: string | null;
+  base: string;
+  branch: string;
+  files: ChangedFile[];
+  added: number;
+  removed: number;
+  /** The unified diff. Cut at `DIFF_LIMIT_BYTES`; `truncated` then says so, and `/diff` has the rest. */
+  diff: string;
+  truncated: boolean;
+  /** False when the worktree is gone, so nothing can be read. */
+  available: boolean;
+}
+
+export type EvidenceState = 'passed' | 'failed' | 'not-run' | 'unknown';
+
+export interface Evidence {
+  /** Facts read from Git and the session record. */
+  checks: Array<{ name: string; state: EvidenceState; detail: string }>;
+  /** The agent's own last words: model judgment, never a check. */
+  agentSays: string | null;
+  /** Why approval is off, or null when it can be approved. */
+  blockedBy: string | null;
+}
+
+export interface Review {
+  thread: ThreadSummary;
+  changes: Changes;
+  evidence: Evidence;
+  decision: ReviewDecision | null;
+}
+
+export interface ReviewDecision {
+  verdict: 'approved' | 'rejected';
+  revision: string;
+  note: string | null;
+  at: string;
+  /** For an approval: the files written to the project. */
+  applied: string[];
+}
+
+export interface DecideRequest {
+  verdict: 'approved' | 'rejected';
+  /** The revision the person reviewed. Refused when the changes have moved on. */
+  revision: string;
+  note?: string;
+}
+
+// ---- Memory ----
+
+export interface MemoryLayer {
+  layer: 'user' | 'project' | 'rule' | 'task';
+  title: string;
+  where: string;
+  inGit: boolean;
+  /** Bytes, or null when the layer has no file yet. */
+  bytes: number | null;
+  /** A short count people read: "6 lines", "2 rules". */
+  summary: string;
+}
+
+export interface MemoryRule {
+  name: string;
+  paths: string[];
+  keywords: string[];
+  check: string | null;
+  learnedFrom: string | null;
+  body: string;
+}
+
+export interface MemoryResponse {
+  layers: MemoryLayer[];
+  knowledge: string;
+  rules: MemoryRule[];
+  proposals: Array<{ name: string; paths: string[]; body: string }>;
+}
+
+export interface ResolvedMemory {
+  file: string;
+  sections: Array<{ layer: MemoryLayer['layer']; title: string; bytes: number }>;
+  omittedRules: string[];
+}
+
+// ---- The `/` menu ----
+
+export interface SlashEntry {
+  label: string;
+  about: string;
+  kind: 'command' | 'skill';
+  source: string | null;
+}

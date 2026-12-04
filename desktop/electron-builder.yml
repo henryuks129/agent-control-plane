@@ -1,0 +1,65 @@
+# How each installer is made. ADR-0010 §4 has the platform matrix.
+appId: org.runacp.desktop
+productName: acp
+copyright: Copyright © henryuks and acp contributors
+directories:
+  output: release
+  buildResources: build
+# The app itself: the compiled main process and preload only.
+files:
+  - dist/**/*.js
+  - dist/**/*.cjs
+  - package.json
+# acp's CLI and the web app, outside the asar archive so Node can run them
+# (staged by scripts/stage-acp.mjs).
+extraResources:
+  - from: acp
+    to: acp
+asar: true
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+# Electron's switches that cannot be changed after packaging.
+electronFuses:
+  # acp starts its session workers by running this binary as Node.
+  runAsNode: true
+  # Off until the Mac build is signed. On macOS the key lives in the
+  # Keychain, which ties access to the app's signature; an unsigned build's
+  # ad-hoc signature changes with every build, so macOS asks again and the
+  # app hung on quit while it waited. Turn on with signing (ADR-0010 §5).
+  enableCookieEncryption: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+  # The fuses change the binary, so Apple silicon needs a fresh ad-hoc signature.
+  resetAdHocDarwinSignature: true
+mac:
+  category: public.app-category.developer-tools
+  target: [dmg, zip]
+  # Unsigned until the Apple Developer account exists (ADR-0010 §5).
+  identity: null
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+dmg:
+  writeUpdateInfo: false
+win:
+  target: [nsis]
+  # Unsigned until a code-signing certificate exists.
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  differentialPackage: false
+linux:
+  target: [AppImage, deb]
+  # The command is `acp` (/opt/acp/acp), not the npm package's name.
+  executableName: acp
+  category: Development
+  maintainer: henryuks
+  synopsis: Run the coding agents you already have from one place
+deb:
+  # Electron's own needs on Debian and Ubuntu, plus Git, which acp uses.
+  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, git]
+publish: null

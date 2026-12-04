@@ -80,7 +80,7 @@ docker compose up -d
 # open http://127.0.0.1:4317
 ```
 
-From source (Node.js 22.5 or newer):
+From source (Node.js 22.12 or newer):
 
 ```bash
 npm install

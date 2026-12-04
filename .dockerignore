@@ -1,5 +1,6 @@
 node_modules
 dist
+web/dist
 .data
 worktrees
 .env
@@ -10,3 +11,7 @@ docs.backup-v0.3.1
 src.backup-v0.3.1
 tests.backup-v0.3.1
 schemas.backup-v0.3.1
+desktop/node_modules
+desktop/dist
+desktop/acp
+desktop/release

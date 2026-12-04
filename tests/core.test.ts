@@ -182,7 +182,7 @@ test('project onboarding registers an existing Git checkout without changing rem
     const before=(await git(['remote'])).stdout;
     const registry=new ProjectRegistry(store);
     const first=await registry.onboard(root); const second=await registry.onboard(path.join(root,'.'));
-    assert.equal(first.root,fs.realpathSync(root)); assert.equal(first.defaultBranch,'main'); assert.equal(first.id,second.id); assert.equal(registry.list().length,1);
+    assert.equal(first.root,fs.realpathSync.native(root)); assert.equal(first.defaultBranch,'main'); assert.equal(first.id,second.id); assert.equal(registry.list().length,1);
     assert.equal((await git(['remote'])).stdout,before); assert.equal(JSON.stringify(first).includes('API_KEY'),false);
     await assert.rejects(registry.onboard(path.join(root,'missing')),/does not exist/);
   } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
@@ -376,11 +376,18 @@ test('local dashboard exposes patch approval endpoints when local binding is per
   if(!started) return;
   const address=server.address() as {port:number}; const base=`http://127.0.0.1:${address.port}`;
   try {
-    const root=await fetch(`${base}/`);
-    assert.match(root.headers.get('content-type')??'',/charset=utf-8/);
-    assert.match(await root.text(),/ACP · Agent Control Plane/);
-    const app=await fetch(`${base}/app`);
-    assert.match(await app.text(),/Decision brief/);
+    // Every page path is the web app: built, it is web/dist/index.html; not
+    // built yet, a page that says how to build it. Never the old pages.
+    for (const page of ['/','/app','/threads/s-1']) {
+      const root=await fetch(`${base}${page}`);
+      assert.match(root.headers.get('content-type')??'',/text\/html; charset=utf-8/);
+      const html=await root.text();
+      // Built, the page is the app; not built, it says how to build it. Never one in place of the other.
+      if (fs.existsSync(path.join(process.cwd(),'web','dist','index.html'))) assert.match(html,/<div id="root">/);
+      else assert.match(html,/npm run web:build/);
+      assert.doesNotMatch(html,/Decision brief|Control room/);
+    }
+    assert.equal((await fetch(`${base}/api/nothing-here`)).status,404,'an unknown API path is not answered with the page');
     assert.deepEqual(await (await fetch(`${base}/healthz`)).json(),{status:'ok'});
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches`)).json() as any[])[0].id,'PATCH-1');
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/graph`)).json() as any).nodes[0].status,'ready');
