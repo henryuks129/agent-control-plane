@@ -21,7 +21,11 @@ artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 electronFuses:
   # acp starts its session workers by running this binary as Node.
   runAsNode: true
-  enableCookieEncryption: true
+  # Off until the Mac build is signed. On macOS the key lives in the
+  # Keychain, which ties access to the app's signature; an unsigned build's
+  # ad-hoc signature changes with every build, so macOS asks again and the
+  # app hung on quit while it waited. Turn on with signing (ADR-0010 §5).
+  enableCookieEncryption: false
   enableNodeOptionsEnvironmentVariable: false
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
