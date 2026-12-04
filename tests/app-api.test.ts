@@ -68,8 +68,8 @@ function fakeDeps(run: CommandRunner): SessionDeps {
   };
 }
 
-async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>) {
-  const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, deps);
+async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>, trusted: Set<string> = new Set()) {
+  const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, deps, trusted);
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
@@ -218,6 +218,15 @@ test('writes take JSON from acp itself only', async () => {
     assert.equal(form.status, 415);
     assert.equal((await post(base, '/api/app/threads', { agent: 'codex', request: 'x' }, { origin: 'https://evil.example' })).status, 403);
   });
+});
+
+test('writes from the configured public address are accepted behind a proxy, others still refused', async () => {
+  const project = tempProject();
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const trusted = await post(base, '/api/app/agents/codex/connect', {}, { origin: 'https://acp.example.org' });
+    assert.equal(trusted.status, 200);
+    assert.equal((await post(base, '/api/app/agents/codex/connect', {}, { origin: 'https://acp.example.org:8443' })).status, 403);
+  }, new Set(['https://acp.example.org']));
 });
 
 test('the event stream sends what happened so far, then new events and thread changes as they come', async () => {

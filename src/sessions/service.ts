@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { promisify } from 'node:util';
 import { GitManager } from '../git/worktrees.js';
 import { agentStatus, type CommandRunner } from '../providers/detect.js';
-import { AGENTS, agentById, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
+import { AGENTS, agentById, checkModelName, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
 
 export const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
 import { SessionStore, type Session, type Turn } from './store.js';
@@ -120,6 +120,8 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   const request = input.request.trim();
   if (!request) throw new Error('A session needs a request.');
   if (input.name !== undefined && !NAME.test(input.name)) throw new Error('A session name uses letters, digits and dashes, up to 40 characters.');
+  // Checked here too, so a bad name is refused before a worktree is made.
+  if (input.model) checkModelName(input.model);
   const project = await projectOf(where.root);
   const limit = where.limit ?? sessionLimit();
 

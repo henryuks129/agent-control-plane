@@ -19,6 +19,7 @@ function version(): string {
   }
   return 'unknown';
 }
+import { allowedHostNames, hostRefusal, trustedOrigins, writeRefusal } from './guard.js';
 
 function json(response: http.ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -28,16 +29,21 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
 function cookie(request:http.IncomingMessage,name:string) { return request.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith(`${name}=`))?.slice(name.length+1); }
 async function requestJson(request:http.IncomingMessage) { const chunks:Buffer[]=[]; for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)); try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown; } catch { throw new Error('Expected a JSON request body'); } }
 
-export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
+export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1', env: NodeJS.ProcessEnv = process.env) {
   const github=new GithubAuth(acp.store);
   const credentials=new UserCredentials(acp.store);
+  const origins=trustedOrigins(env);
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where));}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),origins);}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
-  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where));}return app(request,response,url);};
+  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where),origins);}return app(request,response,url);};
+  const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
     try {
+      const wrongHost=hostRefusal(request.headers.host,allowedHosts);
+      if (wrongHost) return json(response,403,{error:wrongHost});
+      if (request.method==='POST') { const refusal=writeRefusal(request,origins); if (refusal) return json(response,refusal[0],{error:refusal[1]}); }
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
       const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
       const taskId = parts[2];

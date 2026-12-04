@@ -11,6 +11,8 @@
 // `:session` is a session's id or its name.
 
 import type http from 'node:http';
+// Writes are checked by writeRefusal (src/cli/guard.ts): JSON only, never from another site.
+import { writeRefusal } from '../cli/guard.js';
 import { listSessions, readOutput, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 
 function json(response: http.ServerResponse, status: number, body: unknown) {
@@ -28,21 +30,6 @@ async function body(request: http.IncomingMessage): Promise<Record<string, unkno
   return value;
 }
 
-/**
- * Starting or stopping an agent must come from the person, not from a web
- * page they happen to have open. A browser sends a cross-site form only as
- * form data or plain text, and asks the server first before sending JSON to
- * another site, which this server never allows. So writes take JSON only,
- * and a request that names another site as its origin is refused outright.
- */
-export function writeRefusal(request: http.IncomingMessage): [number, string] | undefined {
-  const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-  if (type !== 'application/json') return [415, 'Send JSON, with content-type: application/json'];
-  const origin = request.headers.origin;
-  if (origin && origin !== `http://${request.headers.host}` && origin !== `https://${request.headers.host}`) return [403, 'Sessions can only be changed from ACP itself'];
-  return undefined;
-}
-
 const optionalString = (value: unknown, field: string) => {
   if (value === undefined) return undefined;
   if (typeof value !== 'string') throw new Error(`${field} must be a string`);
@@ -56,7 +43,7 @@ export function statusFor(message: string): number {
 }
 
 /** Returns a handler that answers the session routes and returns false for any other path. */
-export function createSessionsApi(where: Where, deps: SessionDeps) {
+export function createSessionsApi(where: Where, deps: SessionDeps, trusted: Set<string> = new Set()) {
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if (parts[0] !== 'api' || parts[1] !== 'sessions' || parts.length > 4) return false;
@@ -79,7 +66,7 @@ export function createSessionsApi(where: Where, deps: SessionDeps) {
       }
 
       if (request.method === 'POST') {
-        const refusal = writeRefusal(request);
+        const refusal = writeRefusal(request, trusted);
         if (refusal) { json(response, refusal[0], { error: refusal[1] }); return true; }
         const input = await body(request);
         if (!ref) {

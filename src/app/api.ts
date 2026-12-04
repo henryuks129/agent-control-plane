@@ -3,8 +3,8 @@
 // Each route adapts an existing module instead of adding a second copy of
 // its logic: sessions are threads, `listAgents` and the usage ledger give
 // readiness and plan room, the memory store and resolver give the layers,
-// and the skills menu gives `/`. Writes follow the sessions API's rule: JSON
-// only, and only from acp's own pages.
+// and the skills menu gives `/`. Writes follow the server's rule
+// (src/cli/guard.ts): JSON only, and only from acp's own pages.
 //
 //   GET  /overview                     project, branch, version
 //   GET  /agents[?refresh=1]           readiness, models and usage per agent
@@ -34,7 +34,8 @@ import { resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { listAgents, type AgentStatus } from '../providers/detect.js';
 import { AGENTS, agentById } from '../providers/registry.js';
-import { statusFor, writeRefusal } from '../sessions/api.js';
+import { writeRefusal } from '../cli/guard.js';
+import { statusFor } from '../sessions/api.js';
 import { listSessions, projectOf, SESSION_AGENTS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { readEvents, type SessionEvent } from '../sessions/worker.js';
@@ -154,7 +155,11 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 /** How long a check of every agent stays fresh. Each check starts every tool on the computer. */
 const AGENTS_FRESH_MS = 60_000;
 
-export function createAppApi(where: AppWhere, deps: SessionDeps) {
+/**
+ * `trusted` holds the public origins acp is served from behind a proxy
+ * (src/cli/guard.ts); the Host check itself runs in the server before this.
+ */
+export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set()) {
   let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
   // Approvals write into the person's project, one at a time.
   let approvals: Promise<unknown> = Promise.resolve();
@@ -367,7 +372,7 @@ export function createAppApi(where: AppWhere, deps: SessionDeps) {
       }
 
       if (request.method === 'POST') {
-        const refusal = writeRefusal(request);
+        const refusal = writeRefusal(request, trusted);
         if (refusal) return json(response, refusal[0], { error: refusal[1] }), true;
         const input = await readBody(request);
         if (area === 'agents' && ref && action === 'connect') {
