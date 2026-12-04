@@ -169,7 +169,8 @@ The code uses the same model for all three
    choice is no longer written down.
 
 **Recommendation.** Decide Q12 first. If the task engine is retired, choose
-Option 3, because the defaults would no longer matter.
+Option 3, because the defaults would no longer matter. If it stays, choose
+Option 2: a different reviewer model catches different mistakes.
 
 **Depends on / affects.** Depends on Q12. Same group as Q12, LL1.
 
@@ -333,10 +334,9 @@ only) or `edit` (may change files in the worktree) mode
    review step before big changes.
 
 **Recommendation.** Option 1. It keeps small tasks fast and lets big ones
-stop for approval. The look of the control waits for your design sign-off.
+stop for approval. The control follows the chosen app design (#32).
 
-**Depends on / affects.** Same group as Q11. Blocks build order item 20. The
-UI part waits for the design.
+**Depends on / affects.** Same group as Q11. Blocks build order item 20.
 
 **Your choice:** ______
 
@@ -420,7 +420,7 @@ agent finishes an `acp run`, no tests run; you read the diff yourself.
    one engine to maintain. Drawback: the biggest refactor on the list.
 2. **Keep the task engine as the API-model path.** Benefit: API models keep
    their tested flow. Drawback: two engines, and the user-facing path stays
-   without checks.
+   without checks. If you choose this, also answer Q4 (its default models).
 3. **Retire it without moving anything.** Benefit: least code. Drawback:
    loses the only built review and approval code.
 
