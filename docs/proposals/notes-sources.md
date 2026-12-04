@@ -126,8 +126,10 @@ MCP servers).
 Option 1 (read the folder directly), read-only at first (a), with search that
 returns snippets and a separate read step (1 + 2), and an allow-list of
 folders. It works for Obsidian and plain folders with one piece of code,
-needs no plugin, sends nothing to a model until an agent asks for a specific
-note, and cannot damage the vault. The inbox-folder write (b) is the natural
+needs no plugin, and cannot damage the vault. Search results carry short
+snippets of note text, so a search already sends some note content to the
+agent's model before it asks for a specific note; the folder allow-list and
+the private marker are what limit that. The inbox-folder write (b) is the natural
 second step if Henry wants Saved items to land inside his vault.
 
 ## Questions for Henry

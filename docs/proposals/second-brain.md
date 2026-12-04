@@ -90,8 +90,10 @@ rebuildable index.
   the sync tool, not acp, resolves it.
 
 **Option C: acp-managed backup** to a target the person sets (a private Git
-remote, a second disk, or a later hosted service), covering notes and also
-`.data/` (chats, runs, checkpoints).
+remote, a second disk, or a later hosted service), covering notes, `.data/`
+(chats, runs, the SQLite database) and each project's `.acp/local/`
+(checkpoints in `.acp/local/checkpoints/`, proposed rules in
+`.acp/local/proposals/`), which Git ignores.
 - Answers the wiped-computer risk for everything, not just notes.
 - **Effort:** medium to large. **Privacy:** must encrypt before upload if the
   target is anyone else's server; secrets must stay out (AGENTS.md rule 11).
