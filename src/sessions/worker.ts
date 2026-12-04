@@ -173,6 +173,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
         reported = event.sessionId;
         store.setAgentSessionId(session.id, event.sessionId);
       }
+      // Claude Code reports a failure as a message and again as the turn's result: show it once.
+      if (event.kind === 'error' && event.text === `error: ${lastMessage}`) continue;
       if (event.text !== undefined) {
         append(log, `${event.text}\n`);
         emit(event.kind ?? 'message', event.text);

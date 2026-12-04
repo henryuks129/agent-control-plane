@@ -6,6 +6,14 @@
 // and the skills menu gives `/`. Writes follow the server's rule
 // (src/cli/guard.ts): JSON only, and only from acp's own pages.
 //
+//   GET  /projects                     the sidebar's projects; POST adds a folder, POST /projects/clone clones one
+//   POST /projects/:id/remove          off the list (files stay)
+//   GET  /folders?path=                folders on this computer, to pick a project
+//   GET  /folders?scope=project&path=  folders inside the project, to pick context
+//   POST /attachments                  a file for a message: {name, type, data (base64)}
+//   GET  /capabilities                 what + can add: words, skills, MCP servers
+//   Project routes below take ?project=<id>; without it, the folder acp ui started in.
+//
 //   GET  /overview                     project, branch, version
 //   GET  /agents[?refresh=1]           readiness, models and usage per agent
 //   POST /agents/:id/connect           the terminal command that signs it in
@@ -43,11 +51,15 @@ import { readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
+import { ContextError, contextBlock, ownWords, placeContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
+import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
+import { availableSkills } from '../design/skills.js';
+import { loadMcp, loadRecord } from '../skills/import.js';
 import { addedLines, alreadyApplied, applyToProject, checkApplies, projectEditsIn, readChanges, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
-  type ThreadStatus, type ThreadSummary,
+  type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
 } from './contracts.js';
 import { withDecisions } from './decisions.js';
 
@@ -56,6 +68,8 @@ const exec = promisify(execFile);
 export interface AppWhere extends Where {
   version: string;
 }
+
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -68,7 +82,14 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
 
 async function readBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  let size = 0;
+  for await (const chunk of request) {
+    const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += piece.length;
+    // An attachment's limit, base64 encoded, with room for the rest of the body.
+    if (size > MAX_BODY_BYTES) throw new HttpError(413, 'Attachments can be up to 10 MB');
+    chunks.push(piece);
+  }
   const text = Buffer.concat(chunks).toString('utf8');
   if (!text) return {};
   const value = JSON.parse(text);
@@ -104,7 +125,7 @@ function toSummary(session: Session, decision: ReviewDecision | null = null): Th
   };
 }
 
-const toTurn = (turn: Turn) => ({ n: turn.n, request: turn.request, startedAt: turn.startedAt, endedAt: turn.endedAt ?? null, outcome: turn.outcome ? threadStatus(turn.outcome) : null });
+const toTurn = (turn: Turn): Omit<ThreadTurn, 'context'> => ({ n: turn.n, request: turn.request, startedAt: turn.startedAt, endedAt: turn.endedAt ?? null, outcome: turn.outcome ? threadStatus(turn.outcome) : null });
 
 function toEvent(event: SessionEvent): RunEvent {
   return { seq: event.seq, turn: event.turn, kind: event.kind, text: event.text, at: event.at, ...(event.status ? { status: threadStatus(event.status) } : {}) };
@@ -160,24 +181,23 @@ const AGENTS_FRESH_MS = 60_000;
  * `trusted` holds the public origins acp is served from behind a proxy
  * (src/cli/guard.ts); the Host check itself runs in the server before this.
  */
-export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set()) {
-  let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
+/** What every project's handler shares: the agents on this computer are the same for all of them. */
+interface Shared {
+  statuses(refresh: boolean): Promise<AgentStatus[]>;
+  checkedAt(): number;
+  trusted: Set<string>;
+}
+
+/** The routes of one project: `where.root` is that project's folder. */
+function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
+  const { statuses, trusted } = shared;
   // Approvals write into the person's project, one at a time.
   let approvals: Promise<unknown> = Promise.resolve();
-
-  const statuses = (refresh: boolean) => {
-    if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
-      const statuses = listAgents(deps.run);
-      agentsCache = { at: Date.now(), statuses };
-      statuses.catch(() => { agentsCache = undefined; });
-    }
-    return agentsCache.statuses;
-  };
 
   async function agents(refresh: boolean): Promise<AgentsResponse> {
     const [list, report] = [await statuses(refresh), usageReport({ dataDir: where.dataDir })];
     const usage = new Map(report.agents.map(agent => [agent.id, agent]));
-    return { checkedAt: new Date(agentsCache?.at ?? Date.now()).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
+    return { checkedAt: new Date(shared.checkedAt()).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
   }
 
   async function overview(): Promise<Overview> {
@@ -211,7 +231,10 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
       branch: session.branch,
       worktree: session.worktree,
       base: session.base,
-      turnsList: turns.map(toTurn),
+      turnsList: turns.map(turn => {
+        const context = readTurnContext(where.dataDir, session.id, turn.n);
+        return { ...toTurn(turn), request: context ? ownWords(turn.request) : turn.request, context };
+      }),
       checkpoint: checkpoint ? {
         turn: checkpoint.turn, status: threadStatus(checkpoint.status), goal: checkpoint.goal, lastRequest: checkpoint.lastRequest, branch: checkpoint.branch,
         worktree: checkpoint.worktree, changed: checkpoint.changed, commits: checkpoint.commits, lastMessage: checkpoint.lastMessage, next: checkpoint.next, at: checkpoint.at,
@@ -348,6 +371,30 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
     return { file, sections: bundle.sections.map(section => ({ layer: section.layer, title: section.title, bytes: Buffer.byteLength(section.content) })), omittedRules: bundle.omittedRules };
   }
 
+  async function capabilities(): Promise<Capabilities> {
+    const root = await projectRoot();
+    const record = loadRecord(root);
+    return {
+      commands: slashEntries(root).filter(entry => entry.kind === 'command').map((entry): SlashEntry => ({ ...entry, source: entry.source ?? null })),
+      skills: availableSkills(root).map(skill => ({
+        name: skill.name,
+        summary: skill.summary,
+        source: skill.repository !== 'this project' ? 'built in' : record.skills[skill.name]?.from ?? 'this project',
+      })),
+      mcp: Object.entries(loadMcp(root)).map(([name, server]) => ({ name, from: server.from, transport: server.transport })),
+    };
+  }
+
+  /** Folders inside the project, relative to its root, for picking context. */
+  async function projectFolders(relative: string): Promise<FolderListing> {
+    const root = await projectRoot();
+    const clean = relative.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const full = path.resolve(root, clean);
+    if (path.isAbsolute(relative) || (full !== root && !full.startsWith(root + path.sep))) throw new HttpError(400, `${relative} is not inside this project`);
+    const rel = (target: string) => path.relative(root, target).split(path.sep).join('/');
+    return { path: rel(full), parent: full === root ? null : rel(path.dirname(full)), entries: listFolders(full, rel) };
+  }
+
   function stream(request: http.IncomingMessage, response: http.ServerResponse, ref: string, after: number, first: ThreadSummary) {
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     const send = (message: StreamMessage, id?: number) => response.write(`${id !== undefined ? `id: ${id}\n` : ''}data: ${JSON.stringify(message)}\n\n`);
@@ -389,6 +436,8 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
         if (area === 'agents' && !ref) return json(response, 200, await agents(url.searchParams.get('refresh') === '1')), true;
         if (area === 'memory' && !ref) return json(response, 200, await memory()), true;
         if (area === 'memory' && ref === 'resolve') return json(response, 200, await resolved(url.searchParams.get('file') ?? '')), true;
+        if (area === 'capabilities' && !ref) return json(response, 200, await capabilities()), true;
+        if (area === 'folders' && !ref) return json(response, 200, await projectFolders(url.searchParams.get('path') ?? '')), true;
         if (area === 'slash' && !ref) return json(response, 200, { entries: slashEntries(where.root).map((entry): SlashEntry => ({ ...entry, source: entry.source ?? null })) }), true;
         if (area === 'threads' && !ref) {
           const sessions = (await listSessions(where, deps)).reverse();
@@ -434,13 +483,19 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
         if (area === 'threads' && !ref) {
           const mode = input.mode ?? 'ask';
           if (mode !== 'ask' && mode !== 'edit') throw new HttpError(400, 'mode must be "ask" or "edit"');
+          const words = optionalString(input.request, 'request') ?? '';
+          const context = resolveContext(await projectRoot(), where.dataDir, input.context);
           const session = await startSession(where, {
             agent: optionalString(input.agent, 'agent') ?? '',
-            request: optionalString(input.request, 'request') ?? '',
+            request: context && words.trim() ? `${words.trim()}${contextBlock(context)}` : words,
             name: optionalString(input.name, 'name'),
             model: optionalString(input.model, 'model'),
             mode,
+            // Chosen folders also pick the path rules the agent is given.
+            files: context?.folders ?? [],
+            prepare: context ? worktree => placeContext(worktree, where.dataDir, context) : undefined,
           }, deps);
+          if (context) saveTurnContext(where.dataDir, session.id, 1, toTurnContext(context));
           return json(response, 201, toSummary(session)), true;
         }
         if (area === 'threads' && ref && action === 'messages') {
@@ -448,7 +503,12 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
           const { session } = await showSession(where, ref, deps);
           const closed = withDecisions(where.dataDir, store => store.get(session.id) ?? store.pending(session.id));
           if (closed) throw new HttpError(409, `This thread's change was ${closed.verdict}, so the thread is closed. Start a new thread to carry on`);
-          return json(response, 200, toSummary(await sendFollowUp(where, ref, optionalString(input.text, 'text') ?? '', deps))), true;
+          const text = optionalString(input.text, 'text') ?? '';
+          const context = resolveContext(await projectRoot(), where.dataDir, input.context);
+          if (context && text.trim()) await placeContext(session.worktree, where.dataDir, context);
+          const next = await sendFollowUp(where, ref, context && text.trim() ? `${text.trim()}${contextBlock(context)}` : text, deps);
+          if (context) saveTurnContext(where.dataDir, next.id, next.turns, toTurnContext(context));
+          return json(response, 200, toSummary(next)), true;
         }
         if (area === 'threads' && ref && action === 'stop') return json(response, 200, toSummary(await stopSession(where, ref, deps))), true;
         if (area === 'threads' && ref && action === 'decision') return json(response, 200, await decide(ref, input)), true;
@@ -457,7 +517,132 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
       return false;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      json(response, error instanceof HttpError ? error.status : statusFor(message), { error: message });
+      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : statusFor(message), { error: message });
+      return true;
+    }
+  };
+}
+
+/**
+ * The app's API for every project on the sidebar. Project routes, uploads
+ * and folder browsing are answered here; everything else goes to the
+ * handler of the project named by `?project=<id>`, or of the folder `acp ui`
+ * started in when none is named.
+ */
+export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set()) {
+  let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
+  const shared: Shared = {
+    trusted,
+    statuses(refresh) {
+      if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
+        const statuses = listAgents(deps.run);
+        agentsCache = { at: Date.now(), statuses };
+        statuses.catch(() => { agentsCache = undefined; });
+      }
+      return agentsCache.statuses;
+    },
+    checkedAt: () => agentsCache?.at ?? Date.now(),
+  };
+  const handlers = new Map<string, ReturnType<typeof projectApi>>();
+  const handlerFor = (root: string) => {
+    let handler = handlers.get(root);
+    if (!handler) handlers.set(root, handler = projectApi({ ...where, root }, deps, shared));
+    return handler;
+  };
+
+  /** The folder acp ui started in, as a repository root, or null outside Git. */
+  let home: Promise<string | null> | undefined;
+  const homeRoot = () => (home ??= repositoryRoot(where.root));
+
+  async function projects(): Promise<ProjectEntry[]> {
+    const current = await homeRoot();
+    const listed = withRegistry(where.dataDir, registry => {
+      if (current && !registry.has(current)) registry.add(current);
+      return registry.list();
+    });
+    const counts = new Map<string, number>();
+    for (const session of await listSessions(where, deps, { all: true })) counts.set(session.project, (counts.get(session.project) ?? 0) + 1);
+    // The current project first, then the others in the order they were added.
+    return listed
+      .map(({ id, root }) => ({ id, root, name: path.basename(root), current: root === current, exists: fs.existsSync(root), threads: counts.get(root) ?? 0 }))
+      .sort((a, b) => Number(b.current) - Number(a.current));
+  }
+
+  async function addProject(input: Record<string, unknown>): Promise<ProjectEntry> {
+    const raw = optionalString(input.path, 'path')?.trim() ?? '';
+    const folder = expandHome(raw);
+    if (!path.isAbsolute(folder)) throw new HttpError(400, 'Give the full path of the folder, such as ~/code/my-app');
+    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new HttpError(400, `There is no folder at ${raw}`);
+    const root = await repositoryRoot(folder);
+    if (!root) throw new HttpError(400, `${raw} is not a Git repository. acp keeps each thread in its own Git worktree; run git init there first`);
+    await projects();
+    if (withRegistry(where.dataDir, registry => registry.has(root))) throw new HttpError(409, `${path.basename(root)} is already on the list`);
+    withRegistry(where.dataDir, registry => registry.add(root));
+    return (await projects()).find(entry => entry.root === root)!;
+  }
+
+  async function cloneProject(input: Record<string, unknown>): Promise<ProjectEntry> {
+    const url = optionalString(input.url, 'url')?.trim() ?? '';
+    const problem = cloneAddressProblem(url);
+    if (problem) throw new HttpError(400, problem);
+    const parent = expandHome(optionalString(input.parent, 'parent')?.trim() ?? '');
+    if (!path.isAbsolute(parent) || !fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) throw new HttpError(400, 'Choose an existing folder to clone into');
+    const target = path.join(parent, cloneFolderName(url));
+    if (fs.existsSync(target)) throw new HttpError(409, `${target} already exists`);
+    try {
+      await cloneInto(url, target);
+    } catch (error) {
+      fs.rmSync(target, { recursive: true, force: true });
+      const stderr = (error as { stderr?: string }).stderr ?? '';
+      throw new HttpError(400, `Git could not clone it: ${stderr.trim().split('\n').pop() || (error instanceof Error ? error.message : String(error))}`);
+    }
+    const root = (await repositoryRoot(target)) ?? target;
+    withRegistry(where.dataDir, registry => registry.add(root));
+    return (await projects()).find(entry => entry.root === root)!;
+  }
+
+  function browse(input: string): FolderListing {
+    const folder = path.resolve(expandHome(input || '~'));
+    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new HttpError(400, `There is no folder at ${input}`);
+    const parent = path.dirname(folder);
+    return { path: folder, parent: parent === folder ? null : parent, entries: listFolders(folder, full => full) };
+  }
+
+  return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
+    if (!url.pathname.startsWith(`${API_PREFIX}/`)) return false;
+    const [area, ref, action] = url.pathname.slice(API_PREFIX.length + 1).split('/').filter(Boolean).map(decodeURIComponent);
+    try {
+      if (area === 'projects' || area === 'attachments' || (area === 'folders' && url.searchParams.get('scope') !== 'project')) {
+        if (request.method === 'GET' && area === 'projects' && !ref) return json(response, 200, { projects: await projects() }), true;
+        if (request.method === 'GET' && area === 'folders') return json(response, 200, browse(url.searchParams.get('path') ?? '')), true;
+        if (request.method !== 'POST') return false;
+        const refusal = writeRefusal(request, trusted);
+        if (refusal) return json(response, refusal[0], { error: refusal[1] }), true;
+        const input = await readBody(request);
+        if (area === 'attachments' && !ref) return json(response, 201, saveAttachment(where.dataDir, input)), true;
+        if (area === 'projects' && !ref) return json(response, 201, await addProject(input)), true;
+        if (area === 'projects' && ref === 'clone') return json(response, 201, await cloneProject(input)), true;
+        if (area === 'projects' && ref && action === 'remove') {
+          const entry = (await projects()).find(candidate => candidate.id === ref);
+          if (!entry) throw new HttpError(404, 'No such project on the list');
+          if (entry.current) throw new HttpError(400, 'The folder acp ui runs in stays on the list');
+          withRegistry(where.dataDir, registry => registry.remove(ref));
+          return json(response, 200, { projects: await projects() }), true;
+        }
+        return false;
+      }
+      const chosen = url.searchParams.get('project');
+      let root = where.root;
+      if (chosen) {
+        const entry = (await projects()).find(candidate => candidate.id === chosen);
+        if (!entry) throw new HttpError(404, 'No such project on the list. Add it first');
+        if (!entry.exists) throw new HttpError(404, `${entry.root} is no longer there`);
+        root = entry.root;
+      }
+      return await handlerFor(root)(request, response, url);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : 400, { error: message });
       return true;
     }
   };

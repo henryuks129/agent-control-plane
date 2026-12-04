@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { createAppApi } from '../src/app/api.js';
-import type { AgentsResponse, Changes, MemoryResponse, Overview, ResolvedMemory, Review, RunEvent, SlashEntry, ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
+import type { AgentsResponse, Attachment, Capabilities, Changes, FolderListing, MemoryResponse, Overview, ProjectEntry, ResolvedMemory, Review, RunEvent, SlashEntry, ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
 import { readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import type { SessionDeps } from '../src/sessions/service.js';
@@ -619,5 +619,186 @@ test('the stream\'s thread state carries the decision', async () => {
     }
     const message = JSON.parse(text.split('\n').find(line => line.startsWith('data: ') && line.includes('"type":"thread"'))!.slice(6));
     assert.equal(message.thread.decided, 'rejected');
+  });
+});
+
+// ---- Projects: the sidebar's list, local folders and clones ----
+
+test('the folder acp ui started in is the current project, and more Git folders can be added and removed', async () => {
+  const project = tempProject();
+  const other = tempProject();
+  fs.mkdirSync(path.join(other.root, 'packages'));
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-plain-'));
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const { projects } = await get<{ projects: ProjectEntry[] }>(base, '/api/app/projects');
+    assert.deepEqual(projects.map(entry => [entry.root, entry.current]), [[fs.realpathSync(project.root), true]]);
+
+    // A subfolder registers the repository it belongs to.
+    const added = await post(base, '/api/app/projects', { path: path.join(other.root, 'packages') });
+    assert.equal(added.status, 201);
+    const entry = await added.json() as ProjectEntry;
+    assert.equal(entry.root, fs.realpathSync(other.root));
+    assert.equal(entry.current, false);
+    assert.equal((await post(base, '/api/app/projects', { path: other.root })).status, 409, 'once only');
+
+    const refused = await post(base, '/api/app/projects', { path: plain });
+    assert.equal(refused.status, 400);
+    assert.match((await refused.json() as { error: string }).error, /not a Git repository/);
+    assert.equal((await post(base, '/api/app/projects', { path: 'relative/path' })).status, 400);
+
+    assert.equal((await post(base, `/api/app/projects/${entry.id}/remove`, {})).status, 200);
+    const after = await get<{ projects: ProjectEntry[] }>(base, '/api/app/projects');
+    assert.equal(after.projects.length, 1);
+    assert.ok(fs.existsSync(other.root), 'removing only takes it off the list');
+  });
+});
+
+test('threads, overview and memory follow the chosen project', async () => {
+  const project = tempProject();
+  const other = tempProject();
+  fs.mkdirSync(path.join(other.root, '.acp'));
+  fs.writeFileSync(path.join(other.root, '.acp', 'knowledge.md'), '# Project knowledge\n\n- Other.\n');
+  const run = fakeAgents();
+  await withApp(project, fakeDeps(run), async base => {
+    const entry = await (await post(base, '/api/app/projects', { path: other.root })).json() as ProjectEntry;
+    const q = `?project=${entry.id}`;
+    assert.equal((await get<Overview>(base, `/api/app/overview${q}`)).project.root, fs.realpathSync(other.root));
+    assert.match((await get<MemoryResponse>(base, `/api/app/memory${q}`)).knowledge, /Other\./);
+    const thread = await (await post(base, `/api/app/threads${q}`, { agent: 'codex', request: 'Hi there' })).json() as ThreadSummary;
+    assert.deepEqual((await get<{ threads: ThreadSummary[] }>(base, `/api/app/threads${q}`)).threads.map(item => item.id), [thread.id]);
+    assert.deepEqual((await get<{ threads: ThreadSummary[] }>(base, '/api/app/threads')).threads, [], 'not in the current project');
+    assert.equal((await fetch(`${base}/api/app/threads?project=nope`)).status, 404);
+  });
+});
+
+test('a project can be cloned from a Git address into a folder you choose', async () => {
+  const project = tempProject();
+  const source = tempProject();
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-clones-'));
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const cloned = await post(base, '/api/app/projects/clone', { url: `file://${source.root}`, parent });
+    assert.equal(cloned.status, 201);
+    const entry = await cloned.json() as ProjectEntry;
+    assert.equal(entry.root, fs.realpathSync(path.join(parent, path.basename(source.root))));
+    assert.ok(fs.existsSync(path.join(entry.root, 'README.md')));
+    assert.equal((await post(base, '/api/app/projects/clone', { url: `file://${source.root}`, parent })).status, 409, 'the folder is taken');
+    for (const url of ['--upload-pack=touch /tmp/x', 'ext::sh -c touch% /tmp/x', '/just/a/path']) {
+      assert.equal((await post(base, '/api/app/projects/clone', { url, parent })).status, 400, url);
+    }
+  });
+});
+
+test('folders can be browsed to pick a project, and inside a project to pick context', async () => {
+  const project = tempProject();
+  fs.mkdirSync(path.join(project.root, 'src', 'pages'), { recursive: true });
+  const parent = path.dirname(project.root);
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const listing = await get<FolderListing>(base, `/api/app/folders?path=${encodeURIComponent(parent)}`);
+    const mine = listing.entries.find(entry => entry.path === fs.realpathSync(project.root) || entry.path === project.root)!;
+    assert.equal(mine.isGit, true);
+    const inside = await get<FolderListing>(base, '/api/app/folders?scope=project');
+    assert.ok(inside.entries.some(entry => entry.path === 'src'));
+    assert.equal(inside.entries.some(entry => entry.name === '.git'), false);
+    const deeper = await get<FolderListing>(base, '/api/app/folders?scope=project&path=src');
+    assert.deepEqual(deeper.entries.map(entry => entry.path), ['src/pages']);
+    assert.equal((await fetch(`${base}/api/app/folders?scope=project&path=..`)).status, 400);
+  });
+});
+
+// ---- The composer's +: attachments, context folders, skills and MCP servers ----
+
+test('the + menu lists acp\'s words, every skill a task can get, and imported MCP servers', async () => {
+  const project = tempProject();
+  fs.mkdirSync(path.join(project.root, '.acp', 'skills', 'house-style'), { recursive: true });
+  fs.writeFileSync(path.join(project.root, '.acp', 'skills', 'house-style', 'SKILL.md'), '---\nname: house-style\ndescription: Our tone.\n---\nBe brief.\n');
+  fs.writeFileSync(path.join(project.root, '.acp', 'mcp.json'), JSON.stringify({ servers: { github: { from: 'Claude Code', transport: 'http', url: 'https://example.invalid/mcp' } } }));
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const inventory = await get<Capabilities>(base, '/api/app/capabilities');
+    assert.ok(inventory.commands.length > 0);
+    const style = inventory.skills.find(skill => skill.name === 'house-style')!;
+    assert.equal(style.source, 'this project');
+    assert.equal(style.summary, 'Our tone.');
+    assert.ok(inventory.skills.some(skill => skill.source === 'built in'));
+    assert.deepEqual(inventory.mcp.map(server => [server.name, server.from, server.transport]), [['github', 'Claude Code', 'http']]);
+  });
+});
+
+test('a message carries attached files, folders, skills and MCP servers to the agent, and none of it lands in the change', async () => {
+  const project = tempProject();
+  fs.mkdirSync(path.join(project.root, 'src'));
+  fs.writeFileSync(path.join(project.root, 'src', 'a.ts'), 'export {};\n');
+  fs.mkdirSync(path.join(project.root, '.acp'));
+  fs.writeFileSync(path.join(project.root, '.acp', 'mcp.json'), JSON.stringify({ servers: { github: { from: 'Claude Code', transport: 'http', url: 'https://example.invalid/mcp' } } }));
+  project.git('add', '-A');
+  project.git('commit', '-q', '-m', 'src');
+  const { loadCatalog } = await import('../src/design/skills.js');
+  const shipped = loadCatalog()[0].name;
+  const inputs: string[] = [];
+  const base = fakeAgents();
+  const run: CommandRunner = async (binary, args, opts = {}) => {
+    if (binary === 'codex' && args[0] === 'exec') inputs.push(opts.input ?? '');
+    return base(binary, args, opts);
+  };
+  const deps = fakeDeps(run);
+  await withApp(project, deps, async url => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const uploaded = await post(url, '/api/app/attachments', { name: '../shot one.png', type: 'image/png', data: png.toString('base64') });
+    assert.equal(uploaded.status, 201);
+    const attachment = await uploaded.json() as Attachment;
+    assert.equal(attachment.size, 8);
+    assert.doesNotMatch(attachment.name, /[\/\\]/, 'a name never carries a path');
+
+    const created = await post(url, '/api/app/threads', { agent: 'codex', request: 'Match the screenshot', mode: 'edit', context: { attachments: [attachment.id], folders: ['src'], skills: [shipped], mcp: ['github'] } });
+    assert.equal(created.status, 201);
+    const thread = await created.json() as ThreadSummary;
+    const detail = await get<ThreadDetail>(url, `/api/app/threads/${thread.id}`);
+    const copied = path.join(detail.worktree, '.acp', 'local', 'attachments', `${attachment.id}-${attachment.name}`);
+    assert.deepEqual(fs.readFileSync(copied), png);
+    assert.ok(fs.existsSync(path.join(detail.worktree, '.claude', 'skills', shipped)));
+
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const prompt = inputs[0];
+    assert.match(prompt, /Match the screenshot/);
+    assert.match(prompt, new RegExp(`\\.acp/local/attachments/${attachment.id}-`));
+    assert.match(prompt, /src/);
+    assert.match(prompt, new RegExp(shipped));
+    assert.match(prompt, /github/);
+
+    const changes = await get<Changes>(url, `/api/app/threads/${thread.id}/changes`);
+    assert.deepEqual(changes.files, [], 'attachments and attached skills are not part of the change');
+
+    const turns = (await get<ThreadDetail>(url, `/api/app/threads/${thread.id}`)).turnsList;
+    assert.equal(turns[0].request, 'Match the screenshot', 'the person\'s words stay as written');
+    assert.deepEqual(turns[0].context?.attachments.map(item => item.name), [attachment.name]);
+    assert.deepEqual(turns[0].context?.folders, ['src']);
+  });
+});
+
+test('context that does not exist or points outside the project is refused before anything starts', async () => {
+  const project = tempProject();
+  const { deps } = { deps: fakeDeps(fakeAgents()) };
+  await withApp(project, deps, async base => {
+    const start = (context: unknown) => post(base, '/api/app/threads', { agent: 'codex', request: 'x', context });
+    assert.equal((await start({ attachments: ['nope'] })).status, 400);
+    assert.equal((await start({ folders: ['../outside'] })).status, 400);
+    assert.equal((await start({ folders: ['missing'] })).status, 400);
+    assert.equal((await start({ skills: ['no-such-skill'] })).status, 400);
+    assert.equal((await start({ mcp: ['no-such-server'] })).status, 400);
+    assert.deepEqual((await get<{ threads: ThreadSummary[] }>(base, '/api/app/threads')).threads, []);
+    const big = Buffer.alloc(11 * 1024 * 1024).toString('base64');
+    assert.equal((await post(base, '/api/app/attachments', { name: 'big.bin', type: 'application/octet-stream', data: big })).status, 413);
+  });
+});
+
+test('a follow-up can carry its own attachments', async () => {
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const attachment = await (await post(base, '/api/app/attachments', { name: 'notes.txt', type: 'text/plain', data: Buffer.from('more').toString('base64') })).json() as Attachment;
+    assert.equal((await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Use these notes', context: { attachments: [attachment.id] } })).status, 200);
+    const detail = await get<ThreadDetail>(base, `/api/app/threads/${thread.id}`);
+    assert.ok(fs.existsSync(path.join(detail.worktree, '.acp', 'local', 'attachments', `${attachment.id}-notes.txt`)));
+    assert.deepEqual(detail.turnsList[1].context?.attachments.map(item => item.name), ['notes.txt']);
   });
 });

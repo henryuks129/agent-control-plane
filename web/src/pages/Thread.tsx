@@ -1,7 +1,7 @@
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, subscribe, type AgentInfo, type Changes, type RunEvent, type ThreadDetail } from '../api';
+import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type TurnContext } from '../api';
 import { Composer } from '../components/Composer';
 import { Top } from '../components/Shell';
 import { AgentMark, AgentText, Banner, Empty, StateLabel, Symbol, timeAgo } from '../components/ui';
@@ -26,12 +26,22 @@ function blocks(events: RunEvent[]): Block[] {
   return out;
 }
 
-function Turn({ n, request, events, agent, live, last, thread }: { n: number; request: string; events: RunEvent[]; agent: string; live: boolean; last: boolean; thread: ThreadDetail }) {
+function ContextChips({ context }: { context: TurnContext }) {
+  const items = [
+    ...context.attachments.map(file => ({ icon: (file.type.startsWith('image/') ? 'image' : 'file') as 'image' | 'file', label: file.name })),
+    ...context.folders.map(folder => ({ icon: 'folder' as const, label: folder })),
+    ...context.skills.map(name => ({ icon: 'library' as const, label: name })),
+    ...context.mcp.map(name => ({ icon: 'link' as const, label: name })),
+  ];
+  return <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>{items.map(item => <span className="chip" key={`${item.icon}${item.label}`}><Icon name={item.icon} />{item.label}</span>)}</div>;
+}
+
+function Turn({ n, request, context, events, agent, live, last, thread }: { n: number; request: string; context: TurnContext | null; events: RunEvent[]; agent: string; live: boolean; last: boolean; thread: ThreadDetail }) {
   const end = events.find(event => event.kind === 'status');
   const parts = blocks(events);
   return (
     <>
-      <div className="msg user"><p style={{ whiteSpace: 'pre-wrap' }}>{request}</p></div>
+      <div className="msg user"><p style={{ whiteSpace: 'pre-wrap' }}>{request}</p>{context && <ContextChips context={context} />}</div>
       <div className="msg">
         <div className="by"><Symbol size={20} /><strong>acp</strong>{agent} · turn {n}</div>
         {parts.map(part => part.kind === 'tools' ? (
@@ -168,10 +178,10 @@ export function ThreadPage({ id }: { id: string }) {
   const agent = agents?.agents.find(candidate => candidate.id === thread.agent);
   const working = thread.status === 'working';
   const noEvents = events.length === 0 && !working;
-  const send = async (text: string) => {
+  const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
     try {
-      const next = await api.send(id, text);
+      const next = await api.send(id, text, context);
       setThread(current => (current ? { ...current, ...next } : current));
       void reloadThreads();
       return true;
@@ -197,7 +207,7 @@ export function ThreadPage({ id }: { id: string }) {
             <div className="convo">
               {!live && <Banner tone="warn" icon="wifi">Live updates paused. Reconnecting; what is shown is what arrived before.</Banner>}
               {thread.turnsList.map((turn, index) => (
-                <Turn key={turn.n} n={turn.n} request={turn.request} events={byTurn.get(turn.n) ?? []} agent={thread.agentName}
+                <Turn key={turn.n} n={turn.n} request={turn.request} context={turn.context} events={byTurn.get(turn.n) ?? []} agent={thread.agentName}
                   live={working} last={index === thread.turnsList.length - 1} thread={thread} />
               ))}
               {noEvents && thread.checkpoint?.lastMessage && (

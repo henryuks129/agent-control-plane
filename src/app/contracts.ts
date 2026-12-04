@@ -31,6 +31,27 @@ export interface Overview {
   otherProjects: Array<{ root: string; name: string; threads: number }>;
 }
 
+/** A project on the sidebar's list. `current` is the folder `acp ui` started in. */
+export interface ProjectEntry {
+  id: string;
+  name: string;
+  root: string;
+  current: boolean;
+  /** False when the folder has gone since it was added. */
+  exists: boolean;
+  threads: number;
+}
+
+export interface AddProjectRequest { path: string }
+export interface CloneProjectRequest { url: string; parent: string }
+
+export interface FolderListing {
+  /** Absolute for picking a project; relative to the project for picking context. */
+  path: string;
+  parent: string | null;
+  entries: Array<{ name: string; path: string; isGit: boolean }>;
+}
+
 // ---- Agents and usage ----
 
 export type AgentReadiness = 'ready' | 'signed-out' | 'not-installed' | 'unchecked';
@@ -122,7 +143,10 @@ export interface ThreadCheckpoint {
 
 export interface ThreadTurn {
   n: number;
+  /** The person's own words. */
   request: string;
+  /** What the person added to this message with +, or null. */
+  context: TurnContext | null;
   startedAt: string;
   endedAt: string | null;
   outcome: ThreadStatus | null;
@@ -137,12 +161,57 @@ export interface ThreadDetail extends ThreadSummary {
   decision: ReviewDecision | null;
 }
 
+/** What the composer's + adds to one message. Every name is checked before the agent starts. */
+export interface MessageContext {
+  /** Ids from `POST /attachments`. */
+  attachments?: string[];
+  /** Folders inside the project, relative to its root. */
+  folders?: string[];
+  skills?: string[];
+  mcp?: string[];
+}
+
+export interface TurnContext {
+  attachments: Array<{ id: string; name: string; type: string; size: number }>;
+  folders: string[];
+  skills: string[];
+  mcp: string[];
+}
+
 export interface NewThreadRequest {
   agent: string;
   request: string;
   mode?: ThreadMode;
   model?: string;
   name?: string;
+  context?: MessageContext;
+}
+
+export interface FollowUpRequest {
+  text: string;
+  context?: MessageContext;
+}
+
+/** A file uploaded for a message. Kept in acp's data folder until a message uses it. */
+export interface Attachment {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+}
+
+export interface AttachmentUpload {
+  name: string;
+  type: string;
+  /** The file, base64. */
+  data: string;
+}
+
+/** Everything + can add: acp's words, skills a task can get, MCP servers `acp import` brought in. */
+export interface Capabilities {
+  commands: SlashEntry[];
+  skills: Array<{ name: string; summary: string; source: string }>;
+  mcp: Array<{ name: string; from: string; transport: 'stdio' | 'http' }>;
 }
 
 // ---- Run events, streamed live ----

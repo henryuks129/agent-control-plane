@@ -1,6 +1,6 @@
 // A new thread in the current project: pick an agent, say what to do.
 import { useEffect, useState } from 'react';
-import { api, type ThreadMode } from '../api';
+import { api, type MessageContext, type ThreadMode } from '../api';
 import { Composer } from '../components/Composer';
 import { Top } from '../components/Shell';
 import { AgentMark, Banner, Symbol } from '../components/ui';
@@ -29,11 +29,11 @@ export function NewThreadPage() {
   const chooseAgent = (id: string) => { setAgent(id); localStorage.setItem('acp-agent', id); };
   const chooseMode = (next: ThreadMode) => { setMode(next); localStorage.setItem('acp-mode', next); };
 
-  const send = async (request: string) => {
+  const send = async (request: string, context?: MessageContext) => {
     if (!agent) return false;
     setError(null);
     try {
-      const thread = await api.start({ agent, request, mode });
+      const thread = await api.start({ agent, request, mode, context });
       await reloadThreads();
       navigate(`/threads/${thread.id}`);
       return true;

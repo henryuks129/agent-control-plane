@@ -5,13 +5,14 @@ import { Icon } from '../icons';
 import { Link, usePath } from '../router';
 import { useApp } from '../state';
 import { Banner, Lockup, StatusDot } from './ui';
+import { ProjectSwitcher } from './Projects';
 import { resolvedTheme, useTheme } from '../theme';
 
 interface ShellControls { toggleSidebar: () => void }
 const ShellContext = createContext<ShellControls>({ toggleSidebar: () => {} });
 
 function Sidebar({ open, onClose, onHide }: { open: boolean; onClose: () => void; onHide: () => void }) {
-  const { overview, threads } = useApp();
+  const { threads } = useApp();
   const path = usePath();
   const [theme, setTheme] = useTheme();
   const waiting = threads?.filter(thread => thread.status !== 'working' && thread.changedFiles > 0 && !thread.decided).length ?? 0;
@@ -29,9 +30,7 @@ function Sidebar({ open, onClose, onHide }: { open: boolean; onClose: () => void
       </div>
       <div style={{ height: 18 }} />
       <Link className="nav-item new-thread" to="/" style={{ border: '1px solid var(--line)' }} onClick={onClose}><Icon name="plus" />New thread</Link>
-      <div className="project" title={overview?.project.root ?? ''}>
-        <Icon name="folder" /><span className="grow" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{overview?.project.name ?? '…'}</span>
-      </div>
+      <ProjectSwitcher onNavigate={onClose} />
       <nav className="threads" aria-label="Threads">
         {threads === null && <span className="xs muted" style={{ padding: '6px 10px 6px 28px' }}>Loading…</span>}
         {threads?.length === 0 && <span className="xs muted" style={{ padding: '6px 10px 6px 28px' }}>No threads yet</span>}

@@ -1,6 +1,7 @@
 // The typed client for acp's `/api/app` endpoints. Types come from the
 // server's own contract file, so the two cannot drift apart unnoticed.
 import type {
+  Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
 } from '../../src/app/contracts';
@@ -12,10 +13,25 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public offline = false) { super(message); }
 }
 
+// The project the page is showing. Project routes carry it; without it the
+// server uses the folder acp ui started in.
+let project: string | null = localStorage.getItem('acp-project');
+export const currentProject = () => project;
+export function setProject(id: string | null) {
+  project = id;
+  if (id) localStorage.setItem('acp-project', id); else localStorage.removeItem('acp-project');
+}
+
+/** Adds ?project= to a project route. Project list, uploads and folder browsing are not per project. */
+function scoped(path: string): string {
+  if (!project || /^\/(projects|attachments)\b/.test(path) || (path.startsWith('/folders') && !path.includes('scope=project'))) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(project)}`;
+}
+
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/app${path}`, {
+    response = await fetch(`/api/app${scoped(path)}`, {
       method: init?.method ?? 'GET',
       headers: init?.body !== undefined ? { 'content-type': 'application/json' } : undefined,
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
@@ -43,7 +59,7 @@ export const api = {
   threads: () => call<{ threads: ThreadSummary[] }>('/threads'),
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),
   start: (request: NewThreadRequest) => post<ThreadSummary>('/threads', request),
-  send: (id: string, text: string) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text }),
+  send: (id: string, text: string, context?: MessageContext) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text, context } satisfies FollowUpRequest),
   stop: (id: string) => post<ThreadSummary>(`/threads/${enc(id)}/stop`),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),
   fullDiff: (id: string, revision: string) => call<FullDiff>(`/threads/${enc(id)}/diff?revision=${enc(revision)}`),
@@ -52,6 +68,24 @@ export const api = {
   memory: () => call<MemoryResponse>('/memory'),
   resolve: (file: string) => call<ResolvedMemory>(`/memory/resolve?file=${enc(file)}`),
   slash: () => call<{ entries: SlashEntry[] }>('/slash'),
+  capabilities: () => call<Capabilities>('/capabilities'),
+  projects: () => call<{ projects: ProjectEntry[] }>('/projects'),
+  addProject: (path: string) => post<ProjectEntry>('/projects', { path }),
+  cloneProject: (url: string, parent: string) => post<ProjectEntry>('/projects/clone', { url, parent }),
+  removeProject: (id: string) => post<{ projects: ProjectEntry[] }>(`/projects/${enc(id)}/remove`),
+  /** Folders on this computer, to pick a project. */
+  browse: (path: string) => call<FolderListing>(`/folders?path=${enc(path)}`),
+  /** Folders inside the current project, to add as context. */
+  projectFolders: (path: string) => call<FolderListing>(`/folders?scope=project&path=${enc(path)}`),
+  upload: async (file: File): Promise<Attachment> => {
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',', 2)[1] ?? '');
+      reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
+      reader.readAsDataURL(file);
+    });
+    return post<Attachment>('/attachments', { name: file.name, type: file.type || 'application/octet-stream', data });
+  },
 };
 
 /**
@@ -59,7 +93,7 @@ export const api = {
  * the last event's id, so nothing is shown twice or missed.
  */
 export function subscribe(id: string, onMessage: (message: StreamMessage) => void, onConnection: (open: boolean) => void): () => void {
-  const source = new EventSource(`/api/app/threads/${enc(id)}/events`);
+  const source = new EventSource(`/api/app${scoped(`/threads/${enc(id)}/events`)}`);
   source.onopen = () => onConnection(true);
   source.onerror = () => onConnection(false);
   source.onmessage = event => {
