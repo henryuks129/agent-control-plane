@@ -178,6 +178,103 @@ test('a remote server keeps the address but not the password, query or header va
   assert.doesNotMatch(JSON.stringify(cleaned.server), /pw@|abc123|Bearer/);
 });
 
+test('a header passed as an argument keeps its name and loses its value', () => {
+  // mcp-remote and similar bridges take headers as arguments.
+  const cleaned = cleanServer({
+    command: 'npx',
+    args: ['mcp-remote', 'https://mcp.example.com/sse', '--header', 'Authorization: Bearer short-token-1', '-H', 'X-Team: acme-7', 'Cookie:session=abc'],
+  });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', 'https://mcp.example.com/sse', '--header', 'Authorization: <removed>', '-H', 'X-Team: <removed>', 'Cookie: <removed>']);
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /short-token|acme-7|session=abc/);
+});
+
+test('an address passed as an argument is cleaned like the server address', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://user:pw@mcp.example.com/mcp?api_key=k1'] });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', 'https://mcp.example.com/mcp']);
+});
+
+test('a key kept in the address path is removed', () => {
+  // Some hosted servers put the key in the path, e.g. /mcp/<key>/sse.
+  const key = 'Zk81' + 'q7Rt'.repeat(7);
+  const cleaned = cleanServer({ url: `https://actions.example.com/mcp/${key}/sse` });
+  assert.equal(cleaned.server.url, 'https://actions.example.com/mcp/%3Cremoved%3E/sse');
+  assert.ok(cleaned.removed.some(item => /path/.test(item)));
+  // Ordinary words and version numbers stay.
+  assert.equal(cleanServer({ url: 'https://docs.example.com/v1/model-context-protocol/server' }).server.url, 'https://docs.example.com/v1/model-context-protocol/server');
+});
+
+test('a key in the fragment of an address argument is removed', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://mcp.example.com/sse#token=abc123'] });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', 'https://mcp.example.com/sse']);
+  assert.ok(cleaned.removed.some(item => /fragment/.test(item)));
+  assert.equal(cleanServer({ url: 'https://docs.example.com/mcp#token=abc' }).server.url, 'https://docs.example.com/mcp');
+});
+
+test('a path part that cannot be decoded keeps the rest of the address', () => {
+  // %E0%A4%A is accepted by the URL parser but is not valid percent-encoded UTF-8.
+  const cleaned = cleanServer({ url: 'https://mcp.example.com/v1/%E0%A4%A/sse' });
+  assert.equal(cleaned.server.url, 'https://mcp.example.com/v1/%E0%A4%A/sse');
+});
+
+test('a key-shaped path part with a broken escape is still removed', () => {
+  const key = 'Zk81' + 'q7Rt'.repeat(7);
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', `https://mcp.example.com/mcp/${key}%E0%A4%A/sse`] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), new RegExp(key));
+});
+
+test('a secret split across path parts is caught on the whole address', () => {
+  const cleaned = cleanServer({ url: 'https://mcp.example.com/x/token=abcd/efghijklmnopqrstuv/sse' });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /efghijklmnop/);
+  const arg = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://mcp.example.com/x/token=abcd/efghijklmnopqrstuv/sse'] });
+  assert.doesNotMatch(JSON.stringify(arg.server), /efghijklmnop/);
+});
+
+test('a key in the host name of an address argument is removed', () => {
+  const host = 'sk-' + 'a'.repeat(20);
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', `https://${host}.example/mcp`] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), new RegExp(host));
+  assert.doesNotMatch(JSON.stringify(cleanServer({ url: `https://${host}.example/mcp` }).server), new RegExp(host));
+});
+
+test('a secret is judged on the whole path before any part is removed', () => {
+  const address = 'https://mcp.example.com/token=abcdefghijklmnop/qrstuvwxyzabcdefghijklmnopqrstuv';
+  for (const server of [cleanServer({ url: address }).server, cleanServer({ command: 'npx', args: ['mcp-remote', address] }).server]) {
+    assert.doesNotMatch(JSON.stringify(server), /qrstuvwxyz|abcdefghijklmnop/);
+  }
+  assert.equal(cleanServer({ url: 'https://docs.example.com/v1/model-context-protocol/server' }).server.url, 'https://docs.example.com/v1/model-context-protocol/server');
+});
+
+test('a valid escape inside a key does not shorten it past the check', () => {
+  const cleaned = cleanServer({ url: 'https://host.example/Zk81q7RtZk81q7RtZk81q7R%74%E0%A4%A' });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /Zk81q7Rt/);
+});
+
+test('a secret is checked in the address as written, before the parser changes it', () => {
+  const key = 'ghp_' + 'a'.repeat(36);
+  // The parser resolves ".." and drops the key-bearing part before any check.
+  const dotted = cleanServer({ command: 'mcp-remote', args: [`https://x.test/${key}/../mcp`] });
+  assert.doesNotMatch(JSON.stringify(dotted.server), /ghp_/);
+  // The parser lower-cases the host, so an upper-case key no longer matches.
+  const aws = 'AKIA' + 'B'.repeat(16);
+  const host = cleanServer({ command: 'mcp-remote', args: [`https://${aws}.example/mcp`] });
+  assert.doesNotMatch(JSON.stringify(host.server), new RegExp(aws, 'i'));
+  assert.doesNotMatch(JSON.stringify(cleanServer({ url: `https://x.test/${key}/../mcp` }).server), /ghp_/);
+  // Ordinary addresses are kept exactly as written.
+  assert.deepEqual(cleanServer({ command: 'npx', args: ['mcp-remote', 'https://Mcp.Example.com/sse'] }).server.args, ['mcp-remote', 'https://Mcp.Example.com/sse']);
+});
+
+test('a key-shaped path part the parser would drop is still removed', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://x.test/Zk81q7RtZk81q7RtZk81q7Rt/../mcp'] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /Zk81q7Rt/);
+  assert.ok(cleaned.removed.length > 0);
+});
+
+test('a secret only in the query loses the query, not the address', () => {
+  const token = 'ghp_' + 'c'.repeat(36);
+  assert.equal(cleanServer({ url: `https://mcp.example.com/mcp?api_key=${token}` }).server.url, 'https://mcp.example.com/mcp');
+  assert.deepEqual(cleanServer({ command: 'npx', args: ['mcp-remote', `https://mcp.example.com/mcp#t=${token}`] }).server.args, ['mcp-remote', 'https://mcp.example.com/mcp']);
+});
+
 // ---- Importing ----
 
 test('nothing is written until the person confirms', () => {
