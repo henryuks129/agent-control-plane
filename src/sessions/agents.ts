@@ -9,7 +9,7 @@
 // from the registry, so a session may do exactly what a run may do.
 
 import { randomUUID } from 'node:crypto';
-import { agentById, type AgentId, type RunMode } from '../providers/registry.js';
+import { agentById, checkModelName, type AgentId, type RunMode } from '../providers/registry.js';
 
 export interface TurnArgs {
   mode: RunMode;
@@ -48,7 +48,7 @@ export function sessionTurnArgs(agent: AgentId, turn: TurnArgs): string[] {
     // through the matching configuration key, and the turn is started inside
     // the worktree, which then is the folder Codex may write in.
     const sandbox = turn.mode === 'edit' ? 'workspace-write' : 'read-only';
-    return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...(turn.model ? ['--model', turn.model] : []), turn.agentSessionId!, '-'];
+    return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
   }
   // OpenCode
   return [...base, '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];
