@@ -7,12 +7,44 @@ const exec=promisify(execFile);
 export interface PreparedWorktree { path:string; dependenciesInstalled:boolean; synchronized:boolean; }
 export interface PatchValidation { valid:boolean; files:string[]; reason?:string; }
 
+/** Reads a path as git writes it: plain, or in double quotes with C-style escapes. */
+function gitPath(text:string):{path:string;rest:string}|undefined {
+  if(!text.startsWith('"')) return undefined;
+  const bytes:number[]=[];
+  for(let i=1;i<text.length;i++) {
+    const char=text[i];
+    if(char==='"') return {path:Buffer.from(bytes).toString('utf8'),rest:text.slice(i+1).trimStart()};
+    if(char!=='\\') { bytes.push(...Buffer.from(char,'utf8')); continue; }
+    const next=text[++i];
+    const octal=/^[0-7]{3}/.exec(text.slice(i));
+    if(octal) { bytes.push(parseInt(octal[0],8)); i+=2; continue; }
+    const escapes:Record<string,string>={n:'\n',t:'\t',r:'\r','"':'"','\\':'\\',a:'\x07',b:'\b',f:'\f',v:'\v'};
+    bytes.push(...Buffer.from(escapes[next] ?? next,'utf8'));
+  }
+  return undefined;
+}
+
+const stripSide=(file:string)=>file.replace(/^[ab]\//,'');
+
+/**
+ * Paths named in the patch's own headers, quoted names and the sources of
+ * renames and copies included: `git apply --numstat` reports only where a
+ * rename goes, not where it comes from. Hunk lines always start with a
+ * space, "+", "-" or a backslash, so they are never read as headers.
+ */
 function patchFiles(patch:string) {
   const files:string[]=[];
+  const add=(file:string|undefined)=>{ if(file&&file!=='/dev/null'&&!files.includes(file)) files.push(file); };
   for(const line of patch.split(/\r?\n/)) {
-    const match=line.match(/^diff --git a\/(.+) b\/(.+)$/);
-    if(!match) continue;
-    for(const file of [match[1],match[2]]) if(file!=='/dev/null'&&!files.includes(file)) files.push(file);
+    const plain=line.match(/^diff --git a\/(.+) b\/(.+)$/);
+    if(plain&&!plain[1].startsWith('"')) { add(plain[1]); add(plain[2]); continue; }
+    if(line.startsWith('diff --git "')) {
+      const first=gitPath(line.slice('diff --git '.length));
+      const second=first?.rest.startsWith('"')?gitPath(first.rest):first?{path:first.rest,rest:''}:undefined;
+      add(first&&stripSide(first.path)); add(second&&stripSide(second.path)); continue;
+    }
+    const moved=line.match(/^(?:rename|copy) (?:from|to) (.+)$/);
+    if(moved) add(moved[1].startsWith('"')?gitPath(moved[1])?.path:moved[1]);
   }
   return files;
 }

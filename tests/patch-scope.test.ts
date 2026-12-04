@@ -56,3 +56,18 @@ test('a rename out of the scope is refused', async () => {
   const result = await check(patch);
   assert.equal(result.valid, false);
 });
+
+test('a quoted rename from outside the scope into it is refused', async () => {
+  // Moving a file out of .github deletes it there; the source is changed too.
+  const patch = 'diff --git "a/weird name.ts" "b/src/weird name.ts"\nsimilarity index 100%\nrename from "weird name.ts"\nrename to "src/weird name.ts"\n';
+  const result = await check(patch);
+  assert.equal(result.valid, false);
+  assert.ok(result.files.includes('weird name.ts'), result.files.join(','));
+});
+
+test('an escaped non-ASCII name in a rename is read as the real path', async () => {
+  const patch = 'diff --git "a/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"\nsimilarity index 100%\nrename from "caf\\303\\251.ts"\nrename to "src/caf\\303\\251.ts"\n';
+  const result = await check(patch);
+  assert.equal(result.valid, false);
+  assert.ok(result.files.includes('café.ts'), result.files.join(','));
+});
