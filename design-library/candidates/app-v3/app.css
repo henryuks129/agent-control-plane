@@ -236,13 +236,15 @@ button.item:hover{background:var(--panel)}
 }
 @media (max-width:650px){
   .app{grid-template-columns:minmax(0,1fr)}
-  .sidebar{position:fixed;inset:0 auto 30px 0;width:260px;z-index:40;transform:translateX(-100%);transition:transform var(--fast) var(--ease)}
-  .sidebar.open{transform:none;box-shadow:12px 0 40px #0000004d}
+  /* visibility takes the closed drawer out of the tab order and the accessibility tree; it flips after the slide-out finishes */
+  .sidebar{position:fixed;inset:0 auto 30px 0;width:260px;z-index:40;transform:translateX(-100%);visibility:hidden;transition:transform var(--fast) var(--ease),visibility 0s linear var(--fast)}
+  .sidebar.open{transform:none;visibility:visible;transition:transform var(--fast) var(--ease);box-shadow:12px 0 40px #0000004d}
   .scrim.open{display:block;position:fixed;inset:0;background:#0006;z-index:35}
   .menu-btn{display:inline-flex}
   .top{padding:0 12px;gap:8px}
   .top .crumb{display:none}
-  .top .actions .lbl{display:none}
+  /* Visually hidden, not display:none, so the buttons keep their names for screen readers */
+  .top .actions .lbl,.composer .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .convo{padding:22px 16px 16px}
   .composer-wrap{padding:8px 10px 10px}
   .hint{display:none}
@@ -251,7 +253,6 @@ button.item:hover{background:var(--panel)}
   .page-head .actions{margin-left:0}
   .g2,.g3{grid-template-columns:minmax(0,1fr)}
   .table .hide-sm{display:none}
-  .composer .lbl{display:none}
   .table th,.table td{padding:10px}
   .user{max-width:none}
 }
