@@ -446,11 +446,14 @@
     const r = route();
     const view = VIEWS[r.page] || threadView;
     const full = r.page === 'welcome' || r.page === 'error';
+    // Re-rendering replaces the composer, so carry the typed message across.
+    const draft = $('#ask')?.value;
     const html = view(r);
     if (!html) return;
     $('#root').innerHTML = full
       ? `<div style="height:${CONTROLS ? 'calc(100dvh - 30px)' : '100dvh'}">${html}</div>${strip(r)}`
       : `<div class="app ${sideCollapsed ? 'collapsed' : ''}">${sidebar(r)}<div class="scrim" id="scrim"></div><div class="main" style="min-height:0">${html}</div></div>${strip(r)}`;
+    if (draft && $('#ask')) $('#ask').value = draft;
     document.querySelectorAll('#root .table').forEach((t) => { const w = document.createElement('div'); w.className = 'tw'; t.replaceWith(w); w.appendChild(t); });
     document.title = `acp · ${r.page[0].toUpperCase() + r.page.slice(1)}`;
   }

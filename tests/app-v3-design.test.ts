@@ -38,3 +38,24 @@ test('the preview controls stay hidden unless asked for', () => {
   assert.match(read('app.js'), /P\.get\('controls'\) === '1'/);
   assert.match(read('app.js'), /if \(!CONTROLS\) return '';/);
 });
+
+test('a message draft survives a re-render', () => {
+  const js = read('app.js');
+  assert.match(js, /const draft = \$\('#ask'\)\?\.value/);
+  assert.match(js, /if \(draft && \$\('#ask'\)\) \$\('#ask'\)\.value = draft;/);
+});
+
+test('labels hidden on narrow screens keep their accessible names', () => {
+  assert.doesNotMatch(read('app.css'), /\.lbl\{display:none\}/);
+  assert.match(read('app.css'), /\.top \.actions \.lbl,\.composer \.lbl\{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset\(50%\);white-space:nowrap\}/);
+});
+
+test('the closed phone sidebar is out of the tab order and the accessibility tree', () => {
+  const css = read('app.css');
+  assert.match(css, /\.sidebar\{[^}]*visibility:hidden/);
+  assert.match(css, /\.sidebar\.open\{[^}]*visibility:visible/);
+});
+
+test('logo icon samples wrap instead of being clipped', () => {
+  assert.match(read('logos.html'), /\.sizes\{[^}]*flex-wrap:wrap/);
+});
