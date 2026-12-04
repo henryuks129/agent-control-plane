@@ -1,0 +1,73 @@
+# Threat model
+
+What ACP can touch, who might attack it, and what stops them. Keep this
+short and update it when a feature adds a new way in.
+
+## What ACP touches
+
+ACP runs on the user's own computer, or on a server they own, as that user.
+It can reach everything they can.
+
+| Thing | Why it matters |
+|---|---|
+| The user's computer and account | Agents run as the user, with the user's files, keys and network. |
+| Agent sign-ins | Claude Code, Codex and the others keep their own tokens. ACP starts them but never reads those tokens. |
+| Repositories | Agents edit code in worktrees, and approved patches are applied to them. A bad patch can change CI, `.acp/rules/` or anything else. |
+| Shared memory (`.acp/`) | Every agent reads it and Git shares it with everyone on the project. A secret or a hostile instruction in it spreads widely. |
+| Local data (`.data/`) | SQLite (`acp.sqlite`: sessions, tasks, encrypted GitHub tokens, session cookies) and agent output logs. |
+| The web server (`acp ui`, port 4317) | Lists tasks and output, starts agents, and approves and applies patches. It has no sign-in of its own. |
+| The MCP server (`acp mcp`) | Lets agents read memory, propose rules and write checkpoints. It runs over stdio. |
+| Imported configs (`acp import`) | Copies skills and MCP servers from other agents' folders into the project. |
+| GitHub sign-in | OAuth tokens, encrypted with `ACP_SECRET_ENCRYPTION_KEY`. |
+| CI and releases | GitHub Actions with write tokens on some events. |
+
+## Who might attack it
+
+1. **A web page the user has open.** It can send requests to
+   `127.0.0.1:4317`. With DNS rebinding it can also read the answers.
+2. **A malicious repository, issue, web page or skill that an agent reads**
+   (prompt injection). It can steer the agent's output: the patches it
+   writes, the commands it runs and the checkpoints it leaves.
+3. **A malicious or careless skill or MCP config** brought in by
+   `acp import`, which then reaches every agent on the project.
+4. **Another user on the same computer or server.** They can read files that
+   are not private to the user, and see every program's command line.
+5. **Someone on the same network or tailnet** as a server running `acp ui`.
+6. **A compromised dependency or GitHub Action**, in the build or in CI.
+7. **A pull request from outside the team**, aimed at CI's write tokens.
+
+## What stops them
+
+| Attack | Protection | Where |
+|---|---|---|
+| Web page reads or drives the server | Answers only `localhost`, numeric addresses and configured names (`ACP_ALLOWED_HOSTS`). Writes take JSON only, never from another origin. | `src/cli/guard.ts` |
+| Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/core/config.ts`, `compose.yaml` |
+| Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/core/launch.ts` |
+| A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
+| An agent's patch reaching outside its task | Every path `git apply` would touch is checked against the task scope. Patches need a person's approval before they are applied. | `src/git/worktrees.ts`, `src/agents/orchestrator.ts` |
+| A read-only request that edits | `ask` mode uses each agent's own read-only mode. Agents with no read-only mode run only for edits. Every run gets its own worktree. | `src/providers/registry.ts` |
+| Secrets in memory, rules or checkpoints | Scanned before they are written, and refused. | `src/memory/local.ts`, `src/memory/agents-file.ts` |
+| Secrets in imported configs | Every `env` and header value is dropped. Secret-looking arguments, header arguments, address passwords, queries and key-like path parts are removed. Credential files are left behind. A skill with a secret in it is refused. | `src/skills/mcp.ts`, `src/skills/import.ts` |
+| Path traversal in memory and skills | File names are reduced to a safe slug or a checked name. | `slug` in `src/memory/local.ts`, `SAFE_NAME` in `src/skills/import.ts` |
+| Stolen GitHub tokens at rest | AES-256-GCM with a 16-byte tag, and a key kept outside the database. | `src/security/secrets.ts` |
+| OAuth tricks | Random single-use state, also bound to the browser by a cookie. Return paths stay on this site. | `src/auth/github.ts` |
+| CI write tokens used by outside pull requests | `pull_request_target` workflows check out only the default branch's `.github` folder, without saved credentials. Every action is pinned to a commit. Write permissions are given per job. | `.github/workflows/` |
+
+## Known gaps
+
+These need a design decision and are tracked in the security review, not
+fixed by default:
+
+- **The web server has no sign-in.** Anyone who can reach its port can start
+  agents and apply approved patches. Keep it on `127.0.0.1`, or put a
+  sign-in in front of it before exposing it to a network or tailnet.
+- **A worktree is not a sandbox.** In `edit` mode, and always for agents
+  that approve every tool (Amp, Cline, Goose, Aider with `--yes-always`), an
+  agent can run any command as the user. Prompt injection can turn that
+  into running an attacker's commands.
+- **Agent output is stored as is.** Session logs in `.data/sessions/` and
+  checkpoints can hold whatever an agent printed, secrets included.
+- **Local files use the default permissions.** On a shared server, make
+  `.data/` and the worktrees folder private to the user (`chmod 700`).
+- **Imported skills can carry scripts.** The import names them. A person
+  must read them before committing.
