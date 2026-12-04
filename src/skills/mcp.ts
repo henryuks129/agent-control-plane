@@ -86,15 +86,22 @@ function cleanArgs(args: string[], removed: string[]): string[] {
   return out;
 }
 
+// A segment the URL parser accepts can still hold an escape that is not
+// valid UTF-8; it is then judged as written rather than losing the address.
+function decoded(segment: string): string {
+  try { return decodeURIComponent(segment); } catch { return segment; }
+}
+
 function cleanUrl(url: string, removed: string[]): string {
   try {
     const parsed = new URL(url);
     if (parsed.username || parsed.password) removed.push('user name and password in the address');
     if (parsed.search) removed.push('query string in the address');
+    if (parsed.hash) removed.push('fragment of the address');
     const segments = parsed.pathname.split('/');
-    if (segments.some(segment => looksLikeKey(decodeURIComponent(segment)))) {
+    if (segments.some(segment => looksLikeKey(decoded(segment)))) {
       removed.push('what looks like a key in the address path');
-      parsed.pathname = segments.map(segment => (looksLikeKey(decodeURIComponent(segment)) ? REMOVED : segment)).join('/');
+      parsed.pathname = segments.map(segment => (looksLikeKey(decoded(segment)) ? REMOVED : segment)).join('/');
     }
     parsed.username = '';
     parsed.password = '';

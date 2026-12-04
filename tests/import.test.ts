@@ -203,6 +203,19 @@ test('a key kept in the address path is removed', () => {
   assert.equal(cleanServer({ url: 'https://docs.example.com/v1/model-context-protocol/server' }).server.url, 'https://docs.example.com/v1/model-context-protocol/server');
 });
 
+test('a key in the fragment of an address argument is removed', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://mcp.example.com/sse#token=abc123'] });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', 'https://mcp.example.com/sse']);
+  assert.ok(cleaned.removed.some(item => /fragment/.test(item)));
+  assert.equal(cleanServer({ url: 'https://docs.example.com/mcp#token=abc' }).server.url, 'https://docs.example.com/mcp');
+});
+
+test('a path part that cannot be decoded keeps the rest of the address', () => {
+  // %E0%A4%A is accepted by the URL parser but is not valid percent-encoded UTF-8.
+  const cleaned = cleanServer({ url: 'https://mcp.example.com/v1/%E0%A4%A/sse' });
+  assert.equal(cleaned.server.url, 'https://mcp.example.com/v1/%E0%A4%A/sse');
+});
+
 // ---- Importing ----
 
 test('nothing is written until the person confirms', () => {
