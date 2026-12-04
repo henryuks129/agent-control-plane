@@ -613,7 +613,11 @@ test('the stream\'s thread state carries the decision', async () => {
     const reader = response.body!.getReader();
     let text = '';
     try {
-      while (!/"type":"thread"/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+      while (!/"type":"thread"/.test(text)) {
+        const { value, done } = await reader.read();
+        assert.ok(!done, 'the stream ended before it sent the thread state');
+        text += new TextDecoder().decode(value);
+      }
     } finally {
       await reader.cancel().catch(() => {});
     }
@@ -800,5 +804,73 @@ test('a follow-up can carry its own attachments', async () => {
     const detail = await get<ThreadDetail>(base, `/api/app/threads/${thread.id}`);
     assert.ok(fs.existsSync(path.join(detail.worktree, '.acp', 'local', 'attachments', `${attachment.id}-notes.txt`)));
     assert.deepEqual(detail.turnsList[1].context?.attachments.map(item => item.name), ['notes.txt']);
+  });
+});
+
+// ---- Approval writes exactly the reviewed result, and is settled only from it ----
+
+test('finishing an approval that was never started is an error, not an empty decision', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  const store = new DecisionStore(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-dec-')));
+  try {
+    assert.throws(() => store.finish('s-none'), /no approval in progress/i);
+  } finally {
+    store.close();
+  }
+});
+
+test('git settings that rewrite whitespace cannot change what approval writes', async () => {
+  await threadThatEdits(
+    project => { fs.writeFileSync(path.join(project.root, 'notes.md'), 'one\n'); project.git('config', 'apply.whitespace', 'fix'); },
+    cwd => fs.writeFileSync(path.join(cwd, 'notes.md'), 'one\ntwo  \n'),
+    async (base, project, id) => {
+      assert.equal((await approve(base, id)).status, 200);
+      assert.equal(fs.readFileSync(path.join(project.root, 'notes.md'), 'utf8'), 'one\ntwo  \n');
+    });
+});
+
+test('approval applies a change of file mode, and an interrupted one is settled by the mode actually on disk', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  await threadThatEdits(
+    project => fs.writeFileSync(path.join(project.root, 'run.sh'), 'echo hi\n'),
+    cwd => fs.chmodSync(path.join(cwd, 'run.sh'), 0o755),
+    async (base, project, id) => {
+      const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+      // A stop between recording the approval and writing anything: run.sh is still not executable.
+      const store = new DecisionStore(project.dataDir);
+      store.begin(id, review.changes.revision!, null, ['run.sh']);
+      store.close();
+      const settled = await get<Review>(base, `/api/app/threads/${id}/review`);
+      assert.equal(settled.decision, null, 'not finished: the project does not hold the result');
+      assert.equal(settled.evidence.blockedBy, null, 'dropped: nothing was written');
+      assert.equal((await approve(base, id)).status, 200);
+      assert.equal(fs.statSync(path.join(project.root, 'run.sh')).mode & 0o111, 0o111);
+    });
+});
+
+test('an approval in progress is reported as in progress, not settled underneath it', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const { changes } = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    // The approval is recorded, and its files are not written yet.
+    const store = new DecisionStore(project.dataDir);
+    store.begin(thread.id, changes.revision!, null, ['README.md', 'greeting.txt']);
+    store.close();
+    const { markApplying } = await import('../src/app/api.js');
+    const release = markApplying(project.dataDir, thread.id);
+    try {
+      const during = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+      assert.match(during.evidence.blockedBy!, /being applied/);
+      const follow = await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'More' });
+      assert.equal(follow.status, 409);
+      const again = new DecisionStore(project.dataDir);
+      assert.ok(again.pending(thread.id), 'the record is still there');
+      again.close();
+    } finally {
+      release();
+    }
   });
 });

@@ -77,7 +77,8 @@ export class DecisionStore {
 
   /** The files are written: the approval is final. */
   finish(sessionId: string): ReviewDecision {
-    this.db.prepare("UPDATE thread_decisions SET state='done',at=? WHERE session_id=? AND state='applying'").run(new Date().toISOString(), sessionId);
+    const changed = this.db.prepare("UPDATE thread_decisions SET state='done',at=? WHERE session_id=? AND state='applying'").run(new Date().toISOString(), sessionId);
+    if (Number(changed.changes) !== 1) throw new Error(`There is no approval in progress for ${sessionId}`);
     return this.get(sessionId)!;
   }
 

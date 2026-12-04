@@ -164,7 +164,12 @@ async function work(store: SessionStore, session: Session, n: number, request: s
 
   let reported = session.agentSessionId;
   let lastMessage = '';
+  let latest = '';
   let pending = '';
+  // A failure inside the output handler would happen outside this function's
+  // await. It is kept and thrown once the agent has ended, so the turn is
+  // marked as needing the person instead of staying "working".
+  let readFailure: { error: unknown } | undefined;
   const read = (line: string) => {
     for (const event of readAgentEvents(session.agent, line)) {
       // Claude Code's ID is the one ACP chose; it is recorded only once a turn
@@ -174,11 +179,16 @@ async function work(store: SessionStore, session: Session, n: number, request: s
         store.setAgentSessionId(session.id, event.sessionId);
       }
       // Claude Code reports a failure as a message and again as the turn's result: show it once.
-      if (event.kind === 'error' && event.text === `error: ${lastMessage}`) continue;
+      if (event.kind === 'error' && event.text === `error: ${latest}`) continue;
       if (event.text !== undefined) {
         append(log, `${event.text}\n`);
         emit(event.kind ?? 'message', event.text);
-        if (event.kind === 'message') lastMessage = event.text;
+        if (event.kind === 'message') {
+          latest = event.text;
+          // Claude Code's turn is several messages between tool calls; the
+          // checkpoint keeps all of them, as a summary would.
+          lastMessage = session.agent === 'claude' && lastMessage ? `${lastMessage}\n${event.text}` : event.text;
+        }
       }
     }
   };
@@ -190,11 +200,17 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     // Pieces of output do not end on line breaks, so the last part of each
     // piece waits for the rest of its line.
     onStdout: chunk => {
-      const lines = (pending + chunk).split('\n');
-      pending = lines.pop()!;
-      lines.forEach(read);
+      if (readFailure) return;
+      try {
+        const lines = (pending + chunk).split('\n');
+        pending = lines.pop()!;
+        lines.forEach(read);
+      } catch (error) {
+        readFailure = { error };
+      }
     },
   });
+  if (readFailure) throw readFailure.error;
   if (pending) read(pending);
 
   let status: Exclude<SessionStatus, 'working'> = 'done';

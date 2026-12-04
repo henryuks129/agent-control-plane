@@ -15,7 +15,10 @@ function Receives() {
   const [result, setResult] = useState<ResolvedMemory | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (!file.trim()) { setResult(null); return; }
+    // The previous path's answer never shows under a new path.
+    setResult(null);
+    setError(null);
+    if (!file.trim()) return;
     // An answer for a path the person has since changed must not show.
     let active = true;
     const timer = setTimeout(() => {

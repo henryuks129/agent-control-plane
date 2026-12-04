@@ -55,7 +55,7 @@ import { ContextError, contextBlock, ownWords, placeContext, readTurnContext, re
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
 import { loadMcp, loadRecord } from '../skills/import.js';
-import { addedLines, alreadyApplied, applyToProject, checkApplies, projectEditsIn, readChanges, touchedPaths, type FullChange } from './changes.js';
+import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
@@ -70,6 +70,19 @@ export interface AppWhere extends Where {
 }
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+// Approvals this process is writing now, by data folder and thread. While
+// one is marked, a review reports it as in progress and never settles the
+// record underneath it, and follow-ups to that thread are refused.
+const applying = new Set<string>();
+
+/** Marks an approval as being written; call the returned function when it is done. */
+export function markApplying(dataDir: string, sessionId: string): () => void {
+  const key = `${dataDir}\0${sessionId}`;
+  applying.add(key);
+  return () => { applying.delete(key); };
+}
+const isApplying = (dataDir: string, sessionId: string) => applying.has(`${dataDir}\0${sessionId}`);
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -251,14 +264,16 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   async function settleInterrupted(sessionId: string, project: string, full: FullChange): Promise<string | null> {
     const pending = withDecisions(where.dataDir, store => store.pending(sessionId));
     if (!pending) return null;
+    if (isApplying(where.dataDir, sessionId)) return 'This change is being applied now';
     if (pending.revision === full.changes.revision && full.patch.length) {
-      if (await alreadyApplied(project, full.patch)) { withDecisions(where.dataDir, store => store.finish(sessionId)); return null; }
+      // Finished only when the project holds exactly the reviewed result; dropped only when none of it was written.
+      if (await holdsResult(project, full.result)) { withDecisions(where.dataDir, store => store.finish(sessionId)); return null; }
       if (!(await checkApplies(project, full.patch))) { withDecisions(where.dataDir, store => store.drop(sessionId)); return null; }
     }
     return 'An earlier approval stopped part way and your project no longer matches either side of it. Check the files it lists, then reject or approve again from a clean state';
   }
 
-  async function review(ref: string): Promise<Review & { patch: Buffer; fullDiff: string }> {
+  async function review(ref: string): Promise<Review & { patch: Buffer; fullDiff: string; result: FullChange['result'] }> {
     const { session } = await showSession(where, ref, deps);
     const full = await readChanges(session.worktree, session.base, session.branch);
     const { changes, patch, gitlinks } = full;
@@ -295,10 +310,10 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       : overlap.length ? `You have your own edits in ${overlap.join(', ')}. Commit or put them aside first`
       : applies ? `It does not apply to your project: ${applies}`
       : null);
-    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, patch, fullDiff: full.fullDiff };
+    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, patch, fullDiff: full.fullDiff, result: full.result };
   }
 
-  const publicReview = ({ patch: _patch, fullDiff: _fullDiff, ...rest }: Awaited<ReturnType<typeof review>>): Review => rest;
+  const publicReview = ({ patch: _patch, fullDiff: _fullDiff, result: _result, ...rest }: Awaited<ReturnType<typeof review>>): Review => rest;
 
   async function decide(ref: string, input: Record<string, unknown>): Promise<Review> {
     const verdict = input.verdict;
@@ -312,19 +327,35 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       if (current.decision) throw new HttpError(409, `This change was already ${current.decision.verdict}`);
       if (withDecisions(where.dataDir, store => store.pending(id))) throw new HttpError(409, current.evidence.blockedBy ?? 'An earlier approval is still being settled');
       if (current.changes.revision !== revision) throw new HttpError(409, 'The changes moved on since you reviewed them. Review the new revision');
-      let decision: ReviewDecision;
+      let decision!: ReviewDecision;
       if (verdict === 'approved') {
         if (current.evidence.blockedBy) throw new HttpError(409, current.evidence.blockedBy);
         const applied = current.changes.files.map(file => file.path);
-        // Recorded before the files are written, so a stop in between is found and settled later.
-        withDecisions(where.dataDir, store => store.begin(id, revision, note, applied));
+        const release = markApplying(where.dataDir, id);
         try {
-          await applyToProject((await showSession(where, ref, deps)).session.project, current.patch);
-        } catch (error) {
-          withDecisions(where.dataDir, store => store.drop(id));
-          throw new HttpError(409, `It could not be written to your project: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+          // Recorded before the files are written, so a stop in between is found and settled later.
+          withDecisions(where.dataDir, store => store.begin(id, revision, note, applied));
+          // From here follow-ups are refused; one that started before must not be running.
+          const { session } = await showSession(where, ref, deps);
+          if (session.status === 'working') {
+            withDecisions(where.dataDir, store => store.drop(id));
+            throw new HttpError(409, 'The agent started working again. Review its new changes when it finishes');
+          }
+          let failure: unknown;
+          try { await applyToProject(session.project, current.patch); } catch (error) { failure = error; }
+          if (await holdsResult(session.project, current.result)) {
+            decision = withDecisions(where.dataDir, store => store.finish(id));
+          } else if (!(await checkApplies(session.project, current.patch))) {
+            // Nothing was written: the approval did not happen.
+            withDecisions(where.dataDir, store => store.drop(id));
+            throw new HttpError(409, `It could not be written to your project: ${failure instanceof Error ? failure.message.split('\n')[0] : 'the files did not match the review'}`);
+          } else {
+            // Part of it may be written. The record stays, so the next look can settle it.
+            throw new HttpError(409, `Writing it stopped part way. Check ${applied.join(', ')}; the review will settle it once the files are either back as they were or fully changed`);
+          }
+        } finally {
+          release();
         }
-        decision = withDecisions(where.dataDir, store => store.finish(id));
       } else {
         decision = { verdict, revision, note, applied: [], at: new Date().toISOString() };
         withDecisions(where.dataDir, store => store.save(id, decision));
@@ -500,15 +531,22 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         }
         if (area === 'threads' && ref && action === 'messages') {
           // A decided thread is closed: more work there could never be approved.
-          const { session } = await showSession(where, ref, deps);
-          const closed = withDecisions(where.dataDir, store => store.get(session.id) ?? store.pending(session.id));
-          if (closed) throw new HttpError(409, `This thread's change was ${closed.verdict}, so the thread is closed. Start a new thread to carry on`);
-          const text = optionalString(input.text, 'text') ?? '';
-          const context = resolveContext(await projectRoot(), where.dataDir, input.context);
-          if (context && text.trim()) await placeContext(session.worktree, where.dataDir, context);
-          const next = await sendFollowUp(where, ref, context && text.trim() ? `${text.trim()}${contextBlock(context)}` : text, deps);
-          if (context) saveTurnContext(where.dataDir, next.id, next.turns, toTurnContext(context));
-          return json(response, 200, toSummary(next)), true;
+          // Taken in turn with approvals, so a follow-up and an approval are never both let in.
+          const followUp = async () => {
+            const { session } = await showSession(where, ref, deps);
+            if (isApplying(where.dataDir, session.id)) throw new HttpError(409, 'This change is being applied now. Start a new thread to carry on');
+            const closed = withDecisions(where.dataDir, store => store.get(session.id) ?? store.pending(session.id));
+            if (closed) throw new HttpError(409, `This thread's change was ${closed.verdict}, so the thread is closed. Start a new thread to carry on`);
+            const text = optionalString(input.text, 'text') ?? '';
+            const context = resolveContext(await projectRoot(), where.dataDir, input.context);
+            if (context && text.trim()) await placeContext(session.worktree, where.dataDir, context);
+            const next = await sendFollowUp(where, ref, context && text.trim() ? `${text.trim()}${contextBlock(context)}` : text, deps);
+            if (context) saveTurnContext(where.dataDir, next.id, next.turns, toTurnContext(context));
+            return next;
+          };
+          const queued = approvals.then(followUp, followUp);
+          approvals = queued.catch(() => {});
+          return json(response, 200, toSummary(await queued)), true;
         }
         if (area === 'threads' && ref && action === 'stop') return json(response, 200, toSummary(await stopSession(where, ref, deps))), true;
         if (area === 'threads' && ref && action === 'decision') return json(response, 200, await decide(ref, input)), true;

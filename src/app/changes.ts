@@ -66,16 +66,24 @@ function parseNumstat(text: string): Array<{ path: string; added: number; remove
   return out;
 }
 
-/** `--raw -z`: the paths whose old or new mode is a submodule pointer (160000). */
-function parseGitlinks(text: string): string[] {
-  const links: string[] = [];
+/** What one path must look like once the change is applied: its mode and blob, or gone. */
+export interface Expected { path: string; mode: string; sha: string | null }
+
+/** `--raw -z --no-abbrev`: the result the change leaves for every path it touches, and its submodule pointers. */
+function parseRaw(text: string): { result: Expected[]; gitlinks: string[] } {
+  const result: Expected[] = [];
+  const gitlinks: string[] = [];
   const fields = text.split('\0');
   for (let i = 0; i < fields.length && fields[i];) {
-    const [srcMode, dstMode, , , status] = fields[i++].slice(1).split(' ');
+    const [srcMode, dstMode, , dstSha, status] = fields[i++].slice(1).split(' ');
     const paths = status[0] === 'R' || status[0] === 'C' ? [fields[i++], fields[i++]] : [fields[i++]];
-    if (srcMode === '160000' || dstMode === '160000') links.push(paths.at(-1)!);
+    const target = paths.at(-1)!;
+    if (srcMode === '160000' || dstMode === '160000') { gitlinks.push(target); continue; }
+    // A rename's old name is gone afterwards; a copy's stays as it was.
+    if (status[0] === 'R') result.push({ path: paths[0], mode: '000000', sha: null });
+    result.push(status[0] === 'D' ? { path: target, mode: '000000', sha: null } : { path: target, mode: dstMode, sha: dstSha });
   }
-  return links;
+  return { result, gitlinks };
 }
 
 export interface FullChange {
@@ -86,11 +94,13 @@ export interface FullChange {
   fullDiff: string;
   /** Submodule pointers the change moves. Writing files cannot apply them. */
   gitlinks: string[];
+  /** What the project must hold once this change is in it. */
+  result: Expected[];
 }
 
 export async function readChanges(worktree: string, base: string, branch: string): Promise<FullChange> {
   const empty: Changes = { revision: null, base, branch, files: [], added: 0, removed: 0, diff: '', truncated: false, available: false };
-  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [] };
+  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [] };
 
   const index = path.resolve(worktree, (await git(worktree, ['rev-parse', '--git-path', 'index'])).trim());
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-index-'));
@@ -105,7 +115,7 @@ export async function readChanges(worktree: string, base: string, branch: string
     const [numstat, names, raw, fullDiff, patch] = await Promise.all([
       diff(['--numstat', '-z']),
       diff(['--name-status', '-z']),
-      diff(['--raw', '-z']),
+      diff(['--raw', '-z', '--no-abbrev']),
       diff([]),
       gitBytes(worktree, ['diff', '--cached', '--no-color', '-M', '--binary', '--full-index', base], env),
     ]);
@@ -130,7 +140,7 @@ export async function readChanges(worktree: string, base: string, branch: string
       },
       patch,
       fullDiff,
-      gitlinks: parseGitlinks(raw),
+      ...(({ result, gitlinks }) => ({ result, gitlinks }))(parseRaw(raw)),
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -177,6 +187,10 @@ export async function projectEditsIn(root: string, files: string[]): Promise<str
   return [...new Set(found.filter(file => files.includes(file)))];
 }
 
+// A project's apply.whitespace setting could make Git "fix" lines as it
+// writes them, so the project would not get the reviewed bytes.
+const KEEP_BYTES = ['--whitespace=nowarn'];
+
 async function withPatchFile<T>(patch: Buffer, use: (file: string) => Promise<T>): Promise<T> {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-patch-'));
   const file = path.join(temp, 'change.patch');
@@ -194,7 +208,7 @@ const firstLine = (error: unknown, fallback: string) => ((error as { stderr?: st
 export async function checkApplies(root: string, patch: Buffer): Promise<string | null> {
   return withPatchFile(patch, async file => {
     try {
-      await git(root, ['apply', '--check', '--binary', file]);
+      await git(root, ['apply', '--check', '--binary', ...KEEP_BYTES, file]);
       return null;
     } catch (error) {
       return firstLine(error, 'The change does not apply to the project as it is now');
@@ -202,19 +216,32 @@ export async function checkApplies(root: string, patch: Buffer): Promise<string 
   });
 }
 
-/** True when the project already holds exactly this change: it applies in reverse. */
-export async function alreadyApplied(root: string, patch: Buffer): Promise<boolean> {
-  return withPatchFile(patch, async file => {
-    try {
-      await git(root, ['apply', '--check', '--reverse', '--binary', file]);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+/**
+ * True when every path in the project is exactly what the change leaves: the
+ * same bytes (compared as Git blobs, without filters) and the same mode, and
+ * removed paths gone. A reverse-apply check is not enough: Git accepts it
+ * with a warning when only a mode differs.
+ */
+export async function holdsResult(root: string, expected: Expected[]): Promise<boolean> {
+  for (const item of expected) {
+    const full = path.join(root, item.path);
+    let stat: fs.Stats;
+    try { stat = fs.lstatSync(full); } catch { if (item.sha === null) continue; return false; }
+    if (item.sha === null) return false;
+    const mode = stat.isSymbolicLink() ? '120000' : stat.mode & 0o111 ? '100755' : '100644';
+    if (mode !== item.mode) return false;
+    const sha = stat.isSymbolicLink()
+      ? await new Promise<string>((resolve, reject) => {
+        const child = execFile('git', ['hash-object', '--stdin'], { cwd: root }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
+        child.stdin?.end(fs.readlinkSync(full));
+      })
+      : (await git(root, ['hash-object', '--no-filters', '--', item.path])).trim();
+    if (sha !== item.sha) return false;
+  }
+  return true;
 }
 
 /** Writes the patch into the project's files. It does not stage, commit or merge. */
 export async function applyToProject(root: string, patch: Buffer): Promise<void> {
-  await withPatchFile(patch, file => git(root, ['apply', '--binary', file]));
+  await withPatchFile(patch, file => git(root, ['apply', '--binary', ...KEEP_BYTES, file]));
 }
