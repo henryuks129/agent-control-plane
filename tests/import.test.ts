@@ -229,6 +229,21 @@ test('a secret split across path parts is caught on the whole address', () => {
   assert.doesNotMatch(JSON.stringify(arg.server), /efghijklmnop/);
 });
 
+test('a key in the host name of an address argument is removed', () => {
+  const host = 'sk-' + 'a'.repeat(20);
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', `https://${host}.example/mcp`] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), new RegExp(host));
+  assert.doesNotMatch(JSON.stringify(cleanServer({ url: `https://${host}.example/mcp` }).server), new RegExp(host));
+});
+
+test('a secret is judged on the whole path before any part is removed', () => {
+  const address = 'https://mcp.example.com/token=abcdefghijklmnop/qrstuvwxyzabcdefghijklmnopqrstuv';
+  for (const server of [cleanServer({ url: address }).server, cleanServer({ command: 'npx', args: ['mcp-remote', address] }).server]) {
+    assert.doesNotMatch(JSON.stringify(server), /qrstuvwxyz|abcdefghijklmnop/);
+  }
+  assert.equal(cleanServer({ url: 'https://docs.example.com/v1/model-context-protocol/server' }).server.url, 'https://docs.example.com/v1/model-context-protocol/server');
+});
+
 // ---- Importing ----
 
 test('nothing is written until the person confirms', () => {

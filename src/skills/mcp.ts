@@ -99,21 +99,30 @@ function cleanUrl(url: string, removed: string[]): string {
     if (parsed.username || parsed.password) removed.push('user name and password in the address');
     if (parsed.search) removed.push('query string in the address');
     if (parsed.hash) removed.push('fragment of the address');
-    const segments = parsed.pathname.split('/');
-    if (segments.some(segment => looksLikeKey(decoded(segment)))) {
-      removed.push('what looks like a key in the address path');
-      parsed.pathname = segments.map(segment => (looksLikeKey(decoded(segment)) ? REMOVED : segment)).join('/');
-    }
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
     parsed.hash = '';
-    // A key can also run across path parts, which no single part shows.
+    // The whole path first: a key can run across path parts (token=abc/def),
+    // and removing one part would hide the marker that shows the rest is a key.
     if (findSecrets(decoded(parsed.pathname)).length) {
       removed.push('the address path, which looks like it holds a secret');
       parsed.pathname = `/${REMOVED}`;
+    } else {
+      const segments = parsed.pathname.split('/');
+      if (segments.some(segment => looksLikeKey(decoded(segment)))) {
+        removed.push('what looks like a key in the address path');
+        parsed.pathname = segments.map(segment => (looksLikeKey(decoded(segment)) ? REMOVED : segment)).join('/');
+      }
     }
-    return parsed.toString();
+    const cleaned = parsed.toString();
+    // Anything left that still looks like a key, the host name included,
+    // takes the whole address with it.
+    if (findSecrets(decoded(cleaned)).length) {
+      removed.push('the address, which looks like it holds a secret');
+      return REMOVED;
+    }
+    return cleaned;
   } catch {
     // Not an address ACP can read, so nothing in it can be trusted to keep.
     removed.push('address (could not be read)');
