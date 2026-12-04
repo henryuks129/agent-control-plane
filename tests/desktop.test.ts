@@ -13,6 +13,10 @@ import { parseShellPath, shellPathCommand } from '../desktop/src/core/shell-path
 import { menuTemplate, type MenuItem } from '../desktop/src/core/menu.js';
 import { rememberProject } from '../desktop/src/core/recent.js';
 import { secureWebPreferences, windowOptions } from '../desktop/src/core/window.js';
+import { stageAcp } from '../desktop/src/core/stage.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const ORIGIN = 'http://127.0.0.1:51234';
 
@@ -73,6 +77,13 @@ test('the hashes of the page’s inline scripts are worked out from its HTML', (
   const html = '<html><head><script>\n  var t = 1;\n</script><script type="module" src="/assets/a.js"></script><script>x()</script></head></html>';
   // sha256 of "\n  var t = 1;\n" and of "x()", as browsers compute them.
   assert.deepEqual(inlineScriptHashes(html), ["'sha256-G8hizTZevorhZKzPuENg84jAxZc4YPW7+TrGM8qLpZI='", "'sha256-D6IGS8VMvCoyaR/l0h9tERrBTATY01CoPS7l6xDv0kI='"]);
+});
+
+test('a Windows checkout’s CRLF line endings give the hash browsers compute', () => {
+  // Browsers turn CRLF and lone CR into LF before they hash an inline script,
+  // and Git on Windows checks the page out with CRLF.
+  assert.deepEqual(inlineScriptHashes('<script>\r\n  var t = 1;\r\n</script>'), inlineScriptHashes('<script>\n  var t = 1;\n</script>'));
+  assert.deepEqual(inlineScriptHashes('<script>\r  var t = 1;\r</script>'), inlineScriptHashes('<script>\n  var t = 1;\n</script>'));
 });
 
 test('the policy allows only acp’s own scripts and the page’s known inline ones', () => {
@@ -201,4 +212,33 @@ test('the newest project comes first, without repeats, at most eight', () => {
   assert.equal(list.length, 8);
   assert.equal(list[0], '/p/5');
   assert.equal(list.filter(item => item === '/p/5').length, 1);
+});
+
+// ---- What goes into the app ----
+
+test('staging copies acp’s build, the web app and the design skills, without maps or type files', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-stage-'));
+  const out = path.join(repo, 'desktop', 'acp');
+  const write = (file: string, text = 'x') => { fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true }); fs.writeFileSync(path.join(repo, file), text); };
+  try {
+    for (const file of ['dist/src/cli/main.js', 'dist/src/cli/main.js.map', 'dist/src/cli/main.d.ts', 'dist/tests/x.test.js', 'web/dist/index.html', 'design-library/skills/catalog.json', 'design-library/skills/forms/SKILL.md', 'package.json', 'LICENSE']) write(file);
+    const result = stageAcp(repo, out);
+    const has = (file: string) => fs.existsSync(path.join(out, file));
+    for (const file of ['dist/src/cli/main.js', 'web/dist/index.html', 'design-library/skills/catalog.json', 'design-library/skills/forms/SKILL.md', 'package.json', 'LICENSE']) assert.ok(has(file), file);
+    for (const file of ['dist/src/cli/main.js.map', 'dist/src/cli/main.d.ts', 'dist/tests/x.test.js']) assert.ok(!has(file), file);
+    assert.equal(result.web, true);
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('staging refuses an unbuilt acp and says when the web app is missing', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-stage-'));
+  try {
+    assert.throws(() => stageAcp(repo, path.join(repo, 'out')), /acp is not built/);
+    fs.mkdirSync(path.join(repo, 'dist', 'src', 'cli'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'dist', 'src', 'cli', 'main.js'), '');
+    fs.writeFileSync(path.join(repo, 'package.json'), '{}');
+    assert.throws(() => stageAcp(repo, path.join(repo, 'out')), /design-library\/skills/);
+    fs.mkdirSync(path.join(repo, 'design-library', 'skills'), { recursive: true });
+    assert.equal(stageAcp(repo, path.join(repo, 'out')).web, false);
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });

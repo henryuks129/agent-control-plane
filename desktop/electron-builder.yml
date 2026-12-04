@@ -54,6 +54,8 @@ nsis:
   differentialPackage: false
 linux:
   target: [AppImage, deb]
+  # The command is `acp` (/opt/acp/acp), not the npm package's name.
+  executableName: acp
   category: Development
   maintainer: henryuks
   synopsis: Run the coding agents you already have from one place
