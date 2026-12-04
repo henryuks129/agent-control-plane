@@ -38,6 +38,9 @@ It can reach everything they can.
 
 ## What stops them
 
+Each row names the file that holds the protection. If that file or function
+is missing from your copy, your copy predates the protection.
+
 | Attack | Protection | Where |
 |---|---|---|
 | Web page reads or drives the server | Answers only `localhost`, numeric addresses and configured names (`ACP_ALLOWED_HOSTS`). Writes take JSON only, never from another origin. | `src/cli/guard.ts` |
@@ -46,7 +49,7 @@ It can reach everything they can.
 | A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
 | An agent's patch reaching outside its task | Every path `git apply` would touch is checked against the task scope. Patches need a person's approval before they are applied. | `src/git/worktrees.ts`, `src/agents/orchestrator.ts` |
 | A read-only request that edits | `ask` mode uses each agent's own read-only mode. Agents with no read-only mode run only for edits. Every run gets its own worktree. | `src/providers/registry.ts` |
-| Secrets in memory, rules or checkpoints | Scanned before they are written, and refused. | `src/memory/local.ts`, `src/memory/agents-file.ts` |
+| Secrets in memory, rules or agent checkpoints | Proposed rules, `.acp/knowledge.md` and the checkpoints agents write to `.acp/local/checkpoints/` are scanned before they are written, and refused. | `src/memory/local.ts`, `src/memory/agents-file.ts` |
 | Secrets in imported configs | Every `env` and header value is dropped. Secret-looking arguments, header arguments, address passwords, queries and key-like path parts are removed. Credential files are left behind. A skill with a secret in it is refused. | `src/skills/mcp.ts`, `src/skills/import.ts` |
 | Path traversal in memory and skills | File names are reduced to a safe slug or a checked name. | `slug` in `src/memory/local.ts`, `SAFE_NAME` in `src/skills/import.ts` |
 | Stolen GitHub tokens at rest | AES-256-GCM with a 16-byte tag, and a key kept outside the database. | `src/security/secrets.ts` |
@@ -61,12 +64,17 @@ fixed by default:
 - **The web server has no sign-in.** Anyone who can reach its port can start
   agents and apply approved patches. Keep it on `127.0.0.1`, or put a
   sign-in in front of it before exposing it to a network or tailnet.
+  `127.0.0.1` keeps other machines out, not other users of the same machine:
+  on a shared computer or server, any account there can reach the port. Use a
+  machine of your own, or put a sign-in in front of ACP.
 - **A worktree is not a sandbox.** In `edit` mode, and always for agents
   that approve every tool (Amp, Cline, Goose, Aider with `--yes-always`), an
   agent can run any command as the user. Prompt injection can turn that
   into running an attacker's commands.
-- **Agent output is stored as is.** Session logs in `.data/sessions/` and
-  checkpoints can hold whatever an agent printed, secrets included.
+- **Agent output is stored as is.** Session logs in `.data/sessions/`, the
+  session checkpoint's last message, and task checkpoints saved in
+  `.data/acp.sqlite` (`addCheckpoint` in `src/storage/db.ts`) are not scanned
+  and can hold whatever an agent printed, secrets included.
 - **Local files use the default permissions.** On a shared server, make
   `.data/` and the worktrees folder private to the user (`chmod 700`).
 - **Imported skills can carry scripts.** The import names them. A person

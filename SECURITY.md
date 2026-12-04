@@ -8,6 +8,10 @@ problem.
 Report it privately on GitHub: open the repository's **Security** tab and
 choose **Report a vulnerability**. Only the maintainers see the report.
 
+If that button is missing, open an issue titled **Security contact
+request** with no details at all. The maintainer will open a private
+security advisory and invite you to it, and you report there.
+
 Include what you can of:
 
 - what an attacker can do, and what they need first (for example "a web page
