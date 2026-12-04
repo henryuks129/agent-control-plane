@@ -376,11 +376,16 @@ test('local dashboard exposes patch approval endpoints when local binding is per
   if(!started) return;
   const address=server.address() as {port:number}; const base=`http://127.0.0.1:${address.port}`;
   try {
-    const root=await fetch(`${base}/`);
-    assert.match(root.headers.get('content-type')??'',/charset=utf-8/);
-    assert.match(await root.text(),/ACP · Agent Control Plane/);
-    const app=await fetch(`${base}/app`);
-    assert.match(await app.text(),/Decision brief/);
+    // Every page path is the web app: built, it is web/dist/index.html; not
+    // built yet, a page that says how to build it. Never the old pages.
+    for (const page of ['/','/app','/threads/s-1']) {
+      const root=await fetch(`${base}${page}`);
+      assert.match(root.headers.get('content-type')??'',/text\/html; charset=utf-8/);
+      const html=await root.text();
+      assert.match(html,/<div id="root">|npm run web:build/);
+      assert.doesNotMatch(html,/Decision brief|Control room/);
+    }
+    assert.equal((await fetch(`${base}/api/nothing-here`)).status,404,'an unknown API path is not answered with the page');
     assert.deepEqual(await (await fetch(`${base}/healthz`)).json(),{status:'ok'});
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches`)).json() as any[])[0].id,'PATCH-1');
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/graph`)).json() as any).nodes[0].status,'ready');
