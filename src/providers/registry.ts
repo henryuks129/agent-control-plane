@@ -92,7 +92,19 @@ const stripColour = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, '');
 
 const capitalise = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
-const withModel = (model?: string) => (model ? ['--model', model] : []);
+/**
+ * Refuses a model name that an agent could read as something else. Names
+ * reach here from the API and the command line, and after `--model` a name
+ * starting with "-" would be taken as another flag, such as one that turns
+ * off the agent's permission checks.
+ */
+export function checkModelName(model: string): string {
+  // Claude Code documents a `[1m]` suffix for its long-context models.
+  if (!/^[A-Za-z0-9][\w.:/@+-]*(?:\[1m\])?$/.test(model)) throw new Error(`"${model}" is not a model name. Use letters, digits and . _ - : / @ +, starting with a letter or digit.`);
+  return model;
+}
+
+const withModel = (model?: string) => (model ? ['--model', checkModelName(model)] : []);
 
 const claude: AgentDefinition = {
   id: 'claude',
