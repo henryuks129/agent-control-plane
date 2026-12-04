@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../storage/db.js';
 import { decryptSecret, encryptSecret } from '../security/secrets.js';
 
@@ -19,6 +19,13 @@ function safeReturnPath(value:string) { return /^\/(?![\/\\])/.test(value) && !/
 // The state also sits in a cookie on the browser that began the sign-in, so
 // a callback link made by someone else signs no one in as them.
 function sameState(state:string,browserState:string|undefined) { if(!browserState) return false; const a=Buffer.from(state),b=Buffer.from(browserState); return a.length===b.length&&timingSafeEqual(a,b); }
+
+/**
+ * The cookie that binds one sign-in to this browser. Each sign-in gets its
+ * own, named from its state, so starting a second one does not replace the
+ * first, and finishing one clears only its own.
+ */
+export function oauthCookieName(state:string) { return `acp_oauth_${createHash('sha256').update(state).digest('hex').slice(0,16)}`; }
 
 export class GithubAuth {
   constructor(private readonly store:Store,private readonly config:GithubAuthConfig|undefined=githubAuthConfig(),private readonly send:Fetcher=fetch) {}

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Orchestrator } from '../agents/orchestrator.js';
-import { GithubAuth } from '../auth/github.js';
+import { GithubAuth, oauthCookieName } from '../auth/github.js';
 import { UserCredentials } from '../auth/credentials.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { rpcSession } from '../usage/probes.js';
@@ -77,12 +77,12 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
         const target=github.begin(url.searchParams.get('returnTo') ?? '/app');
         const state=new URL(target).searchParams.get('state');
         const secure=process.env.NODE_ENV==='production'?'; Secure':'';
-        response.writeHead(302,{location:target,'set-cookie':`acp_oauth_state=${state}; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=600${secure}`,'cache-control':'no-store'}); return response.end();
+        response.writeHead(302,{location:target,'set-cookie':`${oauthCookieName(state ?? '')}=${state}; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=600${secure}`,'cache-control':'no-store'}); return response.end();
       }
       if (url.pathname === '/auth/github/callback' && request.method === 'GET') {
-        const session=await github.complete(url.searchParams.get('code') ?? '',url.searchParams.get('state') ?? '',cookie(request,'acp_oauth_state'));
+        const state=url.searchParams.get('state') ?? ''; const session=await github.complete(url.searchParams.get('code') ?? '',state,cookie(request,oauthCookieName(state)));
         const secure=process.env.NODE_ENV==='production'?'; Secure':'';
-        response.writeHead(302,{location:session.returnTo,'set-cookie':[`acp_session=${session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800${secure}`,'acp_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=0'],'cache-control':'no-store'}); return response.end();
+        response.writeHead(302,{location:session.returnTo,'set-cookie':[`acp_session=${session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800${secure}`,`${oauthCookieName(state)}=; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=0`],'cache-control':'no-store'}); return response.end();
       }
       if (url.pathname === '/auth/logout' && request.method === 'POST') {
         github.logout(cookie(request,'acp_session')); response.writeHead(204,{'set-cookie':'acp_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0','cache-control':'no-store'}); return response.end();

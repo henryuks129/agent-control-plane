@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GithubAuth } from '../src/auth/github.js';
+import { GithubAuth, oauthCookieName } from '../src/auth/github.js';
 import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
 import { startUi } from '../src/cli/ui.js';
 import { Store } from '../src/storage/db.js';
@@ -62,7 +62,7 @@ test('the sign-in start sets the state cookie the callback checks', async () => 
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual' });
       const state = new URL(response.headers.get('location')!).searchParams.get('state');
       const cookie = response.headers.get('set-cookie') ?? '';
-      assert.match(cookie, new RegExp(`acp_oauth_state=${state};`));
+      assert.match(cookie, new RegExp(`${oauthCookieName(state!)}=${state};`));
       assert.match(cookie, /HttpOnly/);
       assert.match(cookie, /Path=\/auth\/github/);
     } finally {
@@ -95,4 +95,39 @@ test('an encrypted secret with a shortened tag is refused', () => {
   const short = Buffer.from(tag, 'base64url').subarray(0, 4).toString('base64url');
   assert.throws(() => decryptSecret([iv, short, ciphertext].join('.'), encryptionKey));
   assert.equal(decryptSecret([iv, tag, ciphertext].join('.'), encryptionKey), 'token-value');
+});
+
+test('two sign-ins in one browser each keep their own binding', async () => {
+  const previous = { ...process.env };
+  const realFetch = globalThis.fetch;
+  Object.assign(process.env, { GITHUB_OAUTH_CLIENT_ID: 'id', GITHUB_OAUTH_CLIENT_SECRET: 'secret', GITHUB_OAUTH_CALLBACK_URL: 'http://127.0.0.1/auth/github/callback', ACP_SECRET_ENCRYPTION_KEY: encryptionKey });
+  await withStore(async store => {
+    // GitHub sign-in reads the global fetch when the server starts; ACP itself is called with the real one.
+    globalThis.fetch = github;
+    const server = startUi({ store, config: { worktreeDir: 'w', dataDir: 'd' } } as any, 0);
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const start = async () => {
+        const response = await realFetch(`${base}/auth/github/start`, { redirect: 'manual' });
+        const state = new URL(response.headers.get('location')!).searchParams.get('state')!;
+        return { state, cookie: (response.headers.get('set-cookie') ?? '').split(';')[0] };
+      };
+      const older = await start();
+      const newer = await start();
+      // Each flow has its own cookie, so the newer one does not replace the older.
+      assert.notEqual(older.cookie.split('=')[0], newer.cookie.split('=')[0]);
+      const done = await realFetch(`${base}/auth/github/callback?code=c&state=${older.state}`, { redirect: 'manual', headers: { cookie: `${older.cookie}; ${newer.cookie}` } });
+      assert.equal(done.status, 302);
+      const cleared = done.headers.getSetCookie().filter(value => /Max-Age=0/.test(value)).map(value => value.split('=')[0]);
+      // Finishing the older flow clears its own cookie and leaves the newer one.
+      assert.deepEqual(cleared, [oauthCookieName(older.state)]);
+      const second = await realFetch(`${base}/auth/github/callback?code=c&state=${newer.state}`, { redirect: 'manual', headers: { cookie: newer.cookie } });
+      assert.equal(second.status, 302);
+    } finally {
+      globalThis.fetch = realFetch;
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      process.env = previous;
+    }
+  });
 });
