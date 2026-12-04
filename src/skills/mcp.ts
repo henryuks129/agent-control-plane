@@ -89,11 +89,23 @@ function cleanArgs(args: string[], removed: string[]): string[] {
 // A segment the URL parser accepts can still hold an escape that is not
 // valid UTF-8; it is then judged as written rather than losing the address.
 function decoded(segment: string): string {
-  // Without its escapes, so a broken one cannot hide a key from looksLikeKey.
-  try { return decodeURIComponent(segment); } catch { return segment.replace(/%[0-9A-Fa-f]{0,2}/g, ''); }
+  // Valid ASCII escapes are decoded and only the rest dropped, so neither a
+  // broken escape nor a dropped character can hide a key from looksLikeKey.
+  try { return decodeURIComponent(segment); } catch {
+    return segment.replace(/%([0-9A-Fa-f]{2})|%[0-9A-Fa-f]{0,2}/g, (_match: string, hex: string | undefined) => {
+      const code = hex === undefined ? NaN : parseInt(hex, 16);
+      return code < 0x80 ? String.fromCharCode(code) : '';
+    });
+  }
 }
 
 function cleanUrl(url: string, removed: string[]): string {
+  // The address as written first: the parser resolves "..", which can drop
+  // the part holding a key, and lower-cases the host, which hides one.
+  if (findSecrets(url).length || findSecrets(decoded(url)).length) {
+    removed.push('the address, which looks like it holds a secret');
+    return REMOVED;
+  }
   try {
     const parsed = new URL(url);
     if (parsed.username || parsed.password) removed.push('user name and password in the address');

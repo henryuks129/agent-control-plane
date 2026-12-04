@@ -244,6 +244,25 @@ test('a secret is judged on the whole path before any part is removed', () => {
   assert.equal(cleanServer({ url: 'https://docs.example.com/v1/model-context-protocol/server' }).server.url, 'https://docs.example.com/v1/model-context-protocol/server');
 });
 
+test('a valid escape inside a key does not shorten it past the check', () => {
+  const cleaned = cleanServer({ url: 'https://host.example/Zk81q7RtZk81q7RtZk81q7R%74%E0%A4%A' });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /Zk81q7Rt/);
+});
+
+test('a secret is checked in the address as written, before the parser changes it', () => {
+  const key = 'ghp_' + 'a'.repeat(36);
+  // The parser resolves ".." and drops the key-bearing part before any check.
+  const dotted = cleanServer({ command: 'mcp-remote', args: [`https://x.test/${key}/../mcp`] });
+  assert.doesNotMatch(JSON.stringify(dotted.server), /ghp_/);
+  // The parser lower-cases the host, so an upper-case key no longer matches.
+  const aws = 'AKIA' + 'B'.repeat(16);
+  const host = cleanServer({ command: 'mcp-remote', args: [`https://${aws}.example/mcp`] });
+  assert.doesNotMatch(JSON.stringify(host.server), new RegExp(aws, 'i'));
+  assert.doesNotMatch(JSON.stringify(cleanServer({ url: `https://x.test/${key}/../mcp` }).server), /ghp_/);
+  // Ordinary addresses are kept exactly as written.
+  assert.deepEqual(cleanServer({ command: 'npx', args: ['mcp-remote', 'https://Mcp.Example.com/sse'] }).server.args, ['mcp-remote', 'https://Mcp.Example.com/sse']);
+});
+
 // ---- Importing ----
 
 test('nothing is written until the person confirms', () => {
