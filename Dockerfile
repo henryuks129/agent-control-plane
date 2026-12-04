@@ -6,6 +6,9 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY tests ./tests
 RUN npm run build
+# The web app, built here so the image serves it at /.
+COPY web ./web
+RUN npm run web:build
 
 FROM node:22-bookworm-slim
 WORKDIR /app
@@ -17,6 +20,7 @@ ENV NODE_ENV=production \
     ACP_UI_PORT=4317
 COPY package.json ./
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/web/dist ./web/dist
 # The shipped design skills are read at run time, next to the built code.
 COPY design-library/skills ./design-library/skills
 RUN mkdir -p /var/lib/acp/artifacts && chown -R node:node /app /var/lib/acp
