@@ -178,6 +178,31 @@ test('a remote server keeps the address but not the password, query or header va
   assert.doesNotMatch(JSON.stringify(cleaned.server), /pw@|abc123|Bearer/);
 });
 
+test('a header passed as an argument keeps its name and loses its value', () => {
+  // mcp-remote and similar bridges take headers as arguments.
+  const cleaned = cleanServer({
+    command: 'npx',
+    args: ['mcp-remote', 'https://mcp.example.com/sse', '--header', 'Authorization: Bearer short-token-1', '-H', 'X-Team: acme-7', 'Cookie:session=abc'],
+  });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', 'https://mcp.example.com/sse', '--header', 'Authorization: <removed>', '-H', 'X-Team: <removed>', 'Cookie: <removed>']);
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /short-token|acme-7|session=abc/);
+});
+
+test('an address passed as an argument is cleaned like the server address', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://user:pw@mcp.example.com/mcp?api_key=k1'] });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', 'https://mcp.example.com/mcp']);
+});
+
+test('a key kept in the address path is removed', () => {
+  // Some hosted servers put the key in the path, e.g. /mcp/<key>/sse.
+  const key = 'Zk81' + 'q7Rt'.repeat(7);
+  const cleaned = cleanServer({ url: `https://actions.example.com/mcp/${key}/sse` });
+  assert.equal(cleaned.server.url, 'https://actions.example.com/mcp/%3Cremoved%3E/sse');
+  assert.ok(cleaned.removed.some(item => /path/.test(item)));
+  // Ordinary words and version numbers stay.
+  assert.equal(cleanServer({ url: 'https://docs.example.com/v1/model-context-protocol/server' }).server.url, 'https://docs.example.com/v1/model-context-protocol/server');
+});
+
 // ---- Importing ----
 
 test('nothing is written until the person confirms', () => {

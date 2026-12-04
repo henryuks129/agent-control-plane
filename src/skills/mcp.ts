@@ -40,12 +40,35 @@ const SECRET_FLAG = /^-{1,2}(?:api[-_]?key|token|access[-_]?token|auth|password|
 // A name that holds a secret, in `--api-key=...` or `API_KEY=...`.
 const SECRET_NAME = /(?:api[-_]?key|token|password|passwd|secret|auth|bearer|credential)/i;
 
+// A flag whose next argument is an HTTP header: `--header "Authorization: Bearer abc"`.
+const HEADER_FLAG = /^(?:-H|--header)$/;
+// `Name: value`, the shape of a header given as an argument.
+const HEADER = /^([A-Za-z][\w-]*)\s*:\s*(.+)$/;
+// Header names whose value is a credential even when given on its own.
+const SECRET_HEADER = /(?:auth|token|key|secret|cookie|session|password)/i;
+
+// A path segment that reads as a random key rather than a word: long, and
+// made of both letters and digits.
+function looksLikeKey(segment: string): boolean {
+  return findSecrets(segment).length > 0 || (segment.length >= 24 && /^[A-Za-z0-9_-]+$/.test(segment) && /\d/.test(segment) && /[A-Za-z]/.test(segment));
+}
+
 function cleanArgs(args: string[], removed: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = String(args[i]);
     const assigned = /^(-{0,2}[A-Za-z_][\w-]*)=(.+)$/.exec(arg);
-    if (assigned && SECRET_NAME.test(assigned[1])) {
+    const header = HEADER.exec(arg);
+    // Every header value goes, as with the headers of a remote server: a
+    // name that matches no pattern can still carry a key.
+    if (header && (HEADER_FLAG.test(String(args[i - 1] ?? '')) || SECRET_HEADER.test(header[1]))) {
+      out.push(`${header[1]}: ${REMOVED}`);
+      removed.push(`value of header ${header[1]}`);
+    } else if (/^https?:\/\//i.test(arg)) {
+      const before = removed.length;
+      const url = cleanUrl(arg, removed);
+      out.push(removed.length === before ? arg : url);
+    } else if (assigned && SECRET_NAME.test(assigned[1])) {
       out.push(`${assigned[1]}=${REMOVED}`);
       removed.push(`argument ${assigned[1]}`);
     } else if (findSecrets(arg).length || /^Bearer\s/i.test(arg)) {
@@ -68,6 +91,11 @@ function cleanUrl(url: string, removed: string[]): string {
     const parsed = new URL(url);
     if (parsed.username || parsed.password) removed.push('user name and password in the address');
     if (parsed.search) removed.push('query string in the address');
+    const segments = parsed.pathname.split('/');
+    if (segments.some(segment => looksLikeKey(decodeURIComponent(segment)))) {
+      removed.push('what looks like a key in the address path');
+      parsed.pathname = segments.map(segment => (looksLikeKey(decodeURIComponent(segment)) ? REMOVED : segment)).join('/');
+    }
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
