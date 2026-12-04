@@ -79,6 +79,13 @@ possible. Windows on Arm and Linux on Arm count as fully supported too.
   `/usr/local/bin`, `~/.local/bin`, Linuxbrew, the npm global folder on
   Windows and others), after the user's own entries, so their order always
   wins. That also helps `acp ui` started by a service manager.
+- The app sees exactly the PATH a new terminal window sees. A tool
+  installed only under a Node version that is not nvm's default is not
+  found, in a new terminal or in the app.
+- **Electron fuses:** `NODE_OPTIONS` and the inspect flags are turned off
+  in the packaged app; running the binary as Node stays on, because acp's
+  session workers need it; cookies are encrypted; the app loads only from
+  its checked asar archive.
 - **Shutdown:** quitting asks the server to stop, and ends it after five
   seconds if it has not. Session workers keep running, as they do when a
   terminal `acp ui` stops; the server picks them up next time.
@@ -124,6 +131,12 @@ possible. Windows on Arm and Linux on Arm count as fully supported too.
 | Windows | arm64 | NSIS installer | `windows-11-arm` | `windows-11-arm` |
 | Linux | x64 | AppImage, deb | `ubuntu-24.04` | `ubuntu-24.04` |
 | Linux | arm64 | AppImage, deb | `ubuntu-24.04-arm` | `ubuntu-24.04-arm` |
+
+**Ubuntu 24.04 and later** stop unprivileged user namespaces, which
+Chromium's sandbox uses. The deb installs an AppArmor profile for acp, so
+it works as installed. The AppImage has no installer to add one; on those
+systems it needs the profile added by hand until a fix is chosen (open
+question). The app is never started with `--no-sandbox`.
 
 Each build runs on its own architecture, so its smoke test starts the real
 app on that machine. Pull requests build unsigned artifacts and upload them

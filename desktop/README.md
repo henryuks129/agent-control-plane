@@ -1,0 +1,45 @@
+# acp desktop app
+
+The acp web app in a native window, with acp's own server running inside
+the app. Why it is built this way: `docs/decisions/ADR-0010-desktop-app.md`.
+
+## Run it while developing
+
+From the repository root:
+
+```bash
+npm ci && npm run build && npm run web:build
+cd desktop && npm ci && npm start
+```
+
+The app asks for a project folder the first time. In development it runs
+acp from the repository's own `dist/` and `web/dist`.
+
+## Build the installers
+
+```bash
+cd desktop && npm run dist -- --mac --arm64     # or --mac --x64
+cd desktop && npm run dist -- --win --x64       # or --win --arm64
+cd desktop && npm run dist -- --linux --x64     # or --linux --arm64
+```
+
+They land in `desktop/release/`, unsigned. Build each one on its own
+operating system: CI does this for every pull request (`.github/workflows/desktop.yml`).
+
+## Check a build
+
+```bash
+cd desktop && node scripts/smoke.mjs
+```
+
+Starts the unpacked app in `release/` on this repository, checks that the
+web app draws, that the page has no Node and that nothing was blocked by the
+Content Security Policy, saves a screenshot and quits.
+
+## Layout
+
+- `src/main.ts`: the main process (server, window, menu, security).
+- `src/preload.cts`: the only code beside the page; it exposes the platform name.
+- `src/core/`: the rules that need no Electron, tested by the root `npm test`.
+- `scripts/stage-acp.mjs`: copies acp's build and the web app into `acp/` for packaging.
+- `electron-builder.yml`: installers, Electron fuses and per-OS settings.
