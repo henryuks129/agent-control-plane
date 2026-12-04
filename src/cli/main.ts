@@ -26,7 +26,11 @@ if(command.startsWith('memory:')){const result=runMemoryCommand(command,args,{ro
 if(command.startsWith('skills:')||command==='design:check'){const result=runDesignCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Import only reads the other agents' files and writes inside .acp/.
 if(command.startsWith('import:')){const result=runImportCommand(args,{home:os.homedir(),root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
-if(command.startsWith('agents:')){const config=loadConfig();const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,interactive:runInteractive,say:line=>console.log(line)});console.log(result.output);process.exit(result.exitCode)}
+// Routing reads the plan readings `acp usage` stored. Loaded only for a run, so
+// listing agents does not open the database.
+if(command.startsWith('agents:')){const config=loadConfig();const usage=command==='agents:run'?(await import('../usage/service.js')).storedUsage(config.dataDir):undefined;const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,interactive:runInteractive,say:line=>console.log(line),usage});console.log(result.output);process.exit(result.exitCode)}
+// Usage opens only its own tables, not the task engine.
+if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:loadConfig().dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Session commands need the database, but not the orchestrator or a model key.
 if(command.startsWith('sessions:')){const config=loadConfig();const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
