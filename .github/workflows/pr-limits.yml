@@ -31,7 +31,7 @@ jobs:
   open-limit:
     name: Open pull request limit
     # unlabeled: only when keep-open itself was removed; other labels do not change the limit.
-    if: github.event_name == 'pull_request_target' && (github.event.action != 'unlabeled' || github.event.label.name == 'keep-open')
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'unlabeled' || github.event.label.name == 'keep-open')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

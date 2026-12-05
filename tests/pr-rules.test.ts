@@ -224,3 +224,16 @@ test('enforceOpenLimit leaves a pull request labelled keep-open alone', async ()
   await rules.enforceOpenLimit({ github: other.github, context: context(['bug']), core, dryRun: false, lists });
   assert.deepEqual(other.writes, ['comment #4', 'close #4']);
 });
+
+test('enforceOpenLimit does nothing for a pull request that is already closed', async () => {
+  const mine = [1, 2, 3].map((number) => ({ number, user: { login: 'stranger' } }));
+  const lists = { team: new Set(['alice']), vouch: { vouched: new Set<string>(), denounced: new Set<string>() } };
+  const core = { info: () => undefined, warning: () => undefined };
+  const context = {
+    repo: { owner: 'o', repo: 'r' },
+    payload: { pull_request: { number: 4, state: 'closed', user: { login: 'stranger' }, labels: [] } },
+  };
+  const fake = fakeGithub(mine);
+  await rules.enforceOpenLimit({ github: fake.github, context, core, dryRun: false, lists });
+  assert.deepEqual(fake.writes, []);
+});

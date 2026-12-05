@@ -266,6 +266,12 @@ async function enforceOpenLimit({ github, context, core, dryRun, lists = readLis
   const repo = context.repo;
   const pr = context.payload.pull_request;
   const login = pr.user.login;
+  // Removing keep-open from a closed pull request also fires this; a closed one is under no limit,
+  // and counting it would send a false closure notice.
+  if (pr.state === 'closed') {
+    core.info(`PR #${pr.number}: closed, open limit skipped`);
+    return;
+  }
   // keep-open is how a maintainer reopens a pull request the limit closed; without this check
   // the reopened event would close it again.
   if ((pr.labels ?? []).some((label) => label.name === KEEP_OPEN_LABEL)) {
