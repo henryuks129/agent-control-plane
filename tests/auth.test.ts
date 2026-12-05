@@ -46,8 +46,11 @@ test('a sign-in only completes in the browser that started it', async () => {
     await assert.rejects(auth.complete('code', state, undefined), /sign-in was started in another browser/);
     const again = new URL(auth.begin('/app')).searchParams.get('state')!;
     await assert.rejects(auth.complete('code', again, 'some-other-state'), /sign-in was started in another browser/);
+    // The state itself is not the proof: it travels in the callback link.
+    const bare = new URL(auth.begin('/app')).searchParams.get('state')!;
+    await assert.rejects(auth.complete('code', bare, bare), /sign-in was started in another browser/);
     const mine = new URL(auth.begin('/app')).searchParams.get('state')!;
-    const session = await auth.complete('code', mine, mine);
+    const session = await auth.complete('code', mine, auth.browserProof(mine));
     assert.equal(session.returnTo, '/app');
   });
 });
@@ -62,7 +65,10 @@ test('the sign-in start sets the state cookie the callback checks', async () => 
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/auth/github/start`, { redirect: 'manual' });
       const state = new URL(response.headers.get('location')!).searchParams.get('state');
       const cookie = response.headers.get('set-cookie') ?? '';
-      assert.match(cookie, new RegExp(`${nameFor(state!, new GithubAuth(store).cookieTag())}=${state};`));
+      const auth = new GithubAuth(store);
+      assert.match(cookie, new RegExp(`^${nameFor(state!, auth.cookieTag())}=${auth.browserProof(state!)};`));
+      // Other programs on this host receive the cookie too, so it never holds the state.
+      assert.ok(!cookie.includes(state!));
       assert.match(cookie, /HttpOnly/);
       assert.match(cookie, /Path=\/auth\/github/);
     } finally {
@@ -95,6 +101,40 @@ test('an encrypted secret with a shortened tag is refused', () => {
   const short = Buffer.from(tag, 'base64url').subarray(0, 4).toString('base64url');
   assert.throws(() => decryptSecret([iv, short, ciphertext].join('.'), encryptionKey));
   assert.equal(decryptSecret([iv, tag, ciphertext].join('.'), encryptionKey), 'token-value');
+});
+
+test('over HTTPS the sign-in cookie is a __Host- cookie, so a sibling site cannot plant one', async () => {
+  const previous = { ...process.env };
+  const realFetch = globalThis.fetch;
+  Object.assign(process.env, { GITHUB_OAUTH_CLIENT_ID: 'id', GITHUB_OAUTH_CLIENT_SECRET: 'secret', GITHUB_OAUTH_CALLBACK_URL: 'https://acp.example.com/auth/github/callback', ACP_SECRET_ENCRYPTION_KEY: encryptionKey });
+  await withStore(async store => {
+    globalThis.fetch = github;
+    const server = startUi({ store, config: { worktreeDir: 'w', dataDir: 'd' } } as any, 0);
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const response = await realFetch(`${base}/auth/github/start`, { redirect: 'manual' });
+      const state = new URL(response.headers.get('location')!).searchParams.get('state')!;
+      const cookie = response.headers.getSetCookie()[0];
+      // Browsers refuse a __Host- cookie that names a Domain, is not Secure or is not on /.
+      assert.match(cookie, /^__Host-acp_oauth_/);
+      assert.match(cookie, /; Secure/);
+      assert.match(cookie, /; Path=\/;/);
+      assert.doesNotMatch(cookie, /Domain=/i);
+      const [name, value] = cookie.split(';')[0].split('=');
+      // A cookie under the unprefixed name, as evil.example.com could set for
+      // .example.com, is not read.
+      const planted = await realFetch(`${base}/auth/github/callback?code=c&state=${state}`, { redirect: 'manual', headers: { cookie: `${name.replace('__Host-', '')}=${value}` } });
+      assert.notEqual(planted.status, 302);
+      const done = await realFetch(`${base}/auth/github/callback?code=c&state=${state}`, { redirect: 'manual', headers: { cookie: `${name}=${value}` } });
+      assert.equal(done.status, 302);
+      assert.ok(done.headers.getSetCookie().some(value => value.startsWith(`${name}=;`) && /Path=\/;/.test(value) && /Secure/.test(value)));
+    } finally {
+      globalThis.fetch = realFetch;
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      process.env = previous;
+    }
+  });
 });
 
 test('two sign-ins in one browser each keep their own binding', async () => {
@@ -138,8 +178,8 @@ test('a callback refused by the browser check leaves the sign-in to finish', asy
     const state = new URL(auth.begin('/app')).searchParams.get('state')!;
     await assert.rejects(auth.complete('code', state, 'someone-else'), /another browser/);
     // The browser that started it can still finish, once.
-    assert.equal((await auth.complete('code', state, state)).returnTo, '/app');
-    await assert.rejects(auth.complete('code', state, state), /expired/);
+    assert.equal((await auth.complete('code', state, auth.browserProof(state))).returnTo, '/app');
+    await assert.rejects(auth.complete('code', state, auth.browserProof(state)), /expired/);
   });
 });
 

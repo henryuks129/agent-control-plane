@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../storage/db.js';
 import { decryptSecret, encryptSecret } from '../security/secrets.js';
 
@@ -16,9 +16,7 @@ export function githubAuthConfig(env:NodeJS.ProcessEnv=process.env):GithubAuthCo
 // "/\\evil.example" leaves the site. Only a plain path on this site is kept.
 function safeReturnPath(value:string) { return /^\/(?![\/\\])/.test(value) && !/[\\\x00-\x1f\x7f]|%5c|%2f%2f/i.test(value); }
 
-// The state also sits in a cookie on the browser that began the sign-in, so
-// a callback link made by someone else signs no one in as them.
-function sameState(state:string,browserState:string|undefined) { if(!browserState) return false; const a=Buffer.from(state),b=Buffer.from(browserState); return a.length===b.length&&timingSafeEqual(a,b); }
+function sameValue(expected:string,given:string|undefined) { if(!given) return false; const a=Buffer.from(expected),b=Buffer.from(given); return a.length===b.length&&timingSafeEqual(a,b); }
 
 /**
  * The cookie that binds one sign-in to this browser. Each sign-in gets its
@@ -32,8 +30,27 @@ export class GithubAuth {
   constructor(private readonly store:Store,private readonly config:GithubAuthConfig|undefined=githubAuthConfig(),private readonly send:Fetcher=fetch) {}
   enabled() { return Boolean(this.config); }
   begin(returnTo='/app') { if(!this.config) throw new Error('GitHub sign-in is not configured'); if(!safeReturnPath(returnTo)) throw new Error('Invalid return path'); const state=randomBytes(32).toString('base64url'); const createdAt=new Date().toISOString(); this.store.saveOAuthState({state,returnTo,createdAt,expiresAt:new Date(Date.now()+10*60_000).toISOString()}); const target=new URL('https://github.com/login/oauth/authorize'); target.searchParams.set('client_id',this.config.clientId); target.searchParams.set('redirect_uri',this.config.callbackUrl); target.searchParams.set('scope','read:user user:email'); target.searchParams.set('state',state); return target.toString(); }
-  async complete(code:string,state:string,browserState:string|undefined) { if(!this.config) throw new Error('GitHub sign-in is not configured'); if(!code) throw new Error('GitHub did not return an authorization code'); // Checked before the state is used up, so a refused callback does not stop the browser that began the sign-in from finishing it.
-    if(!sameState(state,browserState)) throw new Error('This GitHub sign-in was started in another browser; please sign in again'); const request=this.store.consumeOAuthState(state); if(!request) throw new Error('GitHub sign-in session expired; please try again'); const tokenResponse=await this.send('https://github.com/login/oauth/access_token',{method:'POST',headers:{Accept:'application/json','content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:this.config.clientId,client_secret:this.config.clientSecret,code,redirect_uri:this.config.callbackUrl}).toString()}); if(!tokenResponse.ok) throw new Error('GitHub token exchange failed'); const token=await tokenResponse.json() as {access_token?:string}; if(!token.access_token) throw new Error('GitHub did not provide an access token'); const profileResponse=await this.send('https://api.github.com/user',{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token.access_token}`}}); if(!profileResponse.ok) throw new Error('GitHub profile lookup failed'); const profile=await profileResponse.json() as {id:number;login:string;email?:string|null}; const createdAt=new Date().toISOString(); const id=randomUUID(); this.store.saveUserSession({id,provider:'github',providerUserId:String(profile.id),login:profile.login,email:profile.email??undefined,accessTokenCiphertext:encryptSecret(token.access_token,this.config.encryptionKey),createdAt,expiresAt:new Date(Date.now()+8*60*60_000).toISOString()}); return {id,returnTo:request.returnTo}; }
+  /**
+   * What the browser that began a sign-in holds in its cookie, so a callback
+   * link made by someone else signs no one in as them. It is a keyed hash of
+   * the state, not the state: the cookie also reaches other programs on this
+   * host, and the state alone would let one of them finish the sign-in.
+   */
+  browserProof(state:string) { if(!this.config) throw new Error('GitHub sign-in is not configured'); return createHmac('sha256',this.config.encryptionKey).update(`acp-oauth-browser\n${state}`).digest('base64url'); }
+  /**
+   * Over HTTPS the cookie is a __Host- cookie: browsers then refuse one set by
+   * a sibling site for the parent domain, which could otherwise plant its own
+   * binding. Such a cookie must be Secure and on Path=/, with no Domain.
+   * Over plain HTTP browsers keep no Secure cookie, so the plain name stays.
+   */
+  private secureCookie() { return /^https:/i.test(this.config?.callbackUrl ?? ''); }
+  cookiePrefix() { return `${this.secureCookie()?'__Host-':''}acp_oauth_${this.cookieTag()}_`; }
+  cookieName(state:string) { return `${this.secureCookie()?'__Host-':''}${oauthCookieName(state,this.cookieTag())}`; }
+  cookieAttributes() { return this.secureCookie()?'HttpOnly; SameSite=Lax; Path=/; Secure':`HttpOnly; SameSite=Lax; Path=/auth/github${process.env.NODE_ENV==='production'?'; Secure':''}`; }
+  /** The cookie names of sign-ins still waiting for their callback. */
+  pendingCookieNames() { return new Set(this.store.pendingOAuthStates().map(state=>this.cookieName(state))); }
+  async complete(code:string,state:string,browserProof:string|undefined) { if(!this.config) throw new Error('GitHub sign-in is not configured'); if(!code) throw new Error('GitHub did not return an authorization code'); // Checked before the state is used up, so a refused callback does not stop the browser that began the sign-in from finishing it.
+    if(!sameValue(this.browserProof(state),browserProof)) throw new Error('This GitHub sign-in was started in another browser; please sign in again'); const request=this.store.consumeOAuthState(state); if(!request) throw new Error('GitHub sign-in session expired; please try again'); const tokenResponse=await this.send('https://github.com/login/oauth/access_token',{method:'POST',headers:{Accept:'application/json','content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:this.config.clientId,client_secret:this.config.clientSecret,code,redirect_uri:this.config.callbackUrl}).toString()}); if(!tokenResponse.ok) throw new Error('GitHub token exchange failed'); const token=await tokenResponse.json() as {access_token?:string}; if(!token.access_token) throw new Error('GitHub did not provide an access token'); const profileResponse=await this.send('https://api.github.com/user',{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token.access_token}`}}); if(!profileResponse.ok) throw new Error('GitHub profile lookup failed'); const profile=await profileResponse.json() as {id:number;login:string;email?:string|null}; const createdAt=new Date().toISOString(); const id=randomUUID(); this.store.saveUserSession({id,provider:'github',providerUserId:String(profile.id),login:profile.login,email:profile.email??undefined,accessTokenCiphertext:encryptSecret(token.access_token,this.config.encryptionKey),createdAt,expiresAt:new Date(Date.now()+8*60*60_000).toISOString()}); return {id,returnTo:request.returnTo}; }
   /** Whether a sign-in with this state is still waiting for its callback. */
   pending(state:string) { return this.store.oauthStatePending(state); }
   /**

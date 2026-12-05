@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Orchestrator } from '../agents/orchestrator.js';
-import { GithubAuth, oauthCookieName } from '../auth/github.js';
+import { GithubAuth } from '../auth/github.js';
 import { UserCredentials } from '../auth/credentials.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { rpcSession } from '../usage/probes.js';
@@ -60,8 +60,6 @@ function landingPage() {
 
 export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
   const github=new GithubAuth(acp.store);
-  // Read on use, like the sessions API: most requests never sign in.
-  const signInTag=()=>github.cookieTag();
   const credentials=new UserCredentials(acp.store);
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
@@ -79,18 +77,18 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
         // Each sign-in has its own cookie. Ones whose sign-in is finished or
         // expired are cleared here, and a few pending at once is enough, so
         // abandoned attempts cannot pile up until the browser drops cookies.
-        const bindings=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(`acp_oauth_${signInTag()}_`)).map(value=>{const [name,state='']=value.split('=');return {name,live:name===oauthCookieName(state,signInTag())&&github.pending(state)};});
+        const live=github.pendingCookieNames();
+        const bindings=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(github.cookiePrefix())).map(value=>{const name=value.split('=')[0];return {name,live:live.has(name)};});
         if(bindings.filter(binding=>binding.live).length>=5) throw new Error('Too many GitHub sign-ins are in progress in this browser. Finish one, or wait 10 minutes and try again.');
         const target=github.begin(url.searchParams.get('returnTo') ?? '/app');
-        const state=new URL(target).searchParams.get('state');
-        const secure=process.env.NODE_ENV==='production'?'; Secure':'';
-        const stale=bindings.filter(binding=>!binding.live).map(binding=>`${binding.name}=; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=0`);
-        response.writeHead(302,{location:target,'set-cookie':[`${oauthCookieName(state ?? '',signInTag())}=${state}; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=600${secure}`,...stale],'cache-control':'no-store'}); return response.end();
+        const state=new URL(target).searchParams.get('state') ?? '';
+        const stale=bindings.filter(binding=>!binding.live).map(binding=>`${binding.name}=; ${github.cookieAttributes()}; Max-Age=0`);
+        response.writeHead(302,{location:target,'set-cookie':[`${github.cookieName(state)}=${github.browserProof(state)}; ${github.cookieAttributes()}; Max-Age=600`,...stale],'cache-control':'no-store'}); return response.end();
       }
       if (url.pathname === '/auth/github/callback' && request.method === 'GET') {
-        const state=url.searchParams.get('state') ?? ''; const session=await github.complete(url.searchParams.get('code') ?? '',state,cookie(request,oauthCookieName(state,signInTag())));
+        const state=url.searchParams.get('state') ?? ''; const session=await github.complete(url.searchParams.get('code') ?? '',state,cookie(request,github.cookieName(state)));
         const secure=process.env.NODE_ENV==='production'?'; Secure':'';
-        response.writeHead(302,{location:session.returnTo,'set-cookie':[`acp_session=${session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800${secure}`,`${oauthCookieName(state,signInTag())}=; HttpOnly; SameSite=Lax; Path=/auth/github; Max-Age=0`],'cache-control':'no-store'}); return response.end();
+        response.writeHead(302,{location:session.returnTo,'set-cookie':[`acp_session=${session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800${secure}`,`${github.cookieName(state)}=; ${github.cookieAttributes()}; Max-Age=0`],'cache-control':'no-store'}); return response.end();
       }
       if (url.pathname === '/auth/logout' && request.method === 'POST') {
         github.logout(cookie(request,'acp_session')); response.writeHead(204,{'set-cookie':'acp_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0','cache-control':'no-store'}); return response.end();
