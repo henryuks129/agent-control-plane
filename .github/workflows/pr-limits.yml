@@ -3,6 +3,8 @@
 #   - at most 3 open pull requests at a time; a 4th is closed with a note;
 #   - a pull request that conflicts with its base gets needs-rebase, and is closed
 #     after 7 days with no activity. The keep-open label exempts a pull request.
+#     Removing keep-open runs the open limit again, so ending the exemption
+#     does not need a close and reopen.
 #
 # DRY RUN until the repository variable PR_LIMITS_ENFORCE is "true": until then
 # every run only logs what it would do (lines start with "[dry run]").
@@ -12,7 +14,7 @@ name: PR limits
 
 on:
   pull_request_target:
-    types: [opened, reopened]
+    types: [opened, reopened, unlabeled]
   schedule:
     - cron: '23 5 * * *'
   workflow_dispatch:
@@ -28,7 +30,8 @@ permissions:
 jobs:
   open-limit:
     name: Open pull request limit
-    if: github.event_name == 'pull_request_target'
+    # unlabeled: only when keep-open itself was removed; other labels do not change the limit.
+    if: github.event_name == 'pull_request_target' && (github.event.action != 'unlabeled' || github.event.label.name == 'keep-open')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

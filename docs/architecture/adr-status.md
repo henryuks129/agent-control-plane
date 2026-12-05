@@ -215,7 +215,7 @@ is working in this area.
 | §9a Optional account | Not built; conflicts | GitHub OAuth sign-in is live in `acp start`: `src/cli/ui.ts:68-86`, `src/auth/github.ts`, tables `src/storage/db.ts:42-47`; test "GitHub auth is configuration-gated and encrypts credentials locally" | Q2, Q5 |
 | §9b One thread for chat and code, no mode switch | Not built **(UI)** | No thread model in `src/`. Agent runner has `ask`/`edit` modes: `src/providers/registry.ts:18` | Q9 (plan-first) |
 | §9b-1 Thread controls on task rows | Not built **(UI)** | Prototype only; test "the thread header holds a status line and no Stop, Resume or Review control" | — |
-| §9c Where plan usage comes from | Built after the audit | Codex app server and Claude Code status line readings: `src/usage/` | — |
+| §9c Where plan usage comes from | Partly built after the audit | Codex app server and Claude Code status line readings: `src/usage/` | API and free models: ACP's own request counts and rate-limit estimates are not built (`src/usage/readings.ts:6` reads reported numbers only) |
 | §9d Checkpoints stay | Built | SQLite checkpoints: `src/storage/db.ts:78-79`; file checkpoints: `src/memory/local.ts:86-103` | Timeline view **(UI)**; see Q8 |
 | §9e One acp server injected into every agent session | Partly | MCP server over stdio: `src/mcp/server.ts`; test "the mcp command speaks the protocol on standard output and nothing else" | Not attached to agents `acp run` starts (`src/providers/run.ts:122` passes no MCP configuration); no hand-off, activity or design-library tools |
 | §9f Memory = knowledge + task progress | Built | `src/memory/store.ts`, `src/memory/local.ts` | — |
@@ -375,7 +375,7 @@ Henry to agree the design.
 | 7 | Attach the MCP server to agents acp starts; add hand-off tool | 0008 §9e | — | — | |
 | 8 | Agent registry: `kind`, capabilities, fourth agent, OpenAI-compatible and local clients | 0007 #1, #2, #11 | 2 | agent-onboarding | |
 | 9 | Skills and plugins import; harness memory import (§9h) | 0007 §6, 0008 §9h | — | skills-import (skills; memory import not confirmed) | |
-| 10 | ~~Per-agent plan usage readings~~ Done | 0007 #22, 0008 §9c | 8 | usage-tracking | |
+| 10 | Per-agent plan usage readings: partly done (API and free-model counts and estimates not built) | 0007 #22, 0008 §9c | 8 | usage-tracking | |
 | 11 | ~~Task-size routing across plans~~ Done | 0007 §2 | 8, 10 | task-routing | |
 | 12 | Several runs at once; serial merge queue with re-run checks | 0007 #15 | 4 | multi-session (runs; merge queue not confirmed) | |
 | 13 | Deterministic `handoff.md`, Agent Exchange, readback guard | 0007 #3, #4 | 5, 7 | — | |
