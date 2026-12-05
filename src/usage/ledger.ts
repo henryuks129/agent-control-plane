@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { BUSY_TIMEOUT_MS } from '../storage/db.js';
 import type { UsageReading } from './readings.js';
 
 // History is kept so a planner can see how fast a window fills. A month is
@@ -22,11 +23,15 @@ export class UsageLedger {
   constructor(dataDir: string, private now: () => Date = () => new Date()) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+    // Store and the status-line command open the same file; wait for their
+    // lock rather than fail with SQLITE_BUSY.
+    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agent_usage (id INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,window_name TEXT NOT NULL,window_minutes INTEGER NOT NULL,used REAL NOT NULL,limit_value REAL,unit TEXT NOT NULL,resets_at TEXT,source TEXT NOT NULL,origin TEXT NOT NULL,plan TEXT,checked_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_agent_usage ON agent_usage(agent_id,window_name,checked_at DESC);
     `);
-    this.prune();
+    // No prune here: a report or a routing check only reads, so opening the
+    // ledger must not write. Reads skip old rows; `save` removes them.
   }
 
   private cutoff(): string { return new Date(this.now().getTime() - KEEP_DAYS * 86_400_000).toISOString(); }

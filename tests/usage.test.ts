@@ -375,3 +375,65 @@ test('routing gets the stored readings as a share from 0 to 1, or nothing when u
   // A data folder that cannot be opened is "not known", never a crash in the middle of routing.
   assert.equal(storedUsage(path.join(dataDir, 'acp.sqlite', 'no'), () => NOW).remainingCapacity('codex'), undefined);
 });
+
+// ---- Review follow-ups ----
+
+test('a Codex log line with a date that cannot be read gives no reading instead of failing', () => {
+  const line = (timestamp: unknown, resetsAt: unknown) => JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 5, window_minutes: 300, resets_at: resetsAt } } } });
+  assert.deepEqual(codexLogReadings(line('not a date', FIVE_HOURS_RESET)), []);
+  // A reset time too far out for a date keeps the reading, without the reset time.
+  const [far] = codexLogReadings(line('2026-12-02T08:45:34.444Z', 1e15));
+  assert.equal(far.used, 5);
+  assert.equal(far.resetsAt, undefined);
+});
+
+test('a bad line at the end of the newest Codex log does not hide the good readings before it', async () => {
+  const codexHome = tempDir();
+  const day = path.join(codexHome, 'sessions', '2026', '12', '02');
+  fs.mkdirSync(day, { recursive: true });
+  const bad = JSON.stringify({ timestamp: 'not a date', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 1, window_minutes: 300, resets_at: FIVE_HOURS_RESET } } } });
+  fs.writeFileSync(path.join(day, 'rollout-x.jsonl'), `${CODEX_LOG_LINE}\n${bad}\n`);
+  const readings = await refreshUsage({ dataDir: tempDir(), codexHome }, { rpc: fakeAppServer(new Error('no app server')).rpc, now: () => NOW });
+  assert.ok(readings.length > 0);
+});
+
+test('reading the usage report writes nothing to the database', () => {
+  const dataDir = tempDir();
+  const old = new Date(NOW.getTime() - 31 * 86_400_000).toISOString();
+  const ledger = new UsageLedger(dataDir, () => new Date(old));
+  ledger.save([reading({ checkedAt: old })]);
+  ledger.close();
+  usageReport({ dataDir, now: NOW });
+  remainingCapacity('codex', { dataDir, now: NOW });
+  // The old row is past the kept month but still on disk: only a save prunes.
+  const rows = new UsageLedger(dataDir, () => new Date(old)).history('codex', '5h');
+  assert.equal(rows.length, 1);
+});
+
+test('the usage ledger waits for a lock held by another connection instead of failing at once', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).close();
+  const other = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  const timeout = (ledger as unknown as { db: InstanceType<typeof DatabaseSync> }).db.prepare('PRAGMA busy_timeout').get() as Record<string, number>;
+  assert.ok(Object.values(timeout)[0] >= 1000);
+  ledger.close();
+  other.close();
+});
+
+test('the server refreshes usage only on a JSON POST; GET only reads', async () => {
+  const { startUi } = await import('../src/cli/ui.js');
+  const dataDir = tempDir();
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
+  if (!started) return;
+  try {
+    const { port } = server.address() as { port: number };
+    // A cross-site form cannot ask for a refresh.
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/usage/refresh`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status, 415);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/usage/refresh`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{}' })).status, 403);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

@@ -9,6 +9,8 @@ export type PatchStatus='validated'|'approved'|'applied'|'rejected';
 export interface PatchLifecycle { artifactId:string; taskId:string; worktree:string; status:PatchStatus; validation?:unknown; approvedAt?:string; appliedAt?:string; }
 
 export const LOCAL_ORGANIZATION_ID='ORG-LOCAL';
+/** How long a connection to acp.sqlite waits for another connection's lock. */
+export const BUSY_TIMEOUT_MS=5000;
 
 export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStore {
   private db: DatabaseSync;
@@ -17,6 +19,8 @@ export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStor
   constructor(dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+    // The usage ledger opens the same file; wait for its lock rather than fail.
+    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY,status TEXT NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS checkpoints (id INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,node_id TEXT,payload TEXT NOT NULL,created_at TEXT NOT NULL);
