@@ -194,6 +194,13 @@ test('a header name with any punctuation HTTP allows still loses its value', () 
   assert.doesNotMatch(JSON.stringify(cleaned.server), /private-value|acme-8|colon here/);
 });
 
+test('a header whose name looks like a secret is removed whole, name included', () => {
+  const name = `X.${'ghp_' + 'a'.repeat(36)}`;
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', '--header', `${name}: unused`, '-H', 'X-Team: acme-9'] });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', '--header', '<removed>', '-H', 'X-Team: <removed>']);
+  assert.doesNotMatch(JSON.stringify(cleaned), /ghp_a/);
+});
+
 test('a key in a path part split off by a backslash is removed', () => {
   // The parser reads \ as / and resolves "..", which would drop the key unseen.
   const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://x.test/Zk81q7RtZk81q7RtZk81q7Rt\\..\\mcp'] });

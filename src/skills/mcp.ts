@@ -64,8 +64,14 @@ function cleanArgs(args: string[], removed: string[]): string[] {
     // Every header value goes, as with the headers of a remote server: a
     // name that matches no pattern can still carry a key.
     if (header && (HEADER_FLAG.test(String(args[i - 1] ?? '')) || SECRET_HEADER.test(header[1]))) {
-      out.push(`${header[1]}: ${REMOVED}`);
-      removed.push(`value of header ${header[1]}`);
+      // The name is kept and shown in the report, so it is checked too.
+      if (findSecrets(header[1]).length) {
+        out.push(REMOVED);
+        removed.push('a header whose name looks like a secret');
+      } else {
+        out.push(`${header[1]}: ${REMOVED}`);
+        removed.push(`value of header ${header[1]}`);
+      }
     } else if (HEADER_FLAG.test(String(args[i - 1] ?? ''))) {
       // A header that cannot be read as `Name: value` is still a header.
       out.push(REMOVED);
