@@ -154,7 +154,7 @@ export async function runAgentsCommand(
         const available: Available = Object.fromEntries((await listAgents(deps.run)).map(agent => [agent.id, agent.ready]));
         const choice = chooseModel({
           size: estimate, config: loadRouting(where.root), available, usage: deps.usage ?? unknownUsage,
-          agent: agentId as AgentId | undefined, model,
+          agent: agentId as AgentId | undefined, model, mode,
         });
         routeLine = describeChoice(choice);
         if (why) {
