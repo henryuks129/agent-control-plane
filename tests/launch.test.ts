@@ -103,3 +103,28 @@ test('review evidence runs npm on Windows, and a quoted path with spaces stays o
   const node = await runEvidence(`"${process.execPath}" -e "process.exit(0)"`, process.cwd());
   assert.equal(node.ok, true, node.stderr);
 });
+
+// ---- A start cmd.exe cannot carry is a failed start, not a crash ----
+
+import { commandRunner, interactiveRunner, listAgents } from '../src/providers/detect.js';
+
+test('a Windows user folder holding ! makes the program path unsafe, and the message says it is the path', () => {
+  const env = { PATH: 'C:\\Users\\Anna!\\AppData\\Roaming\\npm', PATHEXT: '.EXE;.CMD' };
+  const found = (file: string) => file === 'C:\\Users\\Anna!\\AppData\\Roaming\\npm\\claude.cmd';
+  assert.throws(() => launchFor('claude', ['--version'], { platform: 'win32', env, exists: found }), /The program path .*Anna!.* cannot be started safely through cmd\.exe/);
+});
+
+test('when the start cannot be planned, the runner reports a failed start instead of rejecting', async () => {
+  const refuse = () => { throw new Error('The program path "C:\\\\Users\\\\Anna!\\\\claude.cmd" cannot be started safely through cmd.exe.'); };
+  const result = await commandRunner(refuse)('claude', ['--version']);
+  assert.deepEqual({ code: result.code, missing: result.missing, timedOut: result.timedOut }, { code: null, missing: false, timedOut: false });
+  assert.match(result.stderr, /cannot be started safely/);
+  assert.deepEqual(await interactiveRunner(refuse)('claude', ['auth', 'login']), { code: null, missing: false });
+});
+
+test('one agent that cannot be started does not stop the others from being listed', async () => {
+  const refuse = () => { throw new Error('unsafe'); };
+  const agents = await listAgents(commandRunner(refuse));
+  assert.ok(agents.length > 1);
+  assert.ok(agents.every(agent => agent.installed), 'a refused start is not "not installed"');
+});
