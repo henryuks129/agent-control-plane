@@ -573,3 +573,22 @@ test("an import never removes staging it does not own, and waits for another imp
   assert.deepEqual(report.imported, ['claude:command:standup']);
   assert.equal(fs.existsSync(path.join(root, '.acp/skills/.standup.lock')), false);
 });
+
+test('only a plain .DS_Store file is ignored; a .DS_Store folder or link still blocks linking', () => {
+  const { home, root } = fixture();
+  const source = path.join(home, '.claude/skills/review-helper');
+  write(path.join(source, '.DS_Store'), 'finder data');
+  let report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(report.imported, ['claude:skill:review-helper']);
+  fs.rmSync(path.join(root, '.acp/skills/review-helper'));
+  fs.rmSync(path.join(source, '.DS_Store'));
+  write(path.join(source, '.DS_Store/.env'), 'X=1\n');
+  report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /review-helper.*\.DS_Store/);
+  fs.rmSync(path.join(source, '.DS_Store'), { recursive: true });
+  fs.symlinkSync(path.join(home, '.codex'), path.join(source, '.DS_Store'), 'junction');
+  report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /review-helper.*\.DS_Store/);
+});

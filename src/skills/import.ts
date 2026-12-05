@@ -75,7 +75,9 @@ export function loadMcp(root: string): { [name: string]: CleanServer } {
 function filesIn(dir: string, links: string[], skipped: string[], base = dir): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const full = path.join(dir, entry.name);
-    if (entry.name === '.DS_Store') return [];
+    // Only the plain file the Mac Finder writes is harmless. A folder or link
+    // with that name goes through the same checks as anything else.
+    if (entry.name === '.DS_Store' && entry.isFile()) return [];
     if (SKIPPED_FOLDER.has(entry.name)) { skipped.push(path.relative(base, full)); return []; }
     if (entry.isSymbolicLink()) { links.push(path.relative(base, full)); return []; }
     if (entry.isDirectory()) return filesIn(full, links, skipped, base);
