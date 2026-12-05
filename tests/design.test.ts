@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { detectDesignTask } from '../src/design/detect.js';
 import { attachSkills, availableSkills, catalogDir, loadCatalog, loadDesignSetting, loadProjectSkills, selectSkills, skillsNote, treeDigest, type DesignSkill } from '../src/design/skills.js';
 import { checkDesign, checkFiles } from '../src/design/check.js';
+import { readLinkedSkill } from '../src/skills/import.js';
 import { runDesignCommand } from '../src/design/cli.js';
 
 // ---- Is this a design task? ----
@@ -213,6 +214,20 @@ test('a linked skill whose SKILL.md is itself a link is skipped, not half attach
   } finally {
     for (const dir of [source, elsewhere, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a linked skill is read once: the bytes checked are the bytes copied', () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  try {
+    fs.writeFileSync(path.join(source, 'SKILL.md'), '# checked');
+    fs.writeFileSync(path.join(source, '.env'), 'left behind');
+    const read = readLinkedSkill(source)!;
+    // A change to the source after the check does not reach the copy.
+    fs.writeFileSync(path.join(source, 'SKILL.md'), `# changed ${'ghp_' + 'c'.repeat(36)}`);
+    assert.deepEqual([...read.keys()], ['SKILL.md']);
+    assert.equal(read.get('SKILL.md')!.toString('utf8'), '# checked');
+    assert.equal(readLinkedSkill(source), undefined, 'the changed source now holds a secret and is refused');
+  } finally { fs.rmSync(source, { recursive: true, force: true }); }
 });
 
 test('attaching twice does not repeat the ignore lines', async () => {

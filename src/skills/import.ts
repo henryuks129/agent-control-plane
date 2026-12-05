@@ -85,8 +85,9 @@ function looksLikeText(buffer: Buffer): boolean {
 }
 
 /** What a skill folder holds, and whether it can come in. */
-function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; secret?: string } {
+function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; contents: Map<string, Buffer>; secret?: string } {
   const keep: string[] = [];
+  const contents = new Map<string, Buffer>();
   const left: string[] = [];
   const scripts: string[] = [];
   for (const file of filesIn(dir)) {
@@ -94,21 +95,24 @@ function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: s
     const buffer = fs.readFileSync(path.join(dir, file));
     if (looksLikeText(buffer)) {
       const kinds = findSecrets(buffer.toString('utf8'));
-      if (kinds.length) return { keep, left, scripts, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
+      if (kinds.length) return { keep, left, scripts, contents, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
     }
     if (SCRIPT.test(file) || file.split(path.sep)[0] === 'scripts') scripts.push(file);
     keep.push(file);
+    contents.set(file, buffer);
   }
-  return { keep, left, scripts };
+  return { keep, left, scripts, contents };
 }
 
 /**
- * The files of a linked skill that may reach a worktree: the same ones a
- * copy-mode import keeps. Undefined when a file now looks like a secret.
+ * The files of a linked skill that may reach a worktree, the same ones a
+ * copy-mode import keeps, with the bytes that were checked: the copy is made
+ * from these, so a change to the source after the check cannot slip in.
+ * Undefined when a file now looks like a secret.
  */
-export function linkedSkillFiles(dir: string): string[] | undefined {
+export function readLinkedSkill(dir: string): Map<string, Buffer> | undefined {
   const check = inspectSkill(dir);
-  return check.secret ? undefined : check.keep;
+  return check.secret ? undefined : check.contents;
 }
 
 function licenceOf(dir: string, files: string[], licenceDir?: string): { name: string; copyFrom?: string } {
@@ -157,7 +161,7 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
   } else {
     for (const file of check.keep) {
       fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
-      fs.copyFileSync(path.join(source, file), path.join(dest, file));
+      fs.writeFileSync(path.join(dest, file), check.contents.get(file)!);
     }
     if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(dest, path.basename(licence.copyFrom)));
   }

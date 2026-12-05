@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { linkedSkillFiles } from '../skills/import.js';
+import { readLinkedSkill } from '../skills/import.js';
 
 const exec = promisify(execFile);
 
@@ -162,11 +162,11 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     // there and hand the worktree the credential files import leaves out, so
     // only the files a copy-mode import would keep are copied, as files.
     const linked = fs.lstatSync(source).isSymbolicLink() ? fs.realpathSync(source) : undefined;
-    const files = linked ? linkedSkillFiles(linked) : undefined;
+    const files = linked ? readLinkedSkill(linked) : undefined;
     // Refused now (a secret, or no SKILL.md that is a plain file): any copy
     // ACP made before goes too, so agents do not read a skill the report
     // calls skipped. The guard above means every existing target is ACP's.
-    if (linked && !files?.includes('SKILL.md')) {
+    if (linked && !files?.has('SKILL.md')) {
       for (const target of targets) fs.rmSync(target, { recursive: true, force: true });
       skipped.push(skill.name);
       continue;
@@ -179,9 +179,9 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
         // next attach replaces it instead of taking it for the project's own.
         fs.mkdirSync(target, { recursive: true });
         fs.writeFileSync(path.join(target, MARKER), marker);
-        for (const file of files!) {
+        for (const [file, bytes] of files!) {
           fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
-          fs.copyFileSync(path.join(linked, file), path.join(target, file));
+          fs.writeFileSync(path.join(target, file), bytes);
         }
       } else {
         fs.cpSync(source, target, { recursive: true });
