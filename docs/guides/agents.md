@@ -83,7 +83,7 @@ acp run codex "Explain how memory rules are matched"
 | Option | What it does |
 |---|---|
 | (none) | **Ask.** The agent can read and answer but cannot change files. This is the default. |
-| `--edit` | The agent may change files, only inside the run's own worktree. |
+| `--edit` | The agent may change files. It starts in the run's own worktree; whether it can reach files outside it depends on the agent (see below). |
 | `--files a,b` | The files the request is about. They decide which memory rules the agent receives. |
 | `--model <name>` | Use a specific model, in the agent's own naming. |
 | `--timeout <minutes>` | How long the run may take. Default: 15 for a question, 30 with `--edit`. |
@@ -119,8 +119,12 @@ Every run:
 | Aider | `--chat-mode ask` | its default code mode, with `--no-auto-commits` |
 | Grok Build | not started yet (see below) | not started yet |
 
-An agent with no read-only mode runs only with `--edit`. It still works in its
-own worktree, and nothing is merged without you.
+An agent with no read-only mode runs only with `--edit`. ACP starts every run
+in its own worktree and merges nothing without you, but it only chooses the
+folder the agent starts in. Of the edit modes above, only Codex's sandbox keeps
+writes inside the worktree. Agents that may run shell commands with `--edit`,
+such as Amp, Kiro CLI, Cline CLI, OpenCode with `--auto`, Pi and Goose, can
+reach files outside it. Run them only on projects where you accept that.
 
 Grok Build's documentation shows the request only as a command-line
 argument. ACP never puts a request there, so it finds Grok Build and opens its

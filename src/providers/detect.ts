@@ -71,15 +71,26 @@ function stopTree(child: ChildProcess): void {
   }
 }
 
-/** The real runner. */
-export const runCommand: CommandRunner = (binary, args, options = {}) =>
+/**
+ * The real runner, with the way a start is planned passed in so tests can
+ * plan one that fails. It never rejects: callers such as `listAgents` read
+ * every outcome from the result.
+ */
+export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner => (binary, args, options = {}) =>
   new Promise(resolve => {
     // No shell: the arguments go to the program exactly as given. A request
     // such as `fix it; rm -rf ~` is therefore just text, never a command.
     // Standard input is opened only when there is something to send. A tool
     // left with an open, empty input can wait on it forever.
     // On Windows an npm-installed tool is a .cmd file, started through cmd.exe.
-    const launch = launchFor(binary, args);
+    let launch: ReturnType<typeof launchFor>;
+    try {
+      launch = plan(binary, args);
+    } catch (error) {
+      // A path or argument cmd.exe cannot carry safely: a failed start, with the reason.
+      resolve({ code: null, stdout: '', stderr: error instanceof Error ? error.message : String(error), missing: false, timedOut: false });
+      return;
+    }
     const child = spawn(launch.file, launch.args, { cwd: options.cwd, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -104,14 +115,25 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
   });
 
-/** The real interactive runner: the tool shares ACP's terminal until it exits. */
-export const runInteractive: InteractiveRunner = (binary, args) =>
+export const runCommand: CommandRunner = commandRunner();
+
+/** The real interactive runner: the tool shares ACP's terminal until it exits. Never rejects. */
+export const interactiveRunner = (plan: typeof launchFor = launchFor): InteractiveRunner => (binary, args) =>
   new Promise(resolve => {
-    const launch = launchFor(binary, args);
+    let launch: ReturnType<typeof launchFor>;
+    try {
+      launch = plan(binary, args);
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      resolve({ code: null, missing: false });
+      return;
+    }
     const child = spawn(launch.file, launch.args, { stdio: 'inherit', windowsVerbatimArguments: launch.windowsVerbatimArguments });
     child.on('error', error => resolve({ code: null, missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => resolve({ code, missing: false }));
   });
+
+export const runInteractive: InteractiveRunner = interactiveRunner();
 
 /** What to type for the agent's own sign-in, said the same way everywhere. */
 export function connectHint(agent: AgentDefinition): string {

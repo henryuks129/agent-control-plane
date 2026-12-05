@@ -16,7 +16,8 @@ export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'gemini'
 /**
  * How much the agent may do on one run.
  * - `ask`:  read and answer. It cannot change files.
- * - `edit`: it may change files, but only inside the run's own worktree.
+ * - `edit`: it may change files. It starts in the run's own worktree, but
+ *   only an agent's own sandbox (Codex's) keeps writes inside it.
  */
 export type RunMode = 'ask' | 'edit';
 
