@@ -80,9 +80,7 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
     // left with an open, empty input can wait on it forever.
     // On Windows an npm-installed tool is a .cmd file, started through cmd.exe.
     const launch = launchFor(binary, args);
-    // ACP's own API token is for the person's tools, never for an agent.
-    const { ACP_API_TOKEN: _token, ...env } = process.env;
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -110,7 +108,7 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
 export const runInteractive: InteractiveRunner = (binary, args) =>
   new Promise(resolve => {
     const launch = launchFor(binary, args);
-    const child = spawn(launch.file, launch.args, { stdio: 'inherit', windowsVerbatimArguments: launch.windowsVerbatimArguments });
+    const child = spawn(launch.file, launch.args, { stdio: 'inherit', env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments });
     child.on('error', error => resolve({ code: null, missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => resolve({ code, missing: false }));
   });
@@ -151,4 +149,14 @@ export async function agentStatus(agent: AgentDefinition, run: CommandRunner): P
 export async function listAgents(run: CommandRunner): Promise<AgentStatus[]> {
   // The tools are independent, so ask them all at once.
   return Promise.all(AGENTS.map(agent => agentStatus(agent, run)));
+}
+
+/**
+ * The environment an agent is started with: ACP's own, without
+ * ACP_API_TOKEN, which is for the person's tools and would let an agent
+ * drive the sessions API.
+ */
+export function agentEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { ACP_API_TOKEN: _token, ...rest } = env;
+  return rest;
 }

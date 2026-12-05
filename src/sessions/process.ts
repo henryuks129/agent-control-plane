@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runCommand } from '../providers/detect.js';
+import { agentEnv, runCommand } from '../providers/detect.js';
 import type { SessionDeps } from './service.js';
 
 /** ACP's own entry point, whether it runs built (`.js`) or from the sources (`.ts`). */
@@ -29,11 +29,10 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
         // exits, and leads its own process group, so stopping the group also
         // stops the agent it started. execArgv carries a loader such as tsx
         // when ACP runs from its sources.
-        // The API token is for the person's own tools, not for the agent.
-        const { ACP_API_TOKEN: _token, ...env } = process.env;
+        // Without ACP_API_TOKEN: the token is for the person's own tools.
         const child = spawn(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId], {
           cwd: where.root,
-          env,
+          env: agentEnv(),
           detached: true,
           stdio: ['ignore', 'ignore', errors],
           windowsHide: true,
@@ -48,7 +47,8 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
     stopProcess(pid, force) {
       if (process.platform === 'win32') {
         // On Windows a process group cannot be signalled; end the whole tree.
-        spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+        // Waited for, so the check that follows sees taskkill's result.
+        spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
         return;
       }
       const signal = force ? 'SIGKILL' : 'SIGTERM';

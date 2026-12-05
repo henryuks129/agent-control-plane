@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AgentId, RunMode } from '../providers/registry.js';
-import type { SessionCheckpoint } from './checkpoint.js';
+import { nextStep, type SessionCheckpoint } from './checkpoint.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -76,9 +76,11 @@ export class SessionStore {
         PRIMARY KEY(session_id, n)
       );
     `);
-    // Added after the first release of sessions: older files lack it.
-    const columns = (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(column => column.name);
-    if (!columns.includes('stopping')) this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER');
+    // Added after the first release of sessions: older files lack it. Checked
+    // again under the write lock, so two ACPs opening an older file together
+    // do not both add it.
+    const hasStopping = () => (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).some(column => column.name === 'stopping');
+    if (!hasStopping()) this.locked(() => { if (!hasStopping()) this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'); });
   }
 
   close() { this.db.close(); }
@@ -200,6 +202,14 @@ export class SessionStore {
   private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint): boolean {
     const now = new Date().toISOString();
     return this.locked(() => {
+      // A stop asked for this turn decides how it ends, read here under the
+      // lock: a stop recorded while the worker was finishing still counts.
+      const current = this.db.prepare('SELECT stopping, (SELECT COUNT(*) FROM session_turns WHERE session_id=?) AS turns FROM sessions WHERE id=?').get(id, id) as { stopping: number | null; turns: number } | undefined;
+      if (current && current.stopping !== null && Number(current.stopping) === (n ?? Number(current.turns))) {
+        outcome = 'stopped';
+        reason = null;
+        if (checkpoint) checkpoint = { ...checkpoint, status: 'stopped', next: nextStep('stopped') };
+      }
       const ended = n === undefined
         ? this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(now, exitCode, outcome, id)
         : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);

@@ -77,7 +77,16 @@ export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env):
     const draft = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
     try {
       fs.writeFileSync(draft, `${randomBytes(32).toString('base64url')}\n`, { flag: 'wx', mode: 0o600 });
-      fs.linkSync(draft, file);
+      try {
+        fs.linkSync(draft, file);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') throw error;
+        // A file system without hard links: a rename still puts the whole
+        // file in place at once, though two first starts racing here could
+        // each keep their own; the later one is the token on disk.
+        if (!fs.existsSync(file)) fs.renameSync(draft, file);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     } finally {

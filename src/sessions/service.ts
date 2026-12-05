@@ -201,7 +201,10 @@ async function gone(pid: number, deps: SessionDeps): Promise<boolean> {
  * only once they are confirmed gone: until then the agent may still be
  * changing the worktree, so no follow-up may start there.
  */
-export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<Session> {
+/** The session after a stop, with the turn the stop was for and how that turn ended. */
+export type StoppedSession = Session & { stop: { turn: number; outcome?: Turn['outcome'] } };
+
+export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<StoppedSession> {
   const project = await projectOf(where.root);
   const session = withStore(where.dataDir, store => {
     reconcile(store, deps);
@@ -225,7 +228,8 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     // Only the turn that was asked to stop: a turn that finished meanwhile
     // keeps its own outcome.
     store.stop(session.id, session.turns);
-    return store.get(session.id)!;
+    const turn = store.turns(session.id).find(candidate => candidate.n === session.turns);
+    return { ...store.get(session.id)!, stop: { turn: session.turns, outcome: turn?.outcome } };
   });
 }
 

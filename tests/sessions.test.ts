@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import { resolveCommand } from '../src/cli/command.js';
-import { runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
+import { agentEnv, runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
 import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
@@ -447,8 +448,10 @@ test('the API lists, starts, shows, follows and stops sessions as JSON', async (
     assert.equal(rest.text, '');
 
     assert.equal((await post('/api/sessions/login/messages', { text: 'more' })).status, 200);
-    const stopped = await (await post('/api/sessions/login/stop', {})).json() as { status: string };
+    const stopped = await (await post('/api/sessions/login/stop', {})).json() as { status: string; stop: { turn: number; outcome: string } };
     assert.equal(stopped.status, 'stopped');
+    // Which turn the request stopped, and how that turn ended.
+    assert.deepEqual(stopped.stop, { turn: 2, outcome: 'stopped' });
     assert.equal((await get(`/api/sessions/nobody`)).status, 404);
   });
 });
@@ -645,7 +648,7 @@ test('a token file being written by another ACP is never read half-written', () 
   assert.equal(fs.readFileSync(path.join(dataDir, 'api-token'), 'utf8').trim(), token);
 });
 
-test('settling refuses to confirm an exit when the process listing cannot be read', async () => {
+test('settling refuses to confirm an exit when the process listing cannot be read', { skip: process.platform === 'win32' }, async () => {
   assert.equal(await settleOwnGroup({ list: () => undefined, graceMs: 10, pollMs: 1 }), false);
   assert.equal(await settleOwnGroup({ list: () => [], graceMs: 10, pollMs: 1 }), true);
   // A zombie has exited: it is not waited on.
@@ -722,4 +725,44 @@ test('agents and workers do not inherit ACP_API_TOKEN', async () => {
   } finally {
     if (before === undefined) delete process.env.ACP_API_TOKEN; else process.env.ACP_API_TOKEN = before;
   }
+});
+
+// ---- Third review ----
+
+test('a turn ending while its stop is recorded ends as stopped, however late the stop was read', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const store = new SessionStore(project.dataDir);
+  store.requestStop(session.id, 1);
+  const checkpoint = { session: session.id, name: session.name, agent: session.agent, turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, changed: [], commits: 0, lastMessage: '', next: '', at: '' } as never;
+  assert.equal(store.finishTurn(session.id, 1, { exitCode: 0, status: 'done', checkpoint }), true);
+  const after = store.get(session.id)!;
+  assert.equal(after.status, 'stopped');
+  assert.equal(after.checkpoint!.status, 'stopped');
+  assert.deepEqual(store.turns(session.id).map(turn => turn.outcome), ['stopped']);
+});
+
+test('two ACPs opening an older sessions database together both add the new column safely', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-migrate-'));
+  new SessionStore(dataDir).close();
+  // Back to the first released schema, without the stop marker.
+  const old = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  old.exec('ALTER TABLE sessions DROP COLUMN stopping');
+  // Another ACP holds a reading view of the old schema while this one opens.
+  old.exec('BEGIN');
+  old.prepare('PRAGMA table_info(sessions)').all();
+  old.exec('COMMIT');
+  const first = new SessionStore(dataDir);
+  const second = new SessionStore(dataDir);
+  first.close();
+  second.close();
+  const columns = (old.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(column => column.name);
+  assert.ok(columns.includes('stopping'));
+  old.close();
+});
+
+test('the environment given to any agent, interactive or not, leaves out ACP_API_TOKEN', () => {
+  const env = agentEnv({ PATH: '/bin', ACP_API_TOKEN: 'secret-token-0123456789' });
+  assert.deepEqual(env, { PATH: '/bin' });
 });

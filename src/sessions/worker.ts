@@ -169,9 +169,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
   const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : session.agentSessionId) : reported;
 
-  // Asked to stop while the agent was finishing: the stop stands. If the stop
-  // already ended this turn, finishTurn below changes nothing.
-  if (store.get(session.id)?.stopping === n) { status = 'stopped'; reason = undefined; }
+  // Asked to stop while the agent was finishing: finishTurn ends the turn as
+  // stopped. If the stop already ended it, finishTurn changes nothing.
   const { changed, commits } = await gitState(session);
   const goal = earlier[0] ?? request;
   const checkpoint: SessionCheckpoint = {
