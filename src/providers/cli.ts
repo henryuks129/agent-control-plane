@@ -87,6 +87,7 @@ async function connect(agentId: string | undefined, again: boolean, deps: { run:
   if (opened.refused) return { output: `${agent.name}'s sign-in was not opened: ${opened.refused}`, exitCode: 1 };
 
   const after = await agentStatus(agent, deps.run);
+  if (after.cannotStart) return { output: `${agent.name} cannot be started: ${after.cannotStart}`, exitCode: 1 };
   if (after.signedIn === null) {
     return { output: `${agent.name} cannot report whether it is signed in. Try a run: acp run ${agent.id}${agent.readOnly ? '' : ' --edit'} "Say hi"`, exitCode: 0 };
   }
@@ -186,7 +187,9 @@ export async function runAgentsCommand(
       return {
         output: [
           ...(routeLine ? [routeLine] : []),
-          result.stoppedAfterMinutes
+          result.refused
+            ? `${result.agent} was not started: ${result.refused}`
+            : result.stoppedAfterMinutes
             ? `${result.agent} was stopped after ${result.stoppedAfterMinutes} minutes, before it finished.`
             : `${result.agent} finished (exit ${result.exitCode ?? 'none: it was stopped'}).`,
           `Worktree: ${result.worktree}`,

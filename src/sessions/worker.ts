@@ -130,7 +130,10 @@ async function work(store: SessionStore, session: Session, n: number, request: s
 
   let status: Exclude<SessionStatus, 'working'> = 'done';
   let reason: string | undefined;
-  if (result.missing) {
+  if (result.refused) {
+    status = 'needs you';
+    reason = `${agent.name} was not started: ${result.refused}`;
+  } else if (result.missing) {
     status = 'needs you';
     reason = `${agent.name} is not installed. To install it, run: ${agent.install}`;
   } else if (result.timedOut) {

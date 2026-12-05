@@ -44,6 +44,8 @@ export interface RunInput {
 }
 
 export interface RunResult {
+  /** Why ACP refused to start the agent (an unsafe Windows path), when it did. */
+  refused?: string;
   agent: string;
   worktree: string;
   branch: string;
@@ -152,7 +154,11 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
   }
 
   let hint: string | undefined;
-  if (result.timedOut) {
+  // A refused start never ran: its reason is the whole story, so no hint
+  // about time limits or models is added.
+  if (result.refused) {
+    hint = undefined;
+  } else if (result.timedOut) {
     // Being stopped is not a failure of the model. Whatever the agent wrote
     // before it was stopped is still in the worktree for the user to judge.
     hint = `Its work so far is kept in the worktree. To give a run longer, add --timeout <minutes>.`;
@@ -166,6 +172,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
 
   return {
     hint,
+    ...(result.refused ? { refused: result.refused } : {}),
     agent: agent.name,
     worktree,
     branch: `acp/${input.runId}`,

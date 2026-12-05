@@ -295,6 +295,7 @@ test('a failed turn, a refused sign-in and a timeout each leave the session need
     [ok('', 1), /exited with code 1/],
     [{ code: 1, stdout: '', stderr: 'API Error: 401 token has been revoked', missing: false }, /sign-in was refused.*acp connect codex --again/],
     [{ code: null, stdout: '', stderr: '', missing: false, timedOut: true }, /ran out of time after 15 minutes/],
+    [{ code: null, stdout: '', stderr: 'The argument "C:\\work!" cannot be passed safely.', missing: false, refused: 'The argument "C:\\work!" cannot be passed safely.' }, /Codex was not started: The argument .*cannot be passed safely/],
   ] as const) {
     const project = tempProject();
     const { run } = fakeAgents({ reply: () => result });

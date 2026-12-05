@@ -176,3 +176,33 @@ test('acp connect fails when ACP refuses to open the sign-in', async () => {
   assert.equal(signIn.exitCode, 1);
   assert.match(signIn.output, /cannot be started safely/);
 });
+
+test('a run whose own start is refused says why, not that the agent finished', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-refused-run-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-q', '--allow-empty', '-m', 'init');
+  // The probes pass; only the run's own arguments (its worktree path) are refused.
+  const run: CommandRunner = async (_binary, args) => args[0] === '--version'
+    ? { code: 0, stdout: '0.1.0\n', stderr: '', missing: false }
+    : { code: null, stdout: '', stderr: 'unsafe worktree path', missing: false, refused: 'unsafe worktree path' };
+  const where = { root, worktreeDir: path.join(root, 'w'), dataDir: root };
+  const result = await runAgent({ ...where, agentId: 'gemini', request: 'x', mode: 'ask', files: [], runId: 'r1' }, { run });
+  assert.equal(result.refused, 'unsafe worktree path');
+  const shown = await runAgentsCommand('agents:run', ['gemini', 'x'], where, { run });
+  assert.equal(shown.exitCode, 1);
+  assert.match(shown.output, /Gemini CLI was not started: unsafe worktree path/);
+  assert.doesNotMatch(shown.output, /finished|--model/);
+});
+
+test('acp connect fails when the tool becomes refused after its sign-in opened', async () => {
+  const where = { root: process.cwd(), worktreeDir: process.cwd(), dataDir: process.cwd() };
+  let opened = false;
+  const run: CommandRunner = async () => opened
+    ? { code: null, stdout: '', stderr: 'unsafe', missing: false, refused: 'unsafe' }
+    : { code: 0, stdout: '0.1.0\n', stderr: '', missing: false };
+  const interactive = async () => { opened = true; return { code: 0, missing: false }; };
+  const result = await runAgentsCommand('agents:connect', ['gemini'], where, { run, interactive });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.output, /cannot be started: unsafe/);
+});
