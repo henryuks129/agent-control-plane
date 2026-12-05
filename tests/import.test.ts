@@ -391,7 +391,8 @@ test('a linked skill is copied into a worktree as real files, without credential
   const source = path.join(home, '.claude/skills/review-helper');
   // Added after the import: a link is live, so attaching must check again.
   write(path.join(source, '.env'), 'X=1\n');
-  fs.symlinkSync(path.join(home, '.codex'), path.join(source, 'elsewhere'));
+  // A junction, so the test runs on Windows accounts without the symlink privilege.
+  fs.symlinkSync(path.join(home, '.codex'), path.join(source, 'elsewhere'), 'junction');
   const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-worktree-'));
   execFileSync('git', ['init', '-q'], { cwd: worktree });
   const skill = loadProjectSkills(root).find(entry => entry.name === 'review-helper')!;
@@ -418,4 +419,61 @@ test('a skill that cannot be read is refused and the rest still import', { skip:
   } finally {
     fs.chmodSync(locked, 0o644);
   }
+});
+
+test('a skill whose skipped folders hold anything cannot be linked', () => {
+  const { home, root } = fixture();
+  const source = path.join(home, '.claude/skills/review-helper');
+  write(path.join(source, 'node_modules/.env'), 'X=1\n');
+  let report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /review-helper.*node_modules/);
+  fs.rmSync(path.join(source, 'node_modules'), { recursive: true });
+  fs.symlinkSync(path.join(home, '.codex'), path.join(source, 'node_modules'), 'junction');
+  report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /review-helper.*node_modules/);
+  // Copying still works and leaves it behind.
+  report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['claude:skill:review-helper']);
+  assert.equal(fs.existsSync(path.join(root, '.acp/skills/review-helper/node_modules')), false);
+});
+
+test('a replacement that fails part-way keeps the earlier import whole', (t) => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  const skill = path.join(root, '.acp/skills/standup/SKILL.md');
+  const before = fs.readFileSync(skill, 'utf8');
+  const realWrite = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', function (this: unknown, file: fs.PathOrFileDescriptor, ...rest: unknown[]) {
+    if (String(file).endsWith('SKILL.md')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    return (realWrite as (...args: unknown[]) => void).call(fs, file, ...rest);
+  });
+  const report = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  t.mock.restoreAll();
+  assert.match(report.refused.join('\n'), /standup.*disk full/);
+  assert.equal(fs.readFileSync(skill, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.acp/skills')), ['standup']);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(root, '.acp/imported.json'), 'utf8')).skills.standup);
+  // A staging folder left behind by a crash is never listed as a skill.
+  write(path.join(root, '.acp/skills/.standup.importing/SKILL.md'), '---\ndescription: x\n---\n');
+  assert.deepEqual(loadProjectSkills(root).map(entry => entry.name), ['standup']);
+});
+
+test('a skill copy into a worktree that fails leaves nothing a retry would mistake for the project\'s own', async (t) => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' });
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-worktree-'));
+  execFileSync('git', ['init', '-q'], { cwd: worktree });
+  const skill = loadProjectSkills(root).find(entry => entry.name === 'review-helper')!;
+  t.mock.method(fs, 'cpSync', (from: string, to: string) => {
+    fs.mkdirSync(to, { recursive: true });
+    fs.writeFileSync(path.join(to, 'SKILL.md'), 'half');
+    throw new Error('copy failed');
+  });
+  await assert.rejects(attachSkills(worktree, [skill]), /copy failed/);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(path.join(worktree, '.claude/skills/review-helper')), false);
+  const result = await attachSkills(worktree, [skill]);
+  assert.deepEqual(result.attached, ['review-helper']);
 });

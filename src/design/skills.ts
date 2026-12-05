@@ -73,7 +73,9 @@ export function loadProjectSkills(root: string): DesignSkill[] {
   if (!fs.existsSync(base)) return [];
   return fs.readdirSync(base, { withFileTypes: true })
     // `existsSync` follows links, so a skill linked in by `acp import --link` counts too.
-    .filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && fs.existsSync(path.join(base, entry.name, 'SKILL.md')))
+    // A name starting with a dot is never a skill: `acp import` builds a new
+    // skill in `.name.importing` and only then moves it into place.
+    .filter(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isSymbolicLink()) && fs.existsSync(path.join(base, entry.name, 'SKILL.md')))
     .map(entry => {
       const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(path.join(base, entry.name, 'SKILL.md'), 'utf8'))?.[1] ?? '';
       const field = (name: string) => new RegExp(`^${name}:\\s*(.+)$`, 'm').exec(header)?.[1].trim().replace(/^["']|["']$/g, '') ?? '';
@@ -163,8 +165,15 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
       // an edit there never reaches the original; the filter keeps out
       // credential files and links, as the import itself does.
       const source = fs.realpathSync(skill.dir ?? path.join(dir, skill.name));
-      fs.cpSync(source, target, { recursive: true, filter: skillFileFilter(source) });
-      fs.writeFileSync(path.join(target, MARKER), `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`);
+      // A copy that fails part-way would leave a folder with no marker, which a
+      // later run would take for the project's own skill and never repair.
+      try {
+        fs.cpSync(source, target, { recursive: true, filter: skillFileFilter(source) });
+        fs.writeFileSync(path.join(target, MARKER), `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`);
+      } catch (error) {
+        fs.rmSync(target, { recursive: true, force: true });
+        throw error;
+      }
     }
     ignore.push(...SKILL_FOLDERS.map(folder => `/${folder}/${skill.name}/`));
     attached.push(skill.name);

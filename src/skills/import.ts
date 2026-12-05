@@ -37,7 +37,7 @@ const MCP_FILE = '.acp/mcp.json';
 const BLOCK_START = '<!-- acp:imported -->';
 const BLOCK_END = '<!-- /acp:imported -->';
 
-const SKIPPED_FOLDER = new Set(['.git', 'node_modules', '.DS_Store']);
+const SKIPPED_FOLDER = new Set(['.git', 'node_modules']);
 const SCRIPT = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|ps1|bat|cmd|exe)$/i;
 const LICENCE = /^(?:licen[cs]e|copying)(?:\.[a-z]+)?$/i;
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -69,12 +69,15 @@ export function loadMcp(root: string): { [name: string]: CleanServer } {
   return readJson<{ servers?: { [name: string]: CleanServer } }>(path.join(root, MCP_FILE), {}).servers ?? {};
 }
 
-function filesIn(dir: string, links: string[], base = dir): string[] {
+// `skipped` and `links` collect what a copy leaves out, so link mode, which
+// cannot leave anything out, can refuse when either is not empty.
+function filesIn(dir: string, links: string[], skipped: string[], base = dir): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-    if (SKIPPED_FOLDER.has(entry.name)) return [];
     const full = path.join(dir, entry.name);
+    if (entry.name === '.DS_Store') return [];
+    if (SKIPPED_FOLDER.has(entry.name)) { skipped.push(path.relative(base, full)); return []; }
     if (entry.isSymbolicLink()) { links.push(path.relative(base, full)); return []; }
-    if (entry.isDirectory()) return filesIn(full, links, base);
+    if (entry.isDirectory()) return filesIn(full, links, skipped, base);
     return entry.isFile() ? [path.relative(base, full)] : [];
   });
 }
@@ -84,22 +87,23 @@ function looksLikeText(buffer: Buffer): boolean {
 }
 
 /** What a skill folder holds, and whether it can come in. */
-function inspectSkill(dir: string): { keep: string[]; left: string[]; links: string[]; scripts: string[]; secret?: string } {
+function inspectSkill(dir: string): { keep: string[]; left: string[]; links: string[]; skipped: string[]; scripts: string[]; secret?: string } {
   const keep: string[] = [];
   const left: string[] = [];
   const links: string[] = [];
+  const skipped: string[] = [];
   const scripts: string[] = [];
-  for (const file of filesIn(dir, links)) {
+  for (const file of filesIn(dir, links, skipped)) {
     if (CREDENTIAL_FILE.test(path.basename(file))) { left.push(file); continue; }
     const buffer = fs.readFileSync(path.join(dir, file));
     if (looksLikeText(buffer)) {
       const kinds = findSecrets(buffer.toString('utf8'));
-      if (kinds.length) return { keep, left, links, scripts, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
+      if (kinds.length) return { keep, left, links, skipped, scripts, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
     }
     if (SCRIPT.test(file) || file.split(path.sep)[0] === 'scripts') scripts.push(file);
     keep.push(file);
   }
-  return { keep, left, links, scripts };
+  return { keep, left, links, skipped, scripts };
 }
 
 function licenceOf(dir: string, files: string[], licenceDir?: string): { name: string; copyFrom?: string } {
@@ -126,6 +130,25 @@ function excludeFromGit(root: string, line: string) {
   fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
 }
 
+/**
+ * Builds the new skill in a staging folder next to `dest` and swaps it in
+ * only once it is whole. A failure part-way leaves the earlier import, and
+ * the record that describes it, exactly as they were.
+ */
+function replaceDir(dest: string, build: (staged: string) => void) {
+  const staged = path.join(path.dirname(dest), `.${path.basename(dest)}.importing`);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.rmSync(staged, { recursive: true, force: true });
+  try {
+    build(staged);
+  } catch (error) {
+    fs.rmSync(staged, { recursive: true, force: true });
+    throw error;
+  }
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.renameSync(staged, dest);
+}
+
 function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, report: ImportReport) {
   const dest = path.join(root, '.acp/skills', item.name);
   const source = item.path!;
@@ -136,40 +159,34 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
   }
   // A link shows the whole folder, so it cannot leave anything behind. A
   // skill with files a copy would skip has to be copied instead.
-  const hidden = [...check.left, ...check.links];
+  const hidden = [...check.left, ...check.links, ...check.skipped];
   if (mode === 'link' && hidden.length) {
     report.refused.push(`${item.id}: holds ${hidden.join(', ')}, which a link would show to agents. Not linked; import it without --link to copy it and leave those behind.`);
     return;
   }
   const licence = licenceOf(source, check.keep, item.licenceDir);
 
-  // Reading the source can still fail part-way (a file that cannot be read).
-  // Then nothing is left half-written, and the old copy's record goes too,
-  // because the old copy was removed first.
-  try {
-    fs.rmSync(dest, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+  replaceDir(dest, staged => {
     if (mode === 'link') {
       // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
-      fs.symlinkSync(source, dest, 'junction');
-      // The link points into this person's home folder, which no one else has,
-      // so it must never be committed.
-      // No trailing slash: Git sees a link as a file, and `name/` matches folders only.
-      excludeFromGit(root, `/.acp/skills/${item.name}`);
-      report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);
+      fs.symlinkSync(source, staged, 'junction');
     } else {
       for (const file of check.keep) {
-        fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
-        fs.copyFileSync(path.join(source, file), path.join(dest, file));
+        fs.mkdirSync(path.dirname(path.join(staged, file)), { recursive: true });
+        fs.copyFileSync(path.join(source, file), path.join(staged, file));
       }
-      if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(dest, path.basename(licence.copyFrom)));
+      if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(staged, path.basename(licence.copyFrom)));
     }
-  } catch (error) {
-    fs.rmSync(dest, { recursive: true, force: true });
-    delete record.skills[item.name];
-    throw error;
+  });
+  if (mode === 'link') {
+    // The link points into this person's home folder, which no one else has,
+    // so it must never be committed. No trailing slash: Git sees a link as a
+    // file, and `name/` matches folders only.
+    excludeFromGit(root, `/.acp/skills/${item.name}`);
+    report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);
   }
   if (check.left.length) report.notes.push(`${item.name}: left behind ${check.left.join(', ')}, because files like these hold credentials.`);
+  if (check.skipped.length) report.notes.push(`${item.name}: left behind ${check.skipped.join(', ')}.`);
   if (check.links.length) report.notes.push(`${item.name}: left behind the links ${check.links.join(', ')}, because a link can point anywhere on this computer.`);
   if (check.scripts.length) report.notes.push(`${item.name}: includes scripts (${check.scripts.join(', ')}). An agent that follows this skill may run them, so read them before committing.`);
   if (!licence.name) report.notes.push(`${item.name}: no licence found. Check you may share it before committing .acp/skills/${item.name}.`);
@@ -188,10 +205,10 @@ function importCommand(item: FoundItem, root: string, record: Record, report: Im
   // Only the name and description carry over. The other fields (allowed
   // tools, model, agent) mean something to one agent only.
   const description = (meta.field('description') || item.summary || `The ${item.name} command.`).replace(/\n/g, ' ');
-  const dest = path.join(root, '.acp/skills', item.name);
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.mkdirSync(dest, { recursive: true });
-  fs.writeFileSync(path.join(dest, 'SKILL.md'), `---\nname: ${item.name}\ndescription: ${description}\n---\n\n${meta.body.replace(/^\s+/, '')}`);
+  replaceDir(path.join(root, '.acp/skills', item.name), staged => {
+    fs.mkdirSync(staged, { recursive: true });
+    fs.writeFileSync(path.join(staged, 'SKILL.md'), `---\nname: ${item.name}\ndescription: ${description}\n---\n\n${meta.body.replace(/^\s+/, '')}`);
+  });
   if (/\$(?:ARGUMENTS|\d)/.test(meta.body)) report.notes.push(`${item.name}: uses $ARGUMENTS or $1-style placeholders. An agent that does not fill them in reads them as text.`);
   record.skills[item.name] = { id: item.id, from: item.from, summary: description, mode: 'copy', licence: 'your own command' };
   report.imported.push(item.id);
