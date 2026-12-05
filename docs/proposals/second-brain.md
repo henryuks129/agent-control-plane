@@ -92,8 +92,11 @@ rebuildable index.
 **Option C: acp-managed backup** to a target the person sets (a private Git
 remote, a second disk, or a later hosted service), covering notes, acp's
 data directory (`.data/` unless `ACP_DATA_DIR` names another folder, see
-`src/core/config.ts:82`: chats, runs, the SQLite database, the user layer)
-and each project's `.acp/local/`
+`src/core/config.ts:82`: chats, runs, the SQLite database, the user layer),
+the artifacts folder (`.data/artifacts` unless `ACP_ARTIFACTS_DIR` names
+another; it does not move with `ACP_DATA_DIR`, see `src/core/config.ts:84`:
+agent reports, test output, patches, generated images) and each project's
+`.acp/local/`
 (checkpoints in `.acp/local/checkpoints/`, proposed rules in
 `.acp/local/proposals/`), which Git ignores.
 - Answers the wiped-computer risk for everything, not just notes.
