@@ -9,8 +9,16 @@
 //   POST /api/sessions/:session/stop            stop it
 //
 // `:session` is a session's id or its name.
+//
+// Every route, reading as well as writing, needs `Authorization: Bearer
+// <token>`: sessions hold requests, agent output and worktree paths, and any
+// program on the computer can reach a local port. The token is in
+// `api-token` in ACP's data folder, or is set with ACP_API_TOKEN.
 
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
 import type http from 'node:http';
+import path from 'node:path';
 // Writes are checked by writeRefusal (src/cli/guard.ts): JSON only, never from another site.
 import { writeRefusal } from '../cli/guard.js';
 import { listSessions, readOutput, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
@@ -42,12 +50,53 @@ function statusFor(message: string): number {
   return 400;
 }
 
+const MIN_TOKEN = 20;
+
+/**
+ * The token callers of the sessions API must send. ACP_API_TOKEN when set;
+ * otherwise made once and kept in `api-token` in the data folder, readable
+ * only by the person who owns it.
+ */
+export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  const set = env.ACP_API_TOKEN?.trim();
+  if (set) {
+    if (set.length < MIN_TOKEN) throw new Error(`ACP_API_TOKEN must be at least ${MIN_TOKEN} characters.`);
+    return set;
+  }
+  const file = path.join(dataDir, 'api-token');
+  fs.mkdirSync(dataDir, { recursive: true });
+  try {
+    // 'wx': two processes starting at once cannot each write their own.
+    fs.writeFileSync(file, `${randomBytes(32).toString('base64url')}\n`, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  const token = fs.readFileSync(file, 'utf8').trim();
+  if (token.length < MIN_TOKEN) throw new Error(`The API token in ${file} is shorter than ${MIN_TOKEN} characters. Delete the file and ACP makes a new one.`);
+  return token;
+}
+
+function holdsToken(request: http.IncomingMessage, token: string): boolean {
+  const given = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? '')?.[1];
+  if (!given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /** Returns a handler that answers the session routes and returns false for any other path. */
-export function createSessionsApi(where: Where, deps: SessionDeps, trusted: Set<string> = new Set()) {
+export function createSessionsApi(where: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string> }) {
+  const trusted = options.trusted ?? new Set<string>();
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if (parts[0] !== 'api' || parts[1] !== 'sessions' || parts.length > 4) return false;
     const [, , ref, action] = parts;
+
+    if (!holdsToken(request, options.token)) {
+      response.setHeader('www-authenticate', 'Bearer');
+      json(response, 401, { error: `The sessions API needs Authorization: Bearer <token>. The token is in ${path.join(where.dataDir, 'api-token')}, or set it with ACP_API_TOKEN.` });
+      return true;
+    }
 
     try {
       if (request.method === 'GET') {

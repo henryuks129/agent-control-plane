@@ -176,30 +176,43 @@ export class SessionStore {
     this.db.prepare('UPDATE sessions SET agent_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, new Date().toISOString(), id);
   }
 
+  /** True while turn `n` has not ended. Only one turn is open at a time, so it is also the latest. */
+  turnOpen(id: string, n: number): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM session_turns WHERE session_id=? AND n=? AND ended_at IS NULL').get(id, n));
+  }
+
   /**
-   * Records how a turn ended. The session's status changes only if it is
-   * still working: a session the person stopped stays stopped even when its
-   * agent finishes a moment later.
+   * Ends the open turn (turn `n` only, when given) with `outcome`, and the
+   * session's status with it. Nothing changes when that turn has already
+   * ended: a worker from an earlier turn that finishes late, after a stop and
+   * a follow-up, must not change the newer turn.
    */
-  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }) {
+  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint): boolean {
     const now = new Date().toISOString();
-    this.locked(() => {
-      this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, end.exitCode, end.status, id, n);
-      this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(end.status, end.reason ?? null, now, id);
-      this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(end.checkpoint), now, id);
+    return this.locked(() => {
+      const ended = n === undefined
+        ? this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(now, exitCode, outcome, id)
+        : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);
+      if (Number(ended.changes) === 0) return false;
+      this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(outcome, reason, now, id);
+      if (checkpoint) this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(checkpoint), now, id);
+      return true;
     });
   }
 
-  /** Marks a working session as needing the person, for example when its worker died. */
-  needsYou(id: string, reason: string) {
-    this.db.prepare("UPDATE sessions SET status='needs you',reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(reason, new Date().toISOString(), id);
-    this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='needs you' WHERE session_id=? AND ended_at IS NULL").run(new Date().toISOString(), id);
+  /** Records how turn `n` ended, unless it has already ended (it was stopped). */
+  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }): boolean {
+    return this.endTurn(id, n, end.status, end.reason ?? null, end.exitCode, end.checkpoint);
   }
 
-  stop(id: string) {
-    const now = new Date().toISOString();
-    this.db.prepare("UPDATE sessions SET status='stopped',reason=NULL,pid=NULL,updated_at=? WHERE id=?").run(now, id);
-    this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='stopped' WHERE session_id=? AND ended_at IS NULL").run(now, id);
+  /** Marks a working session as needing the person, for example when its worker died. `n`: only if that turn is still open. */
+  needsYou(id: string, reason: string, n?: number) {
+    this.endTurn(id, n, 'needs you', reason, null);
+  }
+
+  /** `n`: only if that turn is still open. */
+  stop(id: string, n?: number) {
+    this.endTurn(id, n, 'stopped', null, null);
   }
 }
 

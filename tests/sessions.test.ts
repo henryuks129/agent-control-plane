@@ -4,14 +4,15 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { resolveCommand } from '../src/cli/command.js';
 import { runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
 import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
-import { createSessionsApi } from '../src/sessions/api.js';
+import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
-import { runSessionsCommand } from '../src/sessions/cli.js';
+import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
+import { realSessionDeps } from '../src/sessions/process.js';
 import { followSession, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn } from '../src/sessions/worker.js';
@@ -97,6 +98,8 @@ function fakeDeps(run: CommandRunner, overrides: Partial<SessionDeps> = {}) {
     run,
     startWorker: id => { started.push(id); const next = ++pid; alive.add(next); return next; },
     stopProcess: target => { stopped.push(target); alive.delete(target); },
+    pollMs: 1,
+    stopGraceMs: 20,
     isAlive: target => alive.has(target),
     ...overrides,
   };
@@ -404,8 +407,11 @@ test('acp new, sessions, send and stop', async () => {
 
 // ---- The server API ----
 
+const TOKEN = 'test-token-0123456789';
+const authorised = { authorization: `Bearer ${TOKEN}` };
+
 async function withApi(project: ReturnType<typeof tempProject>, deps: SessionDeps, body: (base: string) => Promise<void>) {
-  const api = createSessionsApi(where(project), deps);
+  const api = createSessionsApi(where(project), deps, { token: TOKEN });
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
@@ -420,29 +426,30 @@ test('the API lists, starts, shows, follows and stops sessions as JSON', async (
   const { run } = fakeAgents();
   const { deps } = fakeDeps(run);
   await withApi(project, deps, async base => {
-    const post = (url: string, body: unknown) => fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const post = (url: string, body: unknown) => fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json', ...authorised }, body: JSON.stringify(body) });
+    const get = (url: string) => fetch(base + url, { headers: authorised });
     const created = await post('/api/sessions', { agent: 'codex', request: 'Fix the login', name: 'login' });
     assert.equal(created.status, 201);
     const session = await created.json() as { id: string; status: string };
     assert.equal(session.status, 'working');
 
     await runTurn({ dataDir: project.dataDir }, session.id, { run });
-    const list = await (await fetch(`${base}/api/sessions`)).json() as { sessions: Array<{ name: string; status: string }> };
+    const list = await (await get(`/api/sessions`)).json() as { sessions: Array<{ name: string; status: string }> };
     assert.deepEqual(list.sessions.map(item => [item.name, item.status]), [['login', 'done']]);
 
-    const one = await (await fetch(`${base}/api/sessions/login`)).json() as { turns: unknown[]; checkpoint: { goal: string } };
+    const one = await (await get(`/api/sessions/login`)).json() as { turns: unknown[]; checkpoint: { goal: string } };
     assert.equal(one.turns.length, 1);
     assert.equal(one.checkpoint.goal, 'Fix the login');
 
-    const output = await (await fetch(`${base}/api/sessions/login/output?from=0`)).json() as { text: string; next: number };
+    const output = await (await get(`/api/sessions/login/output?from=0`)).json() as { text: string; next: number };
     assert.match(output.text, /answer to: Fix the login/);
-    const rest = await (await fetch(`${base}/api/sessions/login/output?from=${output.next}`)).json() as { text: string };
+    const rest = await (await get(`/api/sessions/login/output?from=${output.next}`)).json() as { text: string };
     assert.equal(rest.text, '');
 
     assert.equal((await post('/api/sessions/login/messages', { text: 'more' })).status, 200);
     const stopped = await (await post('/api/sessions/login/stop', {})).json() as { status: string };
     assert.equal(stopped.status, 'stopped');
-    assert.equal((await fetch(`${base}/api/sessions/nobody`)).status, 404);
+    assert.equal((await get(`/api/sessions/nobody`)).status, 404);
   });
 });
 
@@ -450,9 +457,9 @@ test('the API will not start an agent for another website or a form post', async
   const project = tempProject();
   const { deps, started } = fakeDeps(fakeAgents().run);
   await withApi(project, deps, async base => {
-    const form = await fetch(`${base}/api/sessions`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ agent: 'codex', request: 'x' }) });
+    const form = await fetch(`${base}/api/sessions`, { method: 'POST', headers: { 'content-type': 'text/plain', ...authorised }, body: JSON.stringify({ agent: 'codex', request: 'x' }) });
     assert.equal(form.status, 415);
-    const foreign = await fetch(`${base}/api/sessions`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: JSON.stringify({ agent: 'codex', request: 'x' }) });
+    const foreign = await fetch(`${base}/api/sessions`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example', ...authorised }, body: JSON.stringify({ agent: 'codex', request: 'x' }) });
     assert.equal(foreign.status, 403);
     assert.deepEqual(started, []);
   });
@@ -467,4 +474,156 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
     /Sessions work with claude, codex, opencode for now\. Use acp run gemini/,
   );
   assert.equal(calls.length, 0);
+});
+
+
+// ---- Review findings: who may use the API ----
+
+test('the API answers only a caller holding the token, for reading as well as writing', async () => {
+  const project = tempProject();
+  const { deps, started } = fakeDeps(fakeAgents().run);
+  await withApi(project, deps, async base => {
+    assert.equal((await fetch(`${base}/api/sessions`)).status, 401);
+    assert.equal((await fetch(`${base}/api/sessions`, { headers: { authorization: 'Bearer wrong' } })).status, 401);
+    const post = await fetch(`${base}/api/sessions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent: 'codex', request: 'x' }) });
+    assert.equal(post.status, 401);
+    assert.deepEqual(started, []);
+    assert.equal((await fetch(`${base}/api/sessions`, { headers: authorised })).status, 200);
+  });
+});
+
+test('the API token is made once, kept private in the data folder, and can be set instead', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
+  const first = apiToken(dataDir, {});
+  assert.match(first, /^[A-Za-z0-9_-]{40,}$/);
+  assert.equal(apiToken(dataDir, {}), first, 'the same token every time');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dataDir, 'api-token')).mode & 0o777, 0o600);
+  assert.equal(apiToken(dataDir, { ACP_API_TOKEN: 'from-the-environment-0123' }), 'from-the-environment-0123');
+  assert.throws(() => apiToken(dataDir, { ACP_API_TOKEN: 'short' }), /at least 20/);
+});
+
+// ---- Review findings: a turn ends only when its agent has ended ----
+
+test('stop waits until the worker and its agent have exited, forcing them if they ignore the first request', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const forced: boolean[] = [];
+  const alive = new Set<number>();
+  const { deps } = fakeDeps(run, {
+    startWorker: () => { alive.add(7); return 7; },
+    isAlive: pid => alive.has(pid),
+    // Ignores the polite request; only the forced one ends it.
+    stopProcess: (pid, force) => { forced.push(Boolean(force)); if (force) alive.delete(pid); },
+  });
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const after = await stopSession(where(project), session.name, deps);
+  assert.deepEqual(forced, [false, true]);
+  assert.equal(after.status, 'stopped');
+});
+
+test('a stop that cannot be confirmed leaves the session working, so no follow-up can take its worktree', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run, { startWorker: () => 8, isAlive: () => true, stopProcess: () => {} });
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await assert.rejects(stopSession(where(project), session.name, deps), /could not confirm/);
+  const after = new SessionStore(project.dataDir).get(session.id)!;
+  assert.equal(after.status, 'working');
+  assert.equal(after.pid, 8);
+  await assert.rejects(sendFollowUp(where(project), session.name, 'more', deps), /still working/);
+});
+
+test("an old turn's worker finishing late never changes a newer turn", async () => {
+  const project = tempProject();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { run } = fakeAgents({ reply: async call => { if (call.input?.includes('first')) await gate; } });
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'first', mode: 'ask' }, deps);
+  const old = runTurn({ dataDir: project.dataDir }, session.id, { run });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  await stopSession(where(project), session.name, deps); // the stand-in worker is confirmed gone
+  await sendFollowUp(where(project), session.name, 'second', deps);
+  release();
+  await old;
+  const store = new SessionStore(project.dataDir);
+  const after = store.get(session.id)!;
+  assert.equal(after.status, 'working', 'turn 2 is still the one working');
+  assert.equal(after.checkpoint, undefined, 'turn 1 wrote no checkpoint over turn 2');
+  assert.deepEqual(store.turns(session.id).map(turn => [turn.n, turn.outcome]), [[1, 'stopped'], [2, undefined]]);
+});
+
+test('after a timeout the turn ends only once the agent has exited; until then the session stays working', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents({ reply: () => ({ code: null, stdout: '', stderr: '', missing: false, timedOut: true }) });
+  const { deps } = fakeDeps(run);
+  let confirm!: (gone: boolean) => void;
+  const settled = new Promise<boolean>(resolve => { confirm = resolve; });
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const turn = runTurn({ dataDir: project.dataDir }, session.id, { run, settle: () => settled });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(new SessionStore(project.dataDir).get(session.id)!.status, 'working');
+  confirm(true);
+  await turn;
+  assert.equal(new SessionStore(project.dataDir).get(session.id)!.status, 'needs you');
+});
+
+test('when the agent cannot be confirmed gone, the worker leaves the session working for the next check', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents({ reply: () => ({ code: null, stdout: '', stderr: '', missing: false, timedOut: true }) });
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle: async () => false });
+  const store = new SessionStore(project.dataDir);
+  assert.equal(store.get(session.id)!.status, 'working');
+  assert.equal(store.turns(session.id)[0].endedAt, undefined);
+});
+
+test('a worker counts as running while anything it started is still running', { skip: process.platform === 'win32' }, async () => {
+  const project = tempProject();
+  const real = realSessionDeps({ root: project.root, dataDir: project.dataDir });
+  // A leader that starts a long-lived child in its own group, then exits.
+  const leader = spawn(process.execPath, ['-e', "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});setTimeout(()=>process.exit(0),200)"], { detached: true, stdio: 'ignore' });
+  const pid = leader.pid!;
+  await new Promise(resolve => leader.on('exit', resolve));
+  assert.equal(real.isAlive(pid), true, 'the leader is gone but its child is not');
+  real.stopProcess(pid, true);
+  for (let waited = 0; real.isAlive(pid) && waited < 3000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(real.isAlive(pid), false);
+});
+
+// ---- Review findings: a worker that cannot start ----
+
+test('a worker that throws while starting leaves the session needing you, with its worktree', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run, { startWorker: () => { throw new Error('EMFILE: too many open files'); } });
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  assert.equal(session.status, 'needs you');
+  assert.match(session.reason!, /could not start its background worker: EMFILE/);
+  assert.ok(fs.existsSync(session.worktree));
+  assert.deepEqual(new SessionStore(project.dataDir).working(), []);
+});
+
+test('new and send say so when the worker did not start, instead of printing how to follow it', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run, { startWorker: () => undefined });
+  const cmd = (command: string, ...args: string[]) => runSessionsCommand(command, args, where(project), { ...deps, write: () => {} });
+  const started = await cmd('sessions:new', 'codex', '--name', 'login', 'Fix it');
+  assert.equal(started.exitCode, 1);
+  assert.match(started.output, /login could not start: ACP could not start its background worker/);
+  assert.doesNotMatch(started.output, /acp follow/);
+  const sent = await cmd('sessions:send', 'login', 'again');
+  assert.equal(sent.exitCode, 1);
+  assert.doesNotMatch(sent.output, /Sent to|acp follow/);
+  assert.match(sent.output, /could not start/);
+});
+
+// ---- Review findings: the review command ----
+
+test('the review command keeps a path with spaces whole and compares with where the session began', () => {
+  const session = { worktree: "/home/person/My Project/worktrees/session-s-1", base: 'abc123' } as Parameters<typeof reviewCommand>[0];
+  assert.equal(reviewCommand(session, 'darwin'), "git -C '/home/person/My Project/worktrees/session-s-1' diff abc123");
+  assert.equal(reviewCommand({ ...session, worktree: "/it's/here" }, 'linux'), "git -C '/it'\\''s/here' diff abc123");
+  assert.equal(reviewCommand({ ...session, worktree: 'C:\\Users\\A B\\w' }, 'win32'), 'git -C "C:\\Users\\A B\\w" diff abc123');
 });
