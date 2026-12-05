@@ -431,3 +431,18 @@ test('routing still reads a store that an interrupted write left with a journal 
   db.close();
   assert.equal(storedUsage(crashed, () => NOW).remainingCapacity('codex'), 0.6);
 });
+
+test('routing creates no store even if the file goes away while it is being opened', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const dataDir = tempDir();
+  // Stands in for a file removed between a check and the open: whatever is
+  // checked first, the open itself must not create the file.
+  const realExists = fs.existsSync;
+  fs.existsSync = () => true;
+  try {
+    assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  } finally {
+    fs.existsSync = realExists;
+  }
+  assert.deepEqual(fs.readdirSync(dataDir), []);
+});

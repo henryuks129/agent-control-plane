@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type { UsageReading } from './readings.js';
 
 // History is kept so a planner can see how fast a window fills. A month is
@@ -24,14 +25,17 @@ export class UsageLedger {
   // as routing before every run and `acp run --why`: no folder, file or table
   // is created and nothing is pruned. It throws when there is no store yet;
   // readings past the kept month are still left out by `latest`.
-  // The file is not opened with SQLite's own read-only flag: a write that was
-  // cut off leaves a journal that only a writable connection can roll back,
-  // and a read-only one would fail and make every plan look unknown.
+  // The file is opened read-write but never created (SQLite's `mode=rw`), in
+  // one step, so a file removed just before the open is not made again.
+  // SQLite's read-only flag is not used: a write that was cut off leaves a
+  // journal that only a writable connection can roll back, and a read-only
+  // one would fail and make every plan look unknown.
   constructor(dataDir: string, private now: () => Date = () => new Date(), options: { lookup?: boolean } = {}) {
     const file = path.join(dataDir, 'acp.sqlite');
     if (options.lookup) {
-      if (!fs.existsSync(file)) throw new Error(`No usage store at ${file}`);
-      this.db = new DatabaseSync(file);
+      const existing = pathToFileURL(path.resolve(file));
+      existing.searchParams.set('mode', 'rw');
+      this.db = new DatabaseSync(existing);
       return;
     }
     fs.mkdirSync(dataDir, { recursive: true });
