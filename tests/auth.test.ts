@@ -265,8 +265,10 @@ test('a copy of the database run at another address keeps its own sign-in cookie
 test('expired sign-ins are pruned, not read on every start', () => withStore(store => {
   const past = new Date(Date.now() - 60_000).toISOString();
   const future = new Date(Date.now() + 60_000).toISOString();
-  for (let i = 0; i < 50; i++) store.saveOAuthState({ state: `old${i}`, returnTo: '/app', createdAt: past, expiresAt: past });
-  store.saveOAuthState({ state: 'live', returnTo: '/app', createdAt: past, expiresAt: future });
+  // Seeded directly: saving a state prunes too, and this checks the listing alone.
+  const db = (store as unknown as { db: { prepare(sql: string): { run(...values: string[]): void } } }).db;
+  for (let i = 0; i < 50; i++) db.prepare('INSERT INTO oauth_states(state,return_to,expires_at,created_at) VALUES(?,?,?,?)').run(`old${i}`, '/app', past, past);
+  db.prepare('INSERT INTO oauth_states(state,return_to,expires_at,created_at) VALUES(?,?,?,?)').run('live', '/app', future, past);
   assert.deepEqual(store.pendingOAuthStates(), ['live']);
   const rows = (store as unknown as { db: { prepare(sql: string): { get(): { n: number } } } }).db.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n;
   assert.equal(rows, 1, 'expired sign-ins are deleted');
@@ -275,4 +277,11 @@ test('expired sign-ins are pruned, not read on every start', () => withStore(sto
   store.saveOAuthState({ state: 'next', returnTo: '/app', createdAt: past, expiresAt: future });
   assert.deepEqual(['old-again', 'next'].map(state => store.oauthStatePending(state)), [false, true]);
   assert.equal((store as unknown as { db: { prepare(sql: string): { get(): { n: number } } } }).db.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n, 2);
+}));
+
+test('the number of sign-ins waiting at once is capped for the whole ACP', () => withStore(store => {
+  const auth = new GithubAuth(store, config, github);
+  for (let i = 0; i < 1000; i++) auth.begin('/app');
+  assert.throws(() => auth.begin('/app'), /Too many GitHub sign-ins are waiting/);
+  assert.equal(store.pendingOAuthStates().length, 1000);
 }));
