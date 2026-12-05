@@ -375,3 +375,40 @@ test('routing gets the stored readings as a share from 0 to 1, or nothing when u
   // A data folder that cannot be opened is "not known", never a crash in the middle of routing.
   assert.equal(storedUsage(path.join(dataDir, 'acp.sqlite', 'no'), () => NOW).remainingCapacity('codex'), undefined);
 });
+
+// Routing asks before every run and for every --why, so its lookup must leave
+// the store exactly as it found it.
+
+test('routing reads usage without creating the data folder or the database', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const dataDir = path.join(tempDir(), 'not-yet');
+  assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  assert.equal(fs.existsSync(dataDir), false);
+  const empty = tempDir();
+  assert.equal(storedUsage(empty, () => NOW).remainingCapacity('codex'), undefined);
+  assert.deepEqual(fs.readdirSync(empty), []);
+});
+
+test('routing reads usage without deleting readings or adding the usage table', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  const then = new Date(NOW.getTime() - 40 * 86_400_000);
+  const ledger = new UsageLedger(dataDir, () => then);
+  ledger.save([reading({ checkedAt: then.toISOString() })]);
+  ledger.close();
+  // Past the kept month, so not used for routing, but only `acp usage` may remove it.
+  assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  const db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM agent_usage').get() as { n: number }).n, 1);
+  db.close();
+
+  const other = tempDir();
+  const store = new DatabaseSync(path.join(other, 'acp.sqlite'));
+  store.exec('CREATE TABLE tasks (id TEXT)');
+  store.close();
+  assert.equal(storedUsage(other, () => NOW).remainingCapacity('codex'), undefined);
+  const check = new DatabaseSync(path.join(other, 'acp.sqlite'));
+  assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name = 'agent_usage'").get(), undefined);
+  check.close();
+});

@@ -65,14 +65,23 @@ export function remainingCapacity(agentId: string, where: { dataDir: string; now
 /**
  * The stored readings in the shape routing asks for (`src/routing/usage.ts`):
  * the share of the tightest window still free, from 0 to 1, or undefined
- * when the agent has reported nothing. Reads only; starts no tool.
+ * when the agent has reported nothing. Reads only; starts no tool, and
+ * changes nothing in the store.
  */
 export function storedUsage(dataDir: string, now: () => Date = () => new Date()): UsageSource {
   return {
     remainingCapacity(agentId) {
       try {
-        const left = remainingCapacity(agentId, { dataDir, now: now() }).remainingPercent;
-        return left === null ? undefined : left / 100;
+        // Read-only: routing runs before every run and for every --why, and
+        // must not create the store or prune it. `acp usage` keeps it tidy.
+        const when = now();
+        const ledger = new UsageLedger(dataDir, () => when, { readOnly: true });
+        try {
+          const left = capacityFrom(agentId, ledger.latest(agentId), when).remainingPercent;
+          return left === null ? undefined : left / 100;
+        } finally {
+          ledger.close();
+        }
       } catch {
         // An unreadable store means "not known": routing must still choose.
         return undefined;
