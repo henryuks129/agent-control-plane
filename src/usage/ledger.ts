@@ -30,7 +30,7 @@ export class UsageLedger {
   // readings: the caller's `now`, not whatever day the code happens to run.
   // A reader (`mode: 'read'`) opens the file read-only and never creates the
   // file, the table or its index: reads must not write.
-  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { mode?: 'read' | 'write' } = {}) {
+  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { mode?: 'read' | 'write'; lockWaitMs?: number } = {}) {
     const file = path.join(dataDir, 'acp.sqlite');
     this.reader = options.mode === 'read';
     if (this.reader) {
@@ -44,8 +44,9 @@ export class UsageLedger {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(file);
     // Store and the status-line command open the same file; wait for their
-    // lock rather than fail with SQLITE_BUSY.
-    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    // lock rather than fail with SQLITE_BUSY. A caller on the UI server's
+    // request thread passes a shorter wait.
+    this.db.exec(`PRAGMA busy_timeout = ${options.lockWaitMs ?? BUSY_TIMEOUT_MS}`);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agent_usage (id INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,window_name TEXT NOT NULL,window_minutes INTEGER NOT NULL,used REAL NOT NULL,limit_value REAL,unit TEXT NOT NULL,resets_at TEXT,source TEXT NOT NULL,origin TEXT NOT NULL,plan TEXT,checked_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_agent_usage ON agent_usage(agent_id,window_name,checked_at DESC);

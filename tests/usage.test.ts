@@ -510,3 +510,19 @@ test('the task store, which serves UI requests on one thread, waits only briefly
   assert.ok(timeout > 0 && timeout <= 500, `store timeout ${timeout}`);
   store.close();
 });
+
+test('a refresh run from the UI server gives up on a held lock quickly', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).close();
+  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  try {
+    const started = Date.now();
+    await assert.rejects(refreshUsage({ dataDir, codexHome: tempDir(), lockWaitMs: 250 }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW }), /locked|busy/i);
+    assert.ok(Date.now() - started < 2000, 'well under the 5 s writer wait');
+  } finally {
+    holder.exec('ROLLBACK');
+    holder.close();
+  }
+});
