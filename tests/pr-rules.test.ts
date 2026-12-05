@@ -206,3 +206,21 @@ test('labelVouch adds outside-feature to an outsider feature and only logs the c
   assert.deepEqual(await run('stranger', 'fix: crash', ['vouch:unvouched', 'outside-feature']), ['unlabel outside-feature']);
   assert.deepEqual(await run('alice', 'feat: new page'), ['label vouch:trusted']);
 });
+
+test('enforceOpenLimit leaves a pull request labelled keep-open alone', async () => {
+  const mine = [1, 2, 3, 4].map((number) => ({ number, user: { login: 'stranger' } }));
+  const lists = { team: new Set(['alice']), vouch: { vouched: new Set<string>(), denounced: new Set<string>() } };
+  const core = { info: () => undefined, warning: () => undefined };
+  const context = (labels: string[]) => ({
+    repo: { owner: 'o', repo: 'r' },
+    payload: { pull_request: { number: 4, user: { login: 'stranger' }, labels: labels.map((name) => ({ name })) } },
+  });
+
+  const kept = fakeGithub(mine);
+  await rules.enforceOpenLimit({ github: kept.github, context: context(['keep-open']), core, dryRun: false, lists });
+  assert.deepEqual(kept.writes, []);
+
+  const other = fakeGithub(mine);
+  await rules.enforceOpenLimit({ github: other.github, context: context(['bug']), core, dryRun: false, lists });
+  assert.deepEqual(other.writes, ['comment #4', 'close #4']);
+});

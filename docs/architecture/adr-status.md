@@ -1,7 +1,9 @@
 # ADR status: what is built, what is not
 
 An audit of every decision in `docs/decisions/ADR-0001` to `ADR-0008`
-against the code on `dev` at commit `0edb9e3`.
+against the code on `dev` at commit `0edb9e3`. Rows marked *Built after
+the audit* were updated when the release in pull request #33 shipped them;
+the rest still describe `0edb9e3`.
 
 How to read this page:
 
@@ -135,7 +137,7 @@ is working in this area.
 | §1 Connected agents: subscription, API, local | Partly built | Subscription: three CLIs, sign-in read without tokens: `src/providers/registry.ts:52-124`, tests "Claude Code signed in reports the plan and never the email or organisation" and others in `tests/providers.test.ts`. API: one client, `src/models/nvidia.ts` | No OpenAI-compatible or local-model client; no `kind` field; the fourth listed agent is not supported (onboarding session) |
 | §2 Orchestrator mode (0–2 orchestrators, discussion, capability assignment, `@agent`) | Not built | The task engine's fixed graph is the only planner: `src/core/planner.ts:4-15` | All of it |
 | §2 Parallel work, default 4 | Partly built | Task engine runs ready nodes in parallel when `strategy` is `parallel`/`swarm`: `src/agents/orchestrator.ts:104-105`; global limit 4: `src/core/config.ts:91` | Agent runner runs one request at a time; no serial merge queue |
-| §2 Plan limits drive routing | Not built | Usage table exists but nothing writes to it outside tests: `src/storage/db.ts:39, 92` | Per-agent usage readings (**usage-tracking** session) and routing on them (**task-routing** session) |
+| §2 Plan limits drive routing | Built after the audit | `acp usage` refreshes readings (`src/usage/cli.ts:88`) and stores them (`src/usage/ledger.ts:46`); routing skips plans with little left (`src/routing/route.ts:69, 89`); `agents:run` reads the stored readings (`src/cli/main.ts:31`) | — |
 | §3 Agent Exchange and deterministic `handoff.md`, readback guard | Not built | No `handoff` anywhere in `src/` | All of it |
 | §4 Memory storage choice (acp storage, folder, own database) | Partly built | Project and rule layers as files; user layer in acp's data folder: `src/memory/store.ts:3-6` | Folder or database choice; history log |
 | §4 Memory layers (brief, decisions, handoff, checkpoints, history) | Partly built | Brief = `.acp/knowledge.md`; checkpoints in two places (see Q8) | Decisions layer, `handoff.md`, history |
@@ -177,7 +179,7 @@ is working in this area.
 | 19 | Diff view, in-app PR review, review guides | Not built **(UI)** | — |
 | 20 | Vendor reviewers, lint rules, context budget, size labels, prompt evals | Not built | — |
 | 21 | Depth/exchange/loop/run/replan/tool-call limits, stop button | Not built | Stop button **(UI)** |
-| 22 | Plan usage windows used by routing | Not built | **usage-tracking**, **task-routing** |
+| 22 | Plan usage windows used by routing | Built after the audit | See §2 Plan limits under ADR-0007 |
 | 23 | Patch report shape | Partly | Pull request template only: `.github/pull_request_template.md` |
 
 ### Where ADR-0007 conflicts with the confirmed direction
@@ -213,7 +215,7 @@ is working in this area.
 | §9a Optional account | Not built; conflicts | GitHub OAuth sign-in is live in `acp start`: `src/cli/ui.ts:68-86`, `src/auth/github.ts`, tables `src/storage/db.ts:42-47`; test "GitHub auth is configuration-gated and encrypts credentials locally" | Q2, Q5 |
 | §9b One thread for chat and code, no mode switch | Not built **(UI)** | No thread model in `src/`. Agent runner has `ask`/`edit` modes: `src/providers/registry.ts:18` | Q9 (plan-first) |
 | §9b-1 Thread controls on task rows | Not built **(UI)** | Prototype only; test "the thread header holds a status line and no Stop, Resume or Review control" | — |
-| §9c Where plan usage comes from | Not built | — | **usage-tracking** |
+| §9c Where plan usage comes from | Built after the audit | Codex app server and Claude Code status line readings: `src/usage/` | — |
 | §9d Checkpoints stay | Built | SQLite checkpoints: `src/storage/db.ts:78-79`; file checkpoints: `src/memory/local.ts:86-103` | Timeline view **(UI)**; see Q8 |
 | §9e One acp server injected into every agent session | Partly | MCP server over stdio: `src/mcp/server.ts`; test "the mcp command speaks the protocol on standard output and nothing else" | Not attached to agents `acp run` starts (`src/providers/run.ts:122` passes no MCP configuration); no hand-off, activity or design-library tools |
 | §9f Memory = knowledge + task progress | Built | `src/memory/store.ts`, `src/memory/local.ts` | — |
@@ -373,8 +375,8 @@ Henry to agree the design.
 | 7 | Attach the MCP server to agents acp starts; add hand-off tool | 0008 §9e | — | — | |
 | 8 | Agent registry: `kind`, capabilities, fourth agent, OpenAI-compatible and local clients | 0007 #1, #2, #11 | 2 | agent-onboarding | |
 | 9 | Skills and plugins import; harness memory import (§9h) | 0007 §6, 0008 §9h | — | skills-import (skills; memory import not confirmed) | |
-| 10 | Per-agent plan usage readings | 0007 #22, 0008 §9c | 8 | usage-tracking | |
-| 11 | Task-size routing across plans | 0007 §2 | 8, 10 | task-routing | |
+| 10 | ~~Per-agent plan usage readings~~ Done | 0007 #22, 0008 §9c | 8 | usage-tracking | |
+| 11 | ~~Task-size routing across plans~~ Done | 0007 §2 | 8, 10 | task-routing | |
 | 12 | Several runs at once; serial merge queue with re-run checks | 0007 #15 | 4 | multi-session (runs; merge queue not confirmed) | |
 | 13 | Deterministic `handoff.md`, Agent Exchange, readback guard | 0007 #3, #4 | 5, 7 | — | |
 | 14 | Orchestrator mode, `@agent` | 0007 #5 | 11, 13 | — | |
