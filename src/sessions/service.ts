@@ -90,7 +90,9 @@ export async function projectOf(root: string): Promise<string> {
 function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
   for (const session of store.working()) {
     if (session.pid !== undefined && !deps.isAlive(session.pid)) {
-      store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again");
+      // A stop is waiting on this worker: it ended because it was asked to.
+      if (session.stopping === session.turns) store.stop(session.id, session.turns);
+      else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns);
     }
   }
 }
@@ -205,6 +207,9 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     reconcile(store, deps);
     const found = find(store, project, ref);
     if (found.status !== 'working') throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);
+    // Recorded before the wait: a check that finds the worker gone meanwhile,
+    // or the worker finishing on its own, ends this turn as stopped.
+    store.requestStop(found.id, found.turns);
     return found;
   });
   if (session.pid !== undefined) {

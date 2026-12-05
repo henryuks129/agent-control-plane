@@ -80,7 +80,9 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
     // left with an open, empty input can wait on it forever.
     // On Windows an npm-installed tool is a .cmd file, started through cmd.exe.
     const launch = launchFor(binary, args);
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    // ACP's own API token is for the person's tools, never for an agent.
+    const { ACP_API_TOKEN: _token, ...env } = process.env;
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let settled = false;

@@ -36,6 +36,8 @@ export interface Session {
   reason?: string;
   /** The background worker running the current turn. */
   pid?: number;
+  /** The turn a stop was asked for, while ACP waits for its worker to end. */
+  stopping?: number;
   createdAt: string;
   updatedAt: string;
   turns: number;
@@ -51,7 +53,7 @@ export interface Turn {
   outcome?: SessionStatus;
 }
 
-export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
+export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
 
 export class SessionStore {
   private db: DatabaseSync;
@@ -74,6 +76,9 @@ export class SessionStore {
         PRIMARY KEY(session_id, n)
       );
     `);
+    // Added after the first release of sessions: older files lack it.
+    const columns = (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(column => column.name);
+    if (!columns.includes('stopping')) this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER');
   }
 
   close() { this.db.close(); }
@@ -176,6 +181,11 @@ export class SessionStore {
     this.db.prepare('UPDATE sessions SET agent_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, new Date().toISOString(), id);
   }
 
+  /** Records that turn `n` is being stopped, so whoever ends it ends it as stopped. */
+  requestStop(id: string, n: number) {
+    this.db.prepare("UPDATE sessions SET stopping=? WHERE id=? AND status='working'").run(n, id);
+  }
+
   /** True while turn `n` has not ended. Only one turn is open at a time, so it is also the latest. */
   turnOpen(id: string, n: number): boolean {
     return Boolean(this.db.prepare('SELECT 1 FROM session_turns WHERE session_id=? AND n=? AND ended_at IS NULL').get(id, n));
@@ -233,6 +243,7 @@ function toSession(row: any): Session {
     status: row.status,
     reason: row.reason ?? undefined,
     pid: row.pid ?? undefined,
+    stopping: row.stopping ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     turns: Number(row.turns),

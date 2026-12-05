@@ -51,6 +51,14 @@ function statusFor(message: string): number {
 }
 
 const MIN_TOKEN = 20;
+// What holdsToken can read after "Bearer ": visible characters, no spaces.
+const TOKEN_FORMAT = /^[\x21-\x7E]+$/;
+
+function checkToken(token: string, where: string): string {
+  if (token.length < MIN_TOKEN) throw new Error(`${where} must be at least ${MIN_TOKEN} characters.`);
+  if (!TOKEN_FORMAT.test(token)) throw new Error(`${where} must be visible characters without spaces.`);
+  return token;
+}
 
 /**
  * The token callers of the sessions API must send. ACP_API_TOKEN when set;
@@ -59,21 +67,24 @@ const MIN_TOKEN = 20;
  */
 export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env): string {
   const set = env.ACP_API_TOKEN?.trim();
-  if (set) {
-    if (set.length < MIN_TOKEN) throw new Error(`ACP_API_TOKEN must be at least ${MIN_TOKEN} characters.`);
-    return set;
-  }
+  if (set) return checkToken(set, 'ACP_API_TOKEN');
   const file = path.join(dataDir, 'api-token');
-  fs.mkdirSync(dataDir, { recursive: true });
-  try {
-    // 'wx': two processes starting at once cannot each write their own.
-    fs.writeFileSync(file, `${randomBytes(32).toString('base64url')}\n`, { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+    // Written whole to a file of its own, then linked into place: another
+    // ACP never reads it half-written, and if two start at once the first
+    // link wins and the other reads that token.
+    const draft = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
+    try {
+      fs.writeFileSync(draft, `${randomBytes(32).toString('base64url')}\n`, { flag: 'wx', mode: 0o600 });
+      fs.linkSync(draft, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    } finally {
+      fs.rmSync(draft, { force: true });
+    }
   }
-  const token = fs.readFileSync(file, 'utf8').trim();
-  if (token.length < MIN_TOKEN) throw new Error(`The API token in ${file} is shorter than ${MIN_TOKEN} characters. Delete the file and ACP makes a new one.`);
-  return token;
+  return checkToken(fs.readFileSync(file, 'utf8').trim(), `The API token in ${file} (delete the file and ACP makes a new one)`);
 }
 
 function holdsToken(request: http.IncomingMessage, token: string): boolean {

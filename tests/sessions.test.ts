@@ -12,8 +12,8 @@ import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessio
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
-import { realSessionDeps } from '../src/sessions/process.js';
-import { followSession, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
+import { realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
+import { followSession, listSessions, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn } from '../src/sessions/worker.js';
 
@@ -626,4 +626,100 @@ test('the review command keeps a path with spaces whole and compares with where 
   assert.equal(reviewCommand(session, 'darwin'), "git -C '/home/person/My Project/worktrees/session-s-1' diff abc123");
   assert.equal(reviewCommand({ ...session, worktree: "/it's/here" }, 'linux'), "git -C '/it'\\''s/here' diff abc123");
   assert.equal(reviewCommand({ ...session, worktree: 'C:\\Users\\A B\\w' }, 'win32'), 'git -C "C:\\Users\\A B\\w" diff abc123');
+});
+
+// ---- Second review: tokens, process listings and stop intent ----
+
+test('a token the bearer check could never accept is refused, from the environment or the file', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
+  assert.throws(() => apiToken(dataDir, { ACP_API_TOKEN: 'abcdefghijklmnopqrst uv' }), /spaces|visible/);
+  fs.writeFileSync(path.join(dataDir, 'api-token'), 'abcdefghijklmnopqrst uv\n', { mode: 0o600 });
+  assert.throws(() => apiToken(dataDir, {}), /spaces|visible/);
+});
+
+test('a token file being written by another ACP is never read half-written', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
+  const token = apiToken(dataDir, {});
+  // Only the finished file exists: no partly written temporary is left behind.
+  assert.deepEqual(fs.readdirSync(dataDir), ['api-token']);
+  assert.equal(fs.readFileSync(path.join(dataDir, 'api-token'), 'utf8').trim(), token);
+});
+
+test('settling refuses to confirm an exit when the process listing cannot be read', async () => {
+  assert.equal(await settleOwnGroup({ list: () => undefined, graceMs: 10, pollMs: 1 }), false);
+  assert.equal(await settleOwnGroup({ list: () => [], graceMs: 10, pollMs: 1 }), true);
+  // A zombie has exited: it is not waited on.
+  assert.equal(await settleOwnGroup({ list: () => [{ pid: 999999, group: process.pid, state: 'Z' }], graceMs: 10, pollMs: 1 }), true);
+});
+
+test('a group of zombies is not running; an unreadable listing counts as running', { skip: process.platform === 'win32' }, async () => {
+  const project = tempProject();
+  const leader = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { detached: true, stdio: 'ignore' });
+  const pid = leader.pid!;
+  try {
+    assert.equal(realSessionDeps(project, () => [{ pid, group: pid, state: 'Z' }]).isAlive(pid), false);
+    assert.equal(realSessionDeps(project, () => undefined).isAlive(pid), true);
+    assert.equal(realSessionDeps(project, () => [{ pid, group: pid, state: 'S' }]).isAlive(pid), true);
+  } finally {
+    leader.kill('SIGKILL');
+  }
+});
+
+test('a check that runs while a stop is waiting ends the turn as stopped, not as needing you', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  let reconciled: Promise<unknown> | undefined;
+  let done = false;
+  const { deps } = fakeDeps(run, {
+    startWorker: () => 9,
+    stopProcess: () => {
+      // The worker is gone; `acp sessions` happens to look before stop does.
+      reconciled = listSessions(where(project), { isAlive: () => false }).then(() => { done = true; });
+    },
+    isAlive: () => !done,
+    stopGraceMs: 10_000,
+  });
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const after = await stopSession(where(project), session.name, deps);
+  await reconciled;
+  assert.equal(after.status, 'stopped');
+  assert.deepEqual(new SessionStore(project.dataDir).turns(session.id).map(turn => turn.outcome), ['stopped']);
+});
+
+test('acp stop does not say "Stopped" when a newer turn started while it waited', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  let pending: Promise<unknown> | undefined;
+  let done = false;
+  const { deps } = fakeDeps(run, {
+    stopProcess: () => {
+      pending = (async () => {
+        const store = new SessionStore(project.dataDir);
+        const [only] = store.list();
+        store.stop(only.id, 1);
+        store.close();
+        await sendFollowUp(where(project), only.name, 'again', { ...deps, startWorker: () => 77 });
+        done = true;
+      })();
+    },
+    isAlive: () => !done,
+    stopGraceMs: 10_000,
+  });
+  const cmd = (command: string, ...args: string[]) => runSessionsCommand(command, args, where(project), { ...deps, write: () => {} });
+  await cmd('sessions:new', 'codex', '--name', 'login', 'Fix it');
+  const result = await cmd('sessions:stop', 'login');
+  await pending;
+  assert.doesNotMatch(result.output, /^Stopped/);
+  assert.match(result.output, /turn 2/);
+});
+
+test('agents and workers do not inherit ACP_API_TOKEN', async () => {
+  const before = process.env.ACP_API_TOKEN;
+  process.env.ACP_API_TOKEN = 'inherited-token-0123456789';
+  try {
+    const result = await runCommand(process.execPath, ['-e', 'process.stdout.write(String(process.env.ACP_API_TOKEN))']);
+    assert.equal(result.stdout, 'undefined');
+  } finally {
+    if (before === undefined) delete process.env.ACP_API_TOKEN; else process.env.ACP_API_TOKEN = before;
+  }
 });

@@ -142,6 +142,9 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   if (command === 'sessions:stop') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await stopSession(where, args[0], deps);
+    // While stop waited for the worker to end, a follow-up may have started
+    // a newer turn in the same worktree: say so rather than "Stopped".
+    if (session.status !== 'stopped') return { output: `${session.name}'s turn was stopped, but a newer turn (turn ${session.turns}) started meanwhile and is ${session.status}.`, exitCode: 1 };
     return { output: `Stopped ${session.name}. Its worktree and branch are kept: ${session.worktree}`, exitCode: 0 };
   }
 
