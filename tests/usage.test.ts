@@ -446,7 +446,10 @@ test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async ()
   const codexHome = tempDir();
   const day = path.join(codexHome, 'sessions', '2026', '12', '02');
   fs.mkdirSync(day, { recursive: true });
-  fs.writeFileSync(path.join(day, 'rollout-x.jsonl'), `${CODEX_LOG_LINE}\n`);
+  // Written now, so the old refresh (which uses the real clock) would keep it
+  // inside the retention month whatever day this runs.
+  const fresh = JSON.stringify({ ...JSON.parse(CODEX_LOG_LINE), timestamp: new Date().toISOString() });
+  fs.writeFileSync(path.join(day, 'rollout-x.jsonl'), `${fresh}\n`);
   const saved = { CODEX_HOME: process.env.CODEX_HOME, PATH: process.env.PATH };
   process.env.CODEX_HOME = codexHome;
   process.env.PATH = tempDir();
@@ -459,7 +462,7 @@ test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async ()
     assert.equal(response.status, 200);
     const report = await response.json() as { agents: Array<{ id: string; readings: unknown[] }> };
     assert.deepEqual(report.agents.find(agent => agent.id === 'codex')?.readings, []);
-    assert.deepEqual(new UsageLedger(dataDir, () => NOW).latest('codex'), []);
+    assert.deepEqual(new UsageLedger(dataDir, () => new Date()).latest('codex'), []);
   } finally {
     process.env.PATH = saved.PATH;
     if (saved.CODEX_HOME === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = saved.CODEX_HOME;
@@ -497,4 +500,13 @@ test('a read-only ledger gives up on a held lock quickly instead of holding up t
   assert.equal(reader.latest('codex').length, 1);
   assert.throws(() => db.exec('DELETE FROM agent_usage'), /readonly|read-only/i);
   reader.close();
+});
+
+test('the task store, which serves UI requests on one thread, waits only briefly for a lock', async () => {
+  const { Store } = await import('../src/storage/db.js');
+  const store = new Store(tempDir());
+  const db = (store as unknown as { db: { prepare(sql: string): { get(): Record<string, number> } } }).db;
+  const timeout = Object.values(db.prepare('PRAGMA busy_timeout').get())[0];
+  assert.ok(timeout > 0 && timeout <= 500, `store timeout ${timeout}`);
+  store.close();
 });

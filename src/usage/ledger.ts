@@ -8,12 +8,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { BUSY_TIMEOUT_MS } from '../storage/db.js';
 import type { UsageReading } from './readings.js';
 
 // History is kept so a planner can see how fast a window fills. A month is
 // more than the longest window any agent reports (a week).
 const KEEP_DAYS = 30;
+// A writer runs from `acp usage` or an explicit refresh, so it can afford to wait.
+const BUSY_TIMEOUT_MS = 5000;
 
 // A report or a routing check runs on the UI server's only thread, so a
 // reader gives up on a held lock quickly; a writer can afford to wait.
@@ -34,7 +35,9 @@ export class UsageLedger {
     this.reader = options.mode === 'read';
     if (this.reader) {
       this.db = fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined;
-      this.db?.exec(`PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
+      // `readOnly` is ignored before Node 22.12, which package.json still
+      // allows; query_only makes SQLite refuse writes on every version.
+      this.db?.exec(`PRAGMA query_only = ON; PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
       this.hasTable = Boolean(this.db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_usage'").get());
       return;
     }
