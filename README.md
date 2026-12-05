@@ -18,8 +18,10 @@ License: [MIT](LICENSE)
    command. ACP starts them for you and never sees your password or tokens.
    `acp agents` shows which are installed and signed in, and what to fix. No
    paid plan? Use free or local models through OpenCode.
-2. **Pick an orchestrator.** Star one or two agents. They split your goal
-   into tasks and hand each to the agent best suited to it.
+2. **Hand out the work.** Send a request to one agent with `acp run`, or
+   start named sessions with `acp new` that work in the background. Planned:
+   star one or two agents as orchestrators that split a goal into tasks and
+   hand each to the agent best suited to it.
 3. **Work runs in parallel.** Each task runs in its own Git worktree. If an
    agent stops or its plan runs low, another picks up from the latest
    checkpoint, not the whole chat.
