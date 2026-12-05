@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { skillFileFilter } from '../skills/files.js';
 
 const exec = promisify(execFile);
 
@@ -157,7 +158,12 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     }
     for (const target of targets) {
       fs.rmSync(target, { recursive: true, force: true });
-      fs.cpSync(skill.dir ?? path.join(dir, skill.name), target, { recursive: true });
+      // A project skill may be a link into the person's own folder (`acp import
+      // --link`). Copying from its real path gives the worktree real files, so
+      // an edit there never reaches the original; the filter keeps out
+      // credential files and links, as the import itself does.
+      const source = fs.realpathSync(skill.dir ?? path.join(dir, skill.name));
+      fs.cpSync(source, target, { recursive: true, filter: skillFileFilter(source) });
       fs.writeFileSync(path.join(target, MARKER), `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`);
     }
     ignore.push(...SKILL_FOLDERS.map(folder => `/${folder}/${skill.name}/`));
