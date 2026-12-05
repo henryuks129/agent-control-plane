@@ -150,6 +150,9 @@ export interface ThreadTurn {
   startedAt: string;
   endedAt: string | null;
   outcome: ThreadStatus | null;
+  /** The agent that ran this turn, or null when it was not recorded. */
+  agent: string | null;
+  agentName: string | null;
 }
 
 export interface ThreadDetail extends ThreadSummary {
@@ -190,6 +193,9 @@ export interface NewThreadRequest {
 export interface FollowUpRequest {
   text: string;
   context?: MessageContext;
+  /** Moves the thread to this agent. It starts its own conversation, given the earlier requests; the worktree keeps the work so far. */
+  agent?: string;
+  model?: string;
 }
 
 /** A file uploaded for a message. Kept in acp's data folder until a message uses it. */

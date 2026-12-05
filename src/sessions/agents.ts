@@ -75,10 +75,35 @@ function parse(line: string): Record<string, any> | undefined {
   }
 }
 
-/** A tool call in a few words: the command for a shell, else the tool and what it touched. */
+// What these lines say is written to the session's output and event log,
+// which stay on disk. A command's arguments, an address's query and a
+// header can carry a token, so only the program, the agent's own short
+// description of the step, or a path is kept.
+
+/** The program a shell command starts, without its arguments or the variables set before it. */
+export function commandProgram(command: string): string {
+  const word = command.trim().split(/\s+/).find(part => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(part)) ?? '';
+  const name = word.split('/').pop() ?? '';
+  return `$ ${/^[\w.+-]+$/.test(name) ? name : 'command'} …`;
+}
+
+/** An address without its query, fragment or sign-in part. */
+function bareAddress(value: string): string {
+  try {
+    const url = new URL(value);
+    return `${url.protocol}//${url.host}${url.pathname}`;
+  } catch {
+    return '';
+  }
+}
+
+/** A tool call in a few words: the program or the agent's description for a shell, else the tool and what it touched. */
 function describeTool(name: string, input: Record<string, any> | undefined): string {
-  if (name === 'Bash' && typeof input?.command === 'string') return `$ ${input.command}`;
-  const target = [input?.file_path, input?.path, input?.pattern, input?.url].find(value => typeof value === 'string');
+  if (name === 'Bash') {
+    if (typeof input?.description === 'string' && input.description.trim()) return `[Bash] ${input.description.trim().slice(0, 120)}`;
+    return typeof input?.command === 'string' ? commandProgram(input.command) : '[Bash]';
+  }
+  const target = [input?.file_path, input?.path, input?.pattern].find(value => typeof value === 'string') ?? (typeof input?.url === 'string' ? bareAddress(input.url) : '');
   return target ? `[${name}] ${target}` : `[${name}]`;
 }
 
@@ -128,7 +153,7 @@ export function readAgentLine(agent: AgentId, line: string): AgentLine {
     if (event.type === 'thread.started' && typeof event.thread_id === 'string') return { sessionId: event.thread_id };
     if (event.type === 'item.completed' && event.item) {
       if (event.item.type === 'agent_message' && typeof event.item.text === 'string') return { text: event.item.text, kind: 'message' };
-      if (event.item.type === 'command_execution' && typeof event.item.command === 'string') return { text: `$ ${event.item.command}`, kind: 'action' };
+      if (event.item.type === 'command_execution' && typeof event.item.command === 'string') return { text: commandProgram(event.item.command), kind: 'action' };
       if (event.item.type === 'file_change' && Array.isArray(event.item.changes)) {
         const changes = (event.item.changes as Array<Record<string, unknown>>).filter(change => typeof change.path === 'string').map(change => `[${change.kind ?? 'edit'}] ${change.path}`);
         if (changes.length) return { text: changes.join(', '), kind: 'action' };

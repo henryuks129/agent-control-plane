@@ -6,18 +6,38 @@
 // sees a column it does not know.
 //
 // Approval writes files and then records itself, and those two cannot be
-// one transaction. So an approval is recorded first as `applying`, the files
-// are written, and the row then becomes final. A row left `applying` (the
-// process died in between) is settled by looking at the project: if it
-// already holds exactly that change the approval is finished, if it holds
-// none of it the row is dropped. It is never applied a second time.
+// one transaction. So an approval is recorded first as `applying`, with what
+// each path it touches looked like before and must look like after; the
+// files are written, and the row then becomes final. A row left `applying`
+// (the process died in between) is settled from that record alone, so it
+// does not need the thread's worktree: if the project holds the result the
+// approval is finished, if it holds exactly the earlier state the row is
+// dropped, and otherwise it waits for the person. It is never applied twice.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ReviewDecision } from './contracts.js';
+import type { Expected } from './changes.js';
 
-interface Row { verdict: string; revision: string; note: string | null; applied: string; at: string; state: string }
+interface Row { verdict: string; revision: string; note: string | null; applied: string; at: string; state: string; result: string | null; before: string | null }
+
+/** What settles an interrupted approval: each touched path before it and after it. */
+export interface Recovery { result: Expected[]; before: Expected[] }
+
+// Approvals this process is writing now, by data folder and thread. While
+// one is marked, a review reports it as in progress and never settles the
+// record underneath it, and follow-ups to that thread are refused.
+const applying = new Set<string>();
+
+/** Marks an approval as being written; call the returned function when it is done. */
+export function markApplying(dataDir: string, sessionId: string): () => void {
+  const key = `${dataDir}\0${sessionId}`;
+  applying.add(key);
+  return () => { applying.delete(key); };
+}
+
+export const isApplying = (dataDir: string, sessionId: string) => applying.has(`${dataDir}\0${sessionId}`);
 
 export class DecisionStore {
   private db: DatabaseSync;
@@ -34,7 +54,10 @@ export class DecisionStore {
         );
       `);
       const columns = this.db.prepare('PRAGMA table_info(thread_decisions)').all() as Array<{ name: string }>;
-      if (!columns.some(column => column.name === 'state')) this.db.exec("ALTER TABLE thread_decisions ADD COLUMN state TEXT NOT NULL DEFAULT 'done'");
+      const has = (name: string) => columns.some(column => column.name === name);
+      if (!has('state')) this.db.exec("ALTER TABLE thread_decisions ADD COLUMN state TEXT NOT NULL DEFAULT 'done'");
+      if (!has('result')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN result TEXT');
+      if (!has('before')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN before TEXT');
     } catch (error) {
       this.db.close();
       throw error;
@@ -69,10 +92,16 @@ export class DecisionStore {
       .run(sessionId, decision.verdict, decision.revision, decision.note, JSON.stringify(decision.applied), decision.at);
   }
 
+  /** What an approval still applying recorded about the project, or null for a row made without it. */
+  recovery(sessionId: string): Recovery | null {
+    const row = this.row(sessionId);
+    return row?.state === 'applying' && row.result && row.before ? { result: JSON.parse(row.result), before: JSON.parse(row.before) } : null;
+  }
+
   /** Records an approval before its files are written. Refused if the thread already has a decision. */
-  begin(sessionId: string, revision: string, note: string | null, applied: string[]) {
-    this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state) VALUES(?,'approved',?,?,?,?,'applying')")
-      .run(sessionId, revision, note, JSON.stringify(applied), new Date().toISOString());
+  begin(sessionId: string, approval: { revision: string; note: string | null; applied: string[] } & Recovery) {
+    this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state,result,before) VALUES(?,'approved',?,?,?,?,'applying',?,?)")
+      .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before));
   }
 
   /** The files are written: the approval is final. */

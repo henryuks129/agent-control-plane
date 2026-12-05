@@ -38,7 +38,7 @@ const optionalString = (value: unknown, field: string) => {
 
 export function statusFor(message: string): number {
   if (/^No session called/.test(message)) return 404;
-  if (/still working|already working|already exists/.test(message)) return 409;
+  if (/still working|already working|already exists|thread is closed/.test(message)) return 409;
   return 400;
 }
 

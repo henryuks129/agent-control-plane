@@ -307,11 +307,14 @@ code.cmd{display:inline-block;font-family:var(--font-mono);font-size:12px;paddin
 .banner.ok{background:var(--accent-tint);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
 .agent-text code{font-family:var(--font-mono);font-size:12px;padding:1px 5px;border-radius:4px;background:var(--panel);border:1px solid var(--line)}
 .agent-text pre{font-family:var(--font-mono);font-size:12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-md);padding:10px 12px;overflow:auto;white-space:pre;margin:6px 0}
-.backdrop{position:fixed;inset:0;background:#0007;z-index:60;display:flex;align-items:flex-start;justify-content:center;padding:12vh 16px 16px}
-.modal{width:min(520px,100%);background:var(--raised);border:1px solid var(--line);border-radius:var(--radius-lg);padding:18px;display:grid;gap:12px;box-shadow:0 20px 60px #0005}
+/* A native modal dialog: the browser keeps focus inside it and puts it back on close. On a short screen it scrolls, so its buttons stay reachable. */
+dialog.modal{width:min(520px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;margin:min(12vh,80px) auto auto;color:inherit;background:var(--raised);border:1px solid var(--line);border-radius:var(--radius-lg);padding:18px;box-shadow:0 20px 60px #0005}
+dialog.modal[open]{display:grid;gap:12px}
+dialog.modal::backdrop{background:#0007}
+.folder-list{max-height:min(300px,40dvh)}
 .modal h2{font-size:var(--text-lg);font-weight:600;margin:0}
 .modal .seg{margin:0}
-.folder-list{max-height:300px;overflow:auto}
+.folder-list{overflow:auto}
 .folder-list .item{padding:9px 14px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .chip-x{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:var(--radius-sm);padding:3px 4px 3px 8px;font-size:var(--text-xs);background:var(--panel);max-width:240px}

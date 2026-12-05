@@ -104,9 +104,9 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   const wanted = isDesign ? selectSkills(availableSkills(session.project), request, loadDesignSetting(session.project)) : [];
   const { attached } = await attachSkills(session.worktree, wanted);
   const note = skillsNote(wanted.filter(skill => attached.includes(skill.name)));
-  // A conversation started again after the first one failed to begin still
-  // needs to know what was asked before.
-  const history = earlier.length ? `# Earlier requests in this session\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
+  // A conversation started again (the first failed to begin, or the thread
+  // moved to another agent) still needs to know what was asked before.
+  const history = earlier.length ? `# Earlier requests in this session\nTheir work so far is already in this worktree.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
   return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
 }
 

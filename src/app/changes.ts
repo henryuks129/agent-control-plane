@@ -170,25 +170,28 @@ export function touchedPaths(files: ChangedFile[]): string[] {
 
 /**
  * The project's own uncommitted work, staged or not, in any of these paths.
- * Approval must not write over it. Read with -z, so names are taken literally.
+ * Approval must not write over it. Content is compared, not file times:
+ * with line-ending conversion on, `git status` can list a file whose content
+ * Git would store unchanged. Read with -z and literal pathspecs, so names
+ * are taken as they are.
  */
 export async function projectEditsIn(root: string, files: string[]): Promise<string[]> {
   if (!files.length) return [];
-  const status = await git(root, ['status', '--porcelain', '-z', '-uall', '--', ...files.map(file => `:(literal)${file}`)]);
-  const found: string[] = [];
-  const fields = status.split('\0');
-  for (let i = 0; i < fields.length && fields[i];) {
-    const entry = fields[i++];
-    const code = entry.slice(0, 2);
-    found.push(entry.slice(3));
-    // A rename's entry is followed by its old name.
-    if (code.includes('R') || code.includes('C')) found.push(fields[i++]);
-  }
+  const specs = ['--', ...files.map(file => `:(literal)${file}`)];
+  const names = async (args: string[]) => (await git(root, [...args, ...specs])).split('\0').filter(Boolean);
+  const found = [
+    ...(await names(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD'])),
+    ...(await names(['diff', '--no-renames', '--name-only', '-z'])),
+    ...(await names(['ls-files', '--others', '--exclude-standard', '-z'])),
+  ];
   return [...new Set(found.filter(file => files.includes(file)))];
 }
 
 // A project's apply.whitespace setting could make Git "fix" lines as it
-// writes them, so the project would not get the reviewed bytes.
+// writes them, so the project would not get the reviewed content. Line-ending
+// settings (core.autocrlf, .gitattributes) are kept: Git reads and writes
+// the project's files the way that project checks them out, and the result
+// is compared as Git sees it (holdsResult), not byte for byte.
 const KEEP_BYTES = ['--whitespace=nowarn'];
 
 async function withPatchFile<T>(patch: Buffer, use: (file: string) => Promise<T>): Promise<T> {
@@ -216,27 +219,58 @@ export async function checkApplies(root: string, patch: Buffer): Promise<string 
   });
 }
 
+const ABSENT = '000000';
+const FOLDER = '040000';
+
 /**
- * True when every path in the project is exactly what the change leaves: the
- * same bytes (compared as Git blobs, without filters) and the same mode, and
- * removed paths gone. A reverse-apply check is not enough: Git accepts it
- * with a warning when only a mode differs.
+ * What one path in the project is now, as Git would record it: its mode and
+ * the blob Git would store (through the project's own filters and
+ * line-ending settings), a folder, or nothing.
+ */
+async function stateNow(root: string, file: string, fileModes: boolean): Promise<Expected> {
+  const full = path.join(root, file);
+  let stat: fs.Stats;
+  try { stat = fs.lstatSync(full); } catch { return { path: file, mode: ABSENT, sha: null }; }
+  if (stat.isDirectory()) return { path: file, mode: FOLDER, sha: null };
+  if (stat.isSymbolicLink()) {
+    const sha = await new Promise<string>((resolve, reject) => {
+      const child = execFile('git', ['hash-object', '--stdin'], { cwd: root }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
+      child.stdin?.end(fs.readlinkSync(full));
+    });
+    return { path: file, mode: '120000', sha };
+  }
+  // Where Git ignores the executable bit (core.fileMode false, as on Windows), so does this.
+  const mode = fileModes && stat.mode & 0o111 ? '100755' : '100644';
+  return { path: file, mode, sha: (await git(root, ['hash-object', '--', file])).trim() };
+}
+
+async function fileModes(root: string): Promise<boolean> {
+  try { return (await git(root, ['config', '--bool', 'core.fileMode'])).trim() !== 'false'; } catch { return true; }
+}
+
+/** The project's paths as they are now; recorded before an approval writes, to know later whether it wrote anything. */
+export async function stateOf(root: string, files: string[]): Promise<Expected[]> {
+  const modes = await fileModes(root);
+  return Promise.all(files.map(file => stateNow(root, file, modes)));
+}
+
+/**
+ * True when every path in the project is what `expected` says: the same
+ * blob and mode, a folder, or gone. A path the change removes may be a
+ * folder when the change puts files under that name. A reverse-apply check
+ * is not enough: Git accepts it with a warning when only a mode differs.
  */
 export async function holdsResult(root: string, expected: Expected[]): Promise<boolean> {
+  const modes = await fileModes(root);
   for (const item of expected) {
-    const full = path.join(root, item.path);
-    let stat: fs.Stats;
-    try { stat = fs.lstatSync(full); } catch { if (item.sha === null) continue; return false; }
-    if (item.sha === null) return false;
-    const mode = stat.isSymbolicLink() ? '120000' : stat.mode & 0o111 ? '100755' : '100644';
-    if (mode !== item.mode) return false;
-    const sha = stat.isSymbolicLink()
-      ? await new Promise<string>((resolve, reject) => {
-        const child = execFile('git', ['hash-object', '--stdin'], { cwd: root }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
-        child.stdin?.end(fs.readlinkSync(full));
-      })
-      : (await git(root, ['hash-object', '--no-filters', '--', item.path])).trim();
-    if (sha !== item.sha) return false;
+    const now = await stateNow(root, item.path, modes);
+    if (item.mode === ABSENT) {
+      const replacedByFolder = now.mode === FOLDER && expected.some(other => other.sha !== null && other.path.startsWith(`${item.path}/`));
+      if (now.mode !== ABSENT && !replacedByFolder) return false;
+      continue;
+    }
+    const mode = modes ? item.mode : item.mode.replace('100755', '100644');
+    if (now.mode !== mode || now.sha !== item.sha) return false;
   }
   return true;
 }

@@ -31,6 +31,16 @@ export class ContextError extends Error {
 
 const ID = /^[a-f0-9]{16}$/;
 const uploads = (dataDir: string) => path.join(dataDir, 'attachments');
+// The bytes keep a fixed name, apart from meta.json, whatever the upload was called.
+const payload = (dataDir: string, id: string) => path.join(uploads(dataDir), id, 'data');
+
+/** True when `target` is `root` or inside it once every link is followed. */
+export function insideReally(root: string, target: string): boolean {
+  let real: string;
+  let top: string;
+  try { real = fs.realpathSync(target); top = fs.realpathSync(root); } catch { return false; }
+  return real === top || real.startsWith(top + path.sep);
+}
 
 /** A file name only: no folders, nothing hidden, nothing Git or a shell treats specially. */
 function safeName(name: string): string {
@@ -46,7 +56,7 @@ export function saveAttachment(dataDir: string, upload: Partial<AttachmentUpload
   const meta: Attachment = { id, name: safeName(upload.name), type: typeof upload.type === 'string' ? upload.type.slice(0, 100) : 'application/octet-stream', size: bytes.length };
   const folder = path.join(uploads(dataDir), id);
   fs.mkdirSync(folder, { recursive: true });
-  fs.writeFileSync(path.join(folder, meta.name), bytes);
+  fs.writeFileSync(path.join(folder, 'data'), bytes);
   fs.writeFileSync(path.join(folder, 'meta.json'), JSON.stringify(meta));
   return meta;
 }
@@ -84,12 +94,14 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
     const full = path.resolve(root, clean);
     if (path.isAbsolute(clean) || !full.startsWith(root + path.sep)) throw new ContextError(400, `${folder} is not inside this project`);
     if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) throw new ContextError(400, `There is no folder ${clean} in this project`);
+    // A link inside the project can lead anywhere; only where it really leads counts.
+    if (!insideReally(root, full)) throw new ContextError(400, `${folder} leads outside this project`);
     return path.relative(root, full).split(path.sep).join('/');
   });
   const available = availableSkills(root);
   const skills = names(raw.skills, 'skills').map(name => available.find(skill => skill.name === name) ?? (() => { throw new ContextError(400, `No skill called "${name}"`); })());
   const servers = loadMcp(root);
-  const mcp = names(raw.mcp, 'mcp').map(name => { if (!servers[name]) throw new ContextError(400, `No MCP server called "${name}". Bring it in with acp import`); return name; });
+  const mcp = names(raw.mcp, 'mcp').map(name => { if (!Object.hasOwn(servers, name)) throw new ContextError(400, `No MCP server called "${name}". Bring it in with acp import`); return name; });
   if (!attachments.length && !folders.length && !skills.length && !mcp.length) return null;
   return { attachments, folders, skills, mcp };
 }
@@ -97,9 +109,12 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
 /** Copies the files and skills into the worktree, hidden from Git there. */
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {
   if (context.attachments.length) {
-    const target = path.join(worktree, ATTACHMENTS_IN_WORKTREE);
-    fs.mkdirSync(target, { recursive: true });
-    for (const file of context.attachments) fs.copyFileSync(path.join(uploads(dataDir), file.id, file.name), path.join(target, `${file.id}-${file.name}`));
+    const target = realFolderIn(worktree, ATTACHMENTS_IN_WORKTREE);
+    for (const file of context.attachments) {
+      const destination = path.join(target, `${file.id}-${file.name}`);
+      if (fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) throw new ContextError(400, `${ATTACHMENTS_IN_WORKTREE}/${file.id}-${file.name} is a link in this repository, so acp will not write through it`);
+      fs.copyFileSync(payload(dataDir, file.id), destination);
+    }
     // `info/exclude` is never committed, so the person's repository is unchanged.
     const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
     const exclude = path.resolve(worktree, stdout.trim());
@@ -111,6 +126,22 @@ export async function placeContext(worktree: string, dataDir: string, context: R
     }
   }
   if (context.skills.length) await attachSkills(worktree, context.skills);
+}
+
+/**
+ * `relative` under `worktree`, made one folder at a time. A repository can
+ * carry a link where one of these folders goes; writing through it would
+ * put the person's file outside the worktree, so that is refused.
+ */
+function realFolderIn(worktree: string, relative: string): string {
+  let current = worktree;
+  for (const part of relative.split('/')) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) fs.mkdirSync(current);
+    else if (stat.isSymbolicLink() || !stat.isDirectory()) throw new ContextError(400, `${path.relative(worktree, current).split(path.sep).join('/')} is a link or a file in this repository, so acp will not put attachments there`);
+  }
+  return current;
 }
 
 /** The block the agent reads after the person's words. */
@@ -129,17 +160,19 @@ export function toTurnContext(context: ResolvedContext): TurnContext {
 
 const contextFile = (dataDir: string, sessionId: string, turn: number) => path.join(dataDir, 'sessions', sessionId, `context-${turn}.json`);
 
-export function saveTurnContext(dataDir: string, sessionId: string, turn: number, context: TurnContext) {
+/** What a turn was given, and the person's own words, kept apart from the request the agent got. */
+export interface SavedTurn { context: TurnContext; words: string }
+
+export function saveTurnContext(dataDir: string, sessionId: string, turn: number, saved: SavedTurn) {
   fs.mkdirSync(path.dirname(contextFile(dataDir, sessionId, turn)), { recursive: true });
-  fs.writeFileSync(contextFile(dataDir, sessionId, turn), JSON.stringify(context));
+  fs.writeFileSync(contextFile(dataDir, sessionId, turn), JSON.stringify(saved));
 }
 
-export function readTurnContext(dataDir: string, sessionId: string, turn: number): TurnContext | null {
-  try { return JSON.parse(fs.readFileSync(contextFile(dataDir, sessionId, turn), 'utf8')) as TurnContext; } catch { return null; }
-}
-
-/** The person's own words of a turn: the request without the block acp added. */
-export function ownWords(request: string): string {
-  const at = request.indexOf(CONTEXT_MARKER);
-  return at === -1 ? request : request.slice(0, at);
+export function readTurnContext(dataDir: string, sessionId: string, turn: number): SavedTurn | null {
+  try {
+    const saved = JSON.parse(fs.readFileSync(contextFile(dataDir, sessionId, turn), 'utf8')) as SavedTurn;
+    return saved && typeof saved.words === 'string' && saved.context ? saved : null;
+  } catch {
+    return null;
+  }
 }

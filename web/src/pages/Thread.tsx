@@ -1,6 +1,6 @@
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type TurnContext } from '../api';
 import { Composer } from '../components/Composer';
 import { Top } from '../components/Shell';
@@ -80,7 +80,7 @@ function AgentPanel({ thread, agent, changes, onClose }: { thread: ThreadDetail;
         <h3>Working on this thread</h3>
         <div className="coord"><AgentMark agent={thread.agent} name={thread.agentName} /><div className="grow"><strong className="sm" style={{ fontWeight: 550 }}>{thread.agentName}{thread.model ? ` · ${thread.model}` : ''}</strong>
           <span className="xs muted" style={{ display: 'block' }}>{thread.mode === 'edit' ? 'Can edit its own worktree' : 'Read only'}</span></div><StateLabel status={thread.status} /></div>
-        <p className="notice">One agent per thread for now. A planner that splits work across agents is not wired into the app yet.</p>
+        <p className="notice">One agent at a time. Pick another in the message box: it starts fresh with the earlier requests and the work so far.</p>
 
         <h3>Checkpoint</h3>
         {checkpoint ? (
@@ -125,21 +125,29 @@ export function ThreadPage({ id }: { id: string }) {
   const [changes, setChanges] = useState<Changes | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 1000);
+  // The agent the next follow-up goes to, when the person picked another one.
+  const [nextAgent, setNextAgent] = useState<string | null>(null);
+  // Loads can finish out of order; only the latest one is shown.
+  const generation = useRef(0);
 
   const load = useCallback(async () => {
+    const mine = ++generation.current;
+    const latest = () => mine === generation.current;
     try {
       const next = await api.thread(id);
+      if (!latest()) return;
       setThread(next);
       setError(null);
-      api.changes(id).then(setChanges, () => setChanges(null));
+      api.changes(id).then(found => { if (latest()) setChanges(found); }, () => { if (latest()) setChanges(null); });
     } catch (failure) {
+      if (!latest()) return;
       noteOffline(failure);
       setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
     }
   }, [id, noteOffline]);
 
   useEffect(() => {
-    setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null);
+    setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null);
     void load();
     let lastStatus = '';
     return subscribe(id, message => {
@@ -181,8 +189,9 @@ export function ThreadPage({ id }: { id: string }) {
   const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
     try {
-      const next = await api.send(id, text, context);
+      const next = await api.send(id, text, context, nextAgent && nextAgent !== thread.agent ? nextAgent : undefined);
       setThread(current => (current ? { ...current, ...next } : current));
+      setNextAgent(null);
       void reloadThreads();
       return true;
     } catch (failure) {
@@ -207,7 +216,7 @@ export function ThreadPage({ id }: { id: string }) {
             <div className="convo">
               {!live && <Banner tone="warn" icon="wifi">Live updates paused. Reconnecting; what is shown is what arrived before.</Banner>}
               {thread.turnsList.map((turn, index) => (
-                <Turn key={turn.n} n={turn.n} request={turn.request} context={turn.context} events={byTurn.get(turn.n) ?? []} agent={thread.agentName}
+                <Turn key={turn.n} n={turn.n} request={turn.request} context={turn.context} events={byTurn.get(turn.n) ?? []} agent={turn.agentName ?? thread.agentName}
                   live={working} last={index === thread.turnsList.length - 1} thread={thread} />
               ))}
               {noEvents && thread.checkpoint?.lastMessage && (
@@ -220,7 +229,7 @@ export function ThreadPage({ id }: { id: string }) {
               {sendError && <Banner tone="bad" icon="alert">{sendError}</Banner>}
             </div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={thread.agent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={`Follow up with ${thread.agentName}…`} />
+          <Composer agents={agents?.agents ?? []} agent={nextAgent ?? thread.agent} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={`Follow up with ${agents?.agents.find(candidate => candidate.id === (nextAgent ?? thread.agent))?.name ?? thread.agentName}…`} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>

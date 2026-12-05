@@ -51,7 +51,8 @@ export function MemoryPage({ tab }: { tab: string }) {
   const current = TABS.some(([key]) => key === tab) ? tab : 'layers';
   useEffect(() => { api.memory().then(setMemory, failure => { noteOffline(failure); setError(failure instanceof Error ? failure.message : String(failure)); }); }, [noteOffline]);
   // "No memory yet" is about the layers; proposals and lookups have their own empty states.
-  const empty = memory && !memory.knowledge && memory.rules.length === 0 && memory.layers[0].bytes === null && current !== 'proposed';
+  // Every layer must be empty, the task layer's local files included.
+  const empty = memory && !memory.knowledge && memory.rules.length === 0 && memory.layers.every(layer => layer.bytes === null) && current !== 'proposed';
   return (
     <Page crumb={overview?.project.name} title="Memory">
       <div className="page-head"><div><h2>Memory</h2><p>One memory every agent reads. Plain files; the narrower layer wins.</p></div></div>

@@ -46,8 +46,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const noteOffline = useCallback((error: unknown) => { if (error instanceof ApiError && error.offline) setOnline(false); }, []);
 
   const reloadThreads = useCallback(async () => {
+    const asked = currentProject();
     try {
       const list = await api.threads();
+      // An answer about a project the person has since left is not shown.
+      if (asked !== currentProject()) return;
       setThreads(list.threads);
       setOnline(true);
     } catch (error) {
@@ -70,13 +73,16 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   const reload = useCallback(async () => {
     await reloadProjects();
+    const asked = currentProject();
     try {
       const next = await api.overview();
+      if (asked !== currentProject()) return;
       setOverview(next);
       setLoadError(null);
       setOnline(true);
       if (next.project.root) await reloadThreads();
     } catch (error) {
+      if (asked !== currentProject()) return;
       setLoadError(error instanceof ApiError ? error : new ApiError(0, String(error), true));
     }
   }, [reloadThreads]);

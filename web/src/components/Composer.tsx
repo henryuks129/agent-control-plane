@@ -2,13 +2,13 @@
 // from the server); `@` picks the agent for a new thread. Controls the
 // design shows but acp cannot do yet are visible, disabled and marked "soon".
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { api, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
+import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
 import { AgentMark, Soon } from './ui';
 
 interface Props {
   agents: AgentInfo[];
-  /** The agent a send goes to. For a follow-up it is the thread's own and cannot change. */
+  /** The agent a send goes to. In a thread, picking another moves the thread to it. */
   agent: string | null;
   onAgent?: (id: string) => void;
   mode?: ThreadMode;
@@ -22,8 +22,17 @@ interface Props {
   initial?: string;
 }
 
-let slashCache: Promise<SlashEntry[]> | undefined;
-const loadSlash = () => (slashCache ??= api.slash().then(reply => reply.entries).catch(error => { slashCache = undefined; throw error; }));
+// Each project has its own skills, so the list is kept per project.
+const slashCache = new Map<string, Promise<SlashEntry[]>>();
+const loadSlash = () => {
+  const key = currentProject() ?? '';
+  let entries = slashCache.get(key);
+  if (!entries) {
+    entries = api.slash().then(reply => reply.entries).catch(error => { slashCache.delete(key); throw error; });
+    slashCache.set(key, entries);
+  }
+  return entries;
+};
 
 export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
   const [text, setText] = useState(initial);
@@ -53,6 +62,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const area = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => { setText(initial); }, [initial]);
+  // What was read for one project is not shown in another.
+  const project = currentProject();
+  useEffect(() => { setSlash(null); setSlashError(null); setCaps(null); setBrowse(null); }, [project]);
   useEffect(() => {
     if (menu !== 'slash' || slash) return;
     loadSlash().then(setSlash, error => setSlashError(error instanceof Error ? error.message : String(error)));

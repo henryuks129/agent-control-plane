@@ -1,6 +1,6 @@
 // The sidebar's project switcher, and adding a project: a local Git folder
 // picked from this computer's folders, or a clone of a Git address.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type FolderListing } from '../api';
 import { Icon } from '../icons';
 import { useApp } from '../state';
@@ -26,11 +26,13 @@ function AddProject({ onClose }: { onClose: () => void }) {
     setParent(start);
     void open(start);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // A native modal dialog moves focus in, keeps Tab inside and makes the page behind it inert.
+  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', close);
-    return () => window.removeEventListener('keydown', close);
-  }, [onClose]);
+    const opener = document.activeElement as HTMLElement | null;
+    dialog.current?.showModal();
+    return () => opener?.focus();
+  }, []);
 
   const finish = async (work: () => Promise<{ id: string }>) => {
     setBusy(true); setError(null);
@@ -47,8 +49,9 @@ function AddProject({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="add-project-title">
+    // Escape cancels the dialog; a press on the backdrop lands on the dialog itself.
+    <dialog ref={dialog} className="modal" aria-labelledby="add-project-title" onCancel={event => { event.preventDefault(); onClose(); }}
+      onMouseDown={event => { if (event.target === event.currentTarget) { const box = event.currentTarget.getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose(); } }}>
         <div className="row"><h2 id="add-project-title" className="grow">Add project</h2><button className="quiet icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button></div>
         <div className="seg" role="tablist">
           <button role="tab" className={tab === 'folder' ? 'on' : ''} onClick={() => setTab('folder')}>Folder</button>
@@ -80,8 +83,7 @@ function AddProject({ onClose }: { onClose: () => void }) {
             <div className="row"><span className="xs muted grow">Private repositories use your own Git sign-in.</span><button type="submit" className="primary" disabled={busy || !url.trim()}>{busy ? 'Cloning…' : 'Clone'}</button></div>
           </form>
         )}
-      </div>
-    </div>
+    </dialog>
   );
 }
 

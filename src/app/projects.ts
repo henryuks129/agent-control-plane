@@ -64,7 +64,8 @@ export function withRegistry<T>(dataDir: string, work: (registry: ProjectRegistr
 /** The top of the Git repository holding `folder`, or null when there is none. */
 export async function repositoryRoot(folder: string): Promise<string | null> {
   try {
-    return (await exec('git', ['rev-parse', '--show-toplevel'], { cwd: folder })).stdout.trim();
+    // The system's own spelling of the path (on Windows, backslashes and the drive's case), so it compares equal everywhere.
+    return fs.realpathSync.native((await exec('git', ['rev-parse', '--show-toplevel'], { cwd: folder })).stdout.trim());
   } catch {
     return null;
   }
@@ -80,7 +81,9 @@ export function expandHome(input: string): string {
 // Addresses Git can clone from. Anything else, including a leading "-" that
 // Git would read as an option and the `ext::` transport that runs a command,
 // is refused before Git sees it.
-const CLONE_ADDRESS = /^(?:https?:\/\/|ssh:\/\/|file:\/\/|git@[A-Za-z0-9.-]+:)[^\s]+$/;
+// Plain http is refused too: a credential helper would send a stored
+// password for that host unencrypted.
+const CLONE_ADDRESS = /^(?:https:\/\/|ssh:\/\/|file:\/\/|git@[A-Za-z0-9.-]+:)[^\s]+$/;
 
 export function cloneAddressProblem(url: string): string | null {
   if (!CLONE_ADDRESS.test(url)) return 'Use an https://, ssh://, git@host: or file:// address';
@@ -93,6 +96,7 @@ export function cloneFolderName(url: string): string {
   return last.replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]/g, '-').replace(/^\.+/, '') || 'project';
 }
 
+/** Clones into `target`, a folder this call has just made and so owns. */
 export async function cloneInto(url: string, target: string): Promise<void> {
   // No prompt can be answered from a web page, so Git must fail instead of waiting for one.
   await exec('git', ['clone', '--', url, target], { timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -oBatchMode=yes' } });

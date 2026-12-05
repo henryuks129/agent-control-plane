@@ -51,17 +51,19 @@ import { readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
-import { ContextError, contextBlock, ownWords, placeContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
+import { ContextError, contextBlock, insideReally, placeContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
 import { loadMcp, loadRecord } from '../skills/import.js';
-import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, touchedPaths, type FullChange } from './changes.js';
+import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
 } from './contracts.js';
-import { withDecisions } from './decisions.js';
+import { isApplying, markApplying, withDecisions } from './decisions.js';
+
+export { markApplying };
 
 const exec = promisify(execFile);
 
@@ -71,18 +73,6 @@ export interface AppWhere extends Where {
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
-// Approvals this process is writing now, by data folder and thread. While
-// one is marked, a review reports it as in progress and never settles the
-// record underneath it, and follow-ups to that thread are refused.
-const applying = new Set<string>();
-
-/** Marks an approval as being written; call the returned function when it is done. */
-export function markApplying(dataDir: string, sessionId: string): () => void {
-  const key = `${dataDir}\0${sessionId}`;
-  applying.add(key);
-  return () => { applying.delete(key); };
-}
-const isApplying = (dataDir: string, sessionId: string) => applying.has(`${dataDir}\0${sessionId}`);
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -138,7 +128,10 @@ function toSummary(session: Session, decision: ReviewDecision | null = null): Th
   };
 }
 
-const toTurn = (turn: Turn): Omit<ThreadTurn, 'context'> => ({ n: turn.n, request: turn.request, startedAt: turn.startedAt, endedAt: turn.endedAt ?? null, outcome: turn.outcome ? threadStatus(turn.outcome) : null });
+const toTurn = (turn: Turn): Omit<ThreadTurn, 'context'> => ({
+  n: turn.n, request: turn.request, startedAt: turn.startedAt, endedAt: turn.endedAt ?? null, outcome: turn.outcome ? threadStatus(turn.outcome) : null,
+  agent: turn.agent ?? null, agentName: turn.agent ? agentById(turn.agent)?.name ?? turn.agent : null,
+});
 
 function toEvent(event: SessionEvent): RunEvent {
   return { seq: event.seq, turn: event.turn, kind: event.kind, text: event.text, at: event.at, ...(event.status ? { status: threadStatus(event.status) } : {}) };
@@ -245,8 +238,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       worktree: session.worktree,
       base: session.base,
       turnsList: turns.map(turn => {
-        const context = readTurnContext(where.dataDir, session.id, turn.n);
-        return { ...toTurn(turn), request: context ? ownWords(turn.request) : turn.request, context };
+        // A turn given context saved the person's own words apart from the request the agent got.
+        const saved = readTurnContext(where.dataDir, session.id, turn.n);
+        return { ...toTurn(turn), request: saved ? saved.words : turn.request, context: saved?.context ?? null };
       }),
       checkpoint: checkpoint ? {
         turn: checkpoint.turn, status: threadStatus(checkpoint.status), goal: checkpoint.goal, lastRequest: checkpoint.lastRequest, branch: checkpoint.branch,
@@ -265,8 +259,14 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const pending = withDecisions(where.dataDir, store => store.pending(sessionId));
     if (!pending) return null;
     if (isApplying(where.dataDir, sessionId)) return 'This change is being applied now';
-    if (pending.revision === full.changes.revision && full.patch.length) {
-      // Finished only when the project holds exactly the reviewed result; dropped only when none of it was written.
+    // Settled from what the approval recorded, so a removed worktree does not matter.
+    const recovery = withDecisions(where.dataDir, store => store.recovery(sessionId));
+    if (recovery) {
+      // Finished only when the project holds exactly the reviewed result; dropped only when it is exactly as it was before.
+      if (await holdsResult(project, recovery.result)) { withDecisions(where.dataDir, store => store.finish(sessionId)); return null; }
+      if (await holdsResult(project, recovery.before)) { withDecisions(where.dataDir, store => store.drop(sessionId)); return null; }
+    } else if (pending.revision === full.changes.revision && full.patch.length) {
+      // A record made before approvals kept their before and after: judged from the worktree's change.
       if (await holdsResult(project, full.result)) { withDecisions(where.dataDir, store => store.finish(sessionId)); return null; }
       if (!(await checkApplies(project, full.patch))) { withDecisions(where.dataDir, store => store.drop(sessionId)); return null; }
     }
@@ -333,8 +333,10 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         const applied = current.changes.files.map(file => file.path);
         const release = markApplying(where.dataDir, id);
         try {
-          // Recorded before the files are written, so a stop in between is found and settled later.
-          withDecisions(where.dataDir, store => store.begin(id, revision, note, applied));
+          const project = (await showSession(where, ref, deps)).session.project;
+          // Recorded before the files are written, with each path's state before and after, so a stop in between is settled later from this record alone.
+          const before = await stateOf(project, current.result.map(item => item.path));
+          withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result: current.result, before }));
           // From here follow-ups are refused; one that started before must not be running.
           const { session } = await showSession(where, ref, deps);
           if (session.status === 'working') {
@@ -345,7 +347,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           try { await applyToProject(session.project, current.patch); } catch (error) { failure = error; }
           if (await holdsResult(session.project, current.result)) {
             decision = withDecisions(where.dataDir, store => store.finish(id));
-          } else if (!(await checkApplies(session.project, current.patch))) {
+          } else if (await holdsResult(session.project, before)) {
             // Nothing was written: the approval did not happen.
             withDecisions(where.dataDir, store => store.drop(id));
             throw new HttpError(409, `It could not be written to your project: ${failure instanceof Error ? failure.message.split('\n')[0] : 'the files did not match the review'}`);
@@ -380,12 +382,18 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const user = textInfo(userFile);
     const knowledge = textInfo(path.join(root, '.acp', 'knowledge.md'));
     let local = 0;
-    try { local = fs.readdirSync(path.join(root, '.acp', 'local')).length; } catch { /* none yet */ }
+    let localBytes = 0;
+    try {
+      for (const entry of fs.readdirSync(path.join(root, '.acp', 'local'), { withFileTypes: true })) {
+        local++;
+        if (entry.isFile()) localBytes += fs.statSync(path.join(root, '.acp', 'local', entry.name)).size;
+      }
+    } catch { /* none yet */ }
     const layers: MemoryLayer[] = [
       { layer: 'user', title: 'You', where: userFile, inGit: false, bytes: user.bytes, summary: user.bytes === null ? 'Not set up' : plural(user.lines, 'line') },
       { layer: 'project', title: 'Project', where: '.acp/knowledge.md', inGit: true, bytes: knowledge.bytes, summary: knowledge.bytes === null ? 'Not set up' : plural(knowledge.lines, 'line') },
       { layer: 'rule', title: 'Folder rules', where: '.acp/rules/', inGit: true, bytes: null, summary: plural(project.rules.length, 'rule') },
-      { layer: 'task', title: 'Task', where: '.acp/local/ and thread checkpoints', inGit: false, bytes: null, summary: plural(local, 'local file') },
+      { layer: 'task', title: 'Task', where: '.acp/local/ and thread checkpoints', inGit: false, bytes: local ? localBytes : null, summary: plural(local, 'local file') },
     ];
     return {
       layers,
@@ -422,38 +430,59 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const clean = relative.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     const full = path.resolve(root, clean);
     if (path.isAbsolute(relative) || (full !== root && !full.startsWith(root + path.sep))) throw new HttpError(400, `${relative} is not inside this project`);
+    // A link inside the project can lead anywhere; only where it really leads counts.
+    if (!insideReally(root, full)) throw new HttpError(400, `${relative} leads outside this project`);
     const rel = (target: string) => path.relative(root, target).split(path.sep).join('/');
     return { path: rel(full), parent: full === root ? null : rel(path.dirname(full)), entries: listFolders(full, rel) };
   }
 
   function stream(request: http.IncomingMessage, response: http.ServerResponse, ref: string, after: number, first: ThreadSummary) {
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-    const send = (message: StreamMessage, id?: number) => response.write(`${id !== undefined ? `id: ${id}\n` : ''}data: ${JSON.stringify(message)}\n\n`);
     let seq = after;
     let last = '';
     let closed = false;
-    const tick = async () => {
+    // A slow reader: nothing more is written until it has taken what it was sent.
+    let full = false;
+    const timers: NodeJS.Timeout[] = [];
+    const end = () => {
       if (closed) return;
+      closed = true;
+      for (const timer of timers) clearInterval(timer);
+      response.off('drain', drained);
+    };
+    const drained = () => { full = false; };
+    response.on('drain', drained);
+    response.on('close', end);
+    request.on('close', end);
+    if (request.destroyed || response.destroyed || response.writableEnded) { end(); return; }
+    const write = (text: string) => {
+      if (closed || full) return false;
+      if (!response.write(text)) full = true;
+      return true;
+    };
+    const send = (message: StreamMessage, id?: number) => write(`${id !== undefined ? `id: ${id}\n` : ''}data: ${JSON.stringify(message)}\n\n`);
+    const tick = async () => {
+      if (closed || full) return;
       for (const event of readEvents(where.dataDir, first.id, seq)) {
-        send({ type: 'event', event: toEvent(event) }, event.seq);
+        // Unsent events wait for the next tick; a reconnect resumes from the last id with Last-Event-ID.
+        if (!send({ type: 'event', event: toEvent(event) }, event.seq)) return;
         seq = event.seq;
       }
       try {
         const session = (await showSession(where, ref, deps)).session;
         const thread = toSummary(session, withDecisions(where.dataDir, store => store.get(session.id)));
-        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}`;
-        if (key !== last && !closed) { last = key; send({ type: 'thread', thread }); }
+        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}`;
+        if (key !== last && send({ type: 'thread', thread })) last = key;
       } catch { /* read again next time */ }
     };
     let busy = false;
-    const timer = setInterval(() => {
+    timers.push(setInterval(() => {
       if (busy) return;
       busy = true;
       tick().finally(() => { busy = false; });
-    }, 400);
+    }, 400));
     // Proxies close a quiet connection; a comment line keeps it open.
-    const keepAlive = setInterval(() => { if (!closed) response.write(': keep-alive\n\n'); }, 15_000);
-    request.on('close', () => { closed = true; clearInterval(timer); clearInterval(keepAlive); });
+    timers.push(setInterval(() => { write(': keep-alive\n\n'); }, 15_000));
     void tick();
   }
 
@@ -524,25 +553,30 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
             mode,
             // Chosen folders also pick the path rules the agent is given.
             files: context?.folders ?? [],
-            prepare: context ? worktree => placeContext(worktree, where.dataDir, context) : undefined,
+            // Saved before the agent starts, so a turn never runs without the record the page shows it from.
+            prepare: context ? async (worktree, id) => {
+              await placeContext(worktree, where.dataDir, context);
+              saveTurnContext(where.dataDir, id, 1, { context: toTurnContext(context), words });
+            } : undefined,
           }, deps);
-          if (context) saveTurnContext(where.dataDir, session.id, 1, toTurnContext(context));
           return json(response, 201, toSummary(session)), true;
         }
         if (area === 'threads' && ref && action === 'messages') {
           // A decided thread is closed: more work there could never be approved.
           // Taken in turn with approvals, so a follow-up and an approval are never both let in.
+          // sendFollowUp refuses a closed thread whichever API it comes through.
           const followUp = async () => {
-            const { session } = await showSession(where, ref, deps);
-            if (isApplying(where.dataDir, session.id)) throw new HttpError(409, 'This change is being applied now. Start a new thread to carry on');
-            const closed = withDecisions(where.dataDir, store => store.get(session.id) ?? store.pending(session.id));
-            if (closed) throw new HttpError(409, `This thread's change was ${closed.verdict}, so the thread is closed. Start a new thread to carry on`);
             const text = optionalString(input.text, 'text') ?? '';
             const context = resolveContext(await projectRoot(), where.dataDir, input.context);
-            if (context && text.trim()) await placeContext(session.worktree, where.dataDir, context);
-            const next = await sendFollowUp(where, ref, context && text.trim() ? `${text.trim()}${contextBlock(context)}` : text, deps);
-            if (context) saveTurnContext(where.dataDir, next.id, next.turns, toTurnContext(context));
-            return next;
+            return sendFollowUp(where, ref, context && text.trim() ? `${text.trim()}${contextBlock(context)}` : text, deps, {
+              agent: optionalString(input.agent, 'agent'),
+              model: optionalString(input.model, 'model'),
+              // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
+              prepare: context ? async session => {
+                await placeContext(session.worktree, where.dataDir, context);
+                saveTurnContext(where.dataDir, session.id, session.turns, { context: toTurnContext(context), words: text.trim() });
+              } : undefined,
+            });
           };
           const queued = approvals.then(followUp, followUp);
           approvals = queued.catch(() => {});
@@ -626,7 +660,10 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
     const parent = expandHome(optionalString(input.parent, 'parent')?.trim() ?? '');
     if (!path.isAbsolute(parent) || !fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) throw new HttpError(400, 'Choose an existing folder to clone into');
     const target = path.join(parent, cloneFolderName(url));
-    if (fs.existsSync(target)) throw new HttpError(409, `${target} already exists`);
+    // Made here, and only if it is not there: the folder then belongs to this
+    // request, so a failed clone removes only its own folder, never one
+    // another request made at the same time.
+    try { fs.mkdirSync(target); } catch { throw new HttpError(409, `${target} already exists`); }
     try {
       await cloneInto(url, target);
     } catch (error) {
