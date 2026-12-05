@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { readLinkedSkill } from '../skills/import.js';
+import { readLinkedSkill, writeSkillFile } from '../skills/import.js';
 
 const exec = promisify(execFile);
 
@@ -179,9 +179,9 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
         // next attach replaces it instead of taking it for the project's own.
         fs.mkdirSync(target, { recursive: true });
         fs.writeFileSync(path.join(target, MARKER), marker);
-        for (const [file, bytes] of files!) {
+        for (const [file, contents] of files!) {
           fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
-          fs.writeFileSync(path.join(target, file), bytes);
+          writeSkillFile(path.join(target, file), contents);
         }
       } else {
         fs.cpSync(source, target, { recursive: true });

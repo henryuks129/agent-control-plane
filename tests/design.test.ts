@@ -225,8 +225,38 @@ test('a linked skill is read once: the bytes checked are the bytes copied', () =
     // A change to the source after the check does not reach the copy.
     fs.writeFileSync(path.join(source, 'SKILL.md'), `# changed ${'ghp_' + 'c'.repeat(36)}`);
     assert.deepEqual([...read.keys()], ['SKILL.md']);
-    assert.equal(read.get('SKILL.md')!.toString('utf8'), '# checked');
+    assert.equal(read.get('SKILL.md')!.bytes.toString('utf8'), '# checked');
     assert.equal(readLinkedSkill(source), undefined, 'the changed source now holds a secret and is refused');
+  } finally { fs.rmSync(source, { recursive: true, force: true }); }
+});
+
+test('a linked skill keeps each file\'s mode, so its scripts still run', { skip: process.platform === 'win32' }, async () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: runs\ndescription: A linked skill\n---\n# runs');
+  fs.mkdirSync(path.join(source, 'scripts'));
+  fs.writeFileSync(path.join(source, 'scripts/check.sh'), '#!/bin/sh\necho ok\n');
+  fs.chmodSync(path.join(source, 'scripts/check.sh'), 0o750);
+  fs.chmodSync(path.join(source, 'SKILL.md'), 0o600);
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-project-'));
+  fs.mkdirSync(path.join(project, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(source, path.join(project, '.acp/skills/runs'), 'junction');
+  const repo = tempRepo();
+  try {
+    await attachSkills(repo, loadProjectSkills(project));
+    const target = path.join(repo, '.claude/skills/runs');
+    assert.equal(fs.statSync(path.join(target, 'scripts/check.sh')).mode & 0o777, 0o750);
+    assert.equal(fs.statSync(path.join(target, 'SKILL.md')).mode & 0o777, 0o600);
+  } finally {
+    for (const dir of [source, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a linked skill too large to hold in memory is refused', () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  try {
+    fs.writeFileSync(path.join(source, 'SKILL.md'), '# big');
+    fs.writeFileSync(path.join(source, 'data.bin'), Buffer.alloc(33 * 1024 * 1024));
+    assert.equal(readLinkedSkill(source), undefined);
   } finally { fs.rmSync(source, { recursive: true, force: true }); }
 });
 

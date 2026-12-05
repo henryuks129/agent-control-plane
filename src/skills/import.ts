@@ -84,14 +84,25 @@ function looksLikeText(buffer: Buffer): boolean {
   return !buffer.subarray(0, 8000).includes(0);
 }
 
+// Skills are instructions and small helpers. The checked bytes are held in
+// memory until they are written, so a folder far past this is refused.
+const MAX_SKILL_BYTES = 32 * 1024 * 1024;
+
+/** A kept file: the bytes that were checked, and its permission bits. */
+export interface SkillFile { bytes: Buffer; mode: number }
+
 /** What a skill folder holds, and whether it can come in. */
-function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; contents: Map<string, Buffer>; secret?: string } {
+function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; contents: Map<string, SkillFile>; secret?: string } {
   const keep: string[] = [];
-  const contents = new Map<string, Buffer>();
+  const contents = new Map<string, SkillFile>();
+  let total = 0;
   const left: string[] = [];
   const scripts: string[] = [];
   for (const file of filesIn(dir)) {
     if (CREDENTIAL_FILE.test(path.basename(file))) { left.push(file); continue; }
+    const stat = fs.statSync(path.join(dir, file));
+    total += stat.size;
+    if (total > MAX_SKILL_BYTES) return { keep, left, scripts, contents, secret: 'the skill is larger than 32 MB' };
     const buffer = fs.readFileSync(path.join(dir, file));
     if (looksLikeText(buffer)) {
       const kinds = findSecrets(buffer.toString('utf8'));
@@ -99,7 +110,7 @@ function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: s
     }
     if (SCRIPT.test(file) || file.split(path.sep)[0] === 'scripts') scripts.push(file);
     keep.push(file);
-    contents.set(file, buffer);
+    contents.set(file, { bytes: buffer, mode: stat.mode & 0o777 });
   }
   return { keep, left, scripts, contents };
 }
@@ -110,9 +121,16 @@ function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: s
  * from these, so a change to the source after the check cannot slip in.
  * Undefined when a file now looks like a secret.
  */
-export function readLinkedSkill(dir: string): Map<string, Buffer> | undefined {
+export function readLinkedSkill(dir: string): Map<string, SkillFile> | undefined {
   const check = inspectSkill(dir);
   return check.secret ? undefined : check.contents;
+}
+
+/** Writes a checked file with its own permission bits, so scripts still run. */
+export function writeSkillFile(target: string, file: SkillFile) {
+  fs.writeFileSync(target, file.bytes);
+  // The mode given on creation is narrowed by the umask; chmod sets it as it was.
+  fs.chmodSync(target, file.mode);
 }
 
 function licenceOf(dir: string, files: string[], licenceDir?: string): { name: string; copyFrom?: string } {
@@ -161,7 +179,7 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
   } else {
     for (const file of check.keep) {
       fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
-      fs.writeFileSync(path.join(dest, file), check.contents.get(file)!);
+      writeSkillFile(path.join(dest, file), check.contents.get(file)!);
     }
     if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(dest, path.basename(licence.copyFrom)));
   }
