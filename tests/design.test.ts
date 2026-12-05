@@ -181,6 +181,40 @@ test('a linked skill that now holds a secret is not attached', async () => {
   }
 });
 
+test('a linked skill refused on a later attach loses its earlier copy', async () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: later\ndescription: A linked skill\n---\n# later');
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-project-'));
+  fs.mkdirSync(path.join(project, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(source, path.join(project, '.acp/skills/later'), 'junction');
+  const repo = tempRepo();
+  try {
+    assert.deepEqual((await attachSkills(repo, loadProjectSkills(project))).attached, ['later']);
+    fs.writeFileSync(path.join(source, 'notes.md'), `key = ${'ghp_' + 'b'.repeat(36)}`);
+    assert.deepEqual(await attachSkills(repo, loadProjectSkills(project)), { attached: [], skipped: ['later'] });
+    for (const folder of ['.claude/skills', '.agents/skills']) assert.equal(fs.existsSync(path.join(repo, folder, 'later')), false, `${folder} no longer holds the old copy`);
+  } finally {
+    for (const dir of [source, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a linked skill whose SKILL.md is itself a link is skipped, not half attached', async () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-elsewhere-'));
+  fs.writeFileSync(path.join(elsewhere, 'real.md'), '---\nname: hollow\ndescription: A linked skill\n---\n# hollow');
+  fs.symlinkSync(path.join(elsewhere, 'real.md'), path.join(source, 'SKILL.md'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-project-'));
+  fs.mkdirSync(path.join(project, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(source, path.join(project, '.acp/skills/hollow'), 'junction');
+  const repo = tempRepo();
+  try {
+    assert.deepEqual(await attachSkills(repo, loadProjectSkills(project)), { attached: [], skipped: ['hollow'] });
+    assert.equal(fs.existsSync(path.join(repo, '.claude/skills/hollow')), false);
+  } finally {
+    for (const dir of [source, elsewhere, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('attaching twice does not repeat the ignore lines', async () => {
   const repo = tempRepo();
   const catalog = tempCatalog();

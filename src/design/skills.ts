@@ -163,19 +163,30 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     // only the files a copy-mode import would keep are copied, as files.
     const linked = fs.lstatSync(source).isSymbolicLink() ? fs.realpathSync(source) : undefined;
     const files = linked ? linkedSkillFiles(linked) : undefined;
-    if (linked && !files) {
+    // Refused now (a secret, or no SKILL.md that is a plain file): any copy
+    // ACP made before goes too, so agents do not read a skill the report
+    // calls skipped. The guard above means every existing target is ACP's.
+    if (linked && !files?.includes('SKILL.md')) {
+      for (const target of targets) fs.rmSync(target, { recursive: true, force: true });
       skipped.push(skill.name);
       continue;
     }
+    const marker = `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`;
     for (const target of targets) {
       fs.rmSync(target, { recursive: true, force: true });
       if (linked) {
+        // The marker goes first, so a copy cut short is still ACP's and the
+        // next attach replaces it instead of taking it for the project's own.
+        fs.mkdirSync(target, { recursive: true });
+        fs.writeFileSync(path.join(target, MARKER), marker);
         for (const file of files!) {
           fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
           fs.copyFileSync(path.join(linked, file), path.join(target, file));
         }
-      } else fs.cpSync(source, target, { recursive: true });
-      fs.writeFileSync(path.join(target, MARKER), `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`);
+      } else {
+        fs.cpSync(source, target, { recursive: true });
+        fs.writeFileSync(path.join(target, MARKER), marker);
+      }
     }
     ignore.push(...SKILL_FOLDERS.map(folder => `/${folder}/${skill.name}/`));
     attached.push(skill.name);
