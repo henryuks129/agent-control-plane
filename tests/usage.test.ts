@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveCommand } from '../src/cli/command.js';
 import { capacityFrom, claudeStatusLineReadings, codexLogReadings, codexReadings, windowName, type UsageReading } from '../src/usage/readings.js';
-import { UsageLedger } from '../src/usage/ledger.js';
+import { UsageLedger, openExisting, urlPathSupported } from '../src/usage/ledger.js';
 import { probeCodex, readCodexLog, type RpcSession } from '../src/usage/probes.js';
 import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/service.js';
 import { runUsageCommand } from '../src/usage/cli.js';
@@ -445,4 +445,23 @@ test('routing creates no store even if the file goes away while it is being open
     fs.existsSync = realExists;
   }
   assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
+test('the store is opened by URL only on Node versions whose SQLite module takes one', () => {
+  // node:sqlite accepts a URL path from Node 22.15.0 and 23.10.0.
+  for (const version of ['22.5.0', '22.14.1', '23.9.0']) assert.equal(urlPathSupported(version), false, version);
+  for (const version of ['22.15.0', '22.21.1', '23.10.0', '24.0.0', '26.1.0']) assert.equal(urlPathSupported(version), true, version);
+});
+
+test('on Node versions without URL paths, an existing store is still read and a missing one is not created', () => {
+  const dataDir = tempDir();
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  ledger.save([reading({ used: 40 })]);
+  ledger.close();
+  const db = openExisting(path.join(dataDir, 'acp.sqlite'), false);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM agent_usage').get() as { n: number }).n, 1);
+  db.close();
+  const empty = tempDir();
+  assert.throws(() => openExisting(path.join(empty, 'acp.sqlite'), false));
+  assert.deepEqual(fs.readdirSync(empty), []);
 });

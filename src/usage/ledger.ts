@@ -15,6 +15,32 @@ import type { UsageReading } from './readings.js';
 // more than the longest window any agent reports (a week).
 const KEEP_DAYS = 30;
 
+/** node:sqlite takes a URL as the path from Node 22.15.0 and 23.10.0; before that, only a string. */
+export function urlPathSupported(version: string = process.versions.node): boolean {
+  const [major, minor] = version.split('.').map(Number);
+  return major > 23 || (major === 23 && minor >= 10) || (major === 22 && minor >= 15);
+}
+
+/**
+ * Opens an existing store read-write without ever creating it.
+ *
+ * Where a URL path is accepted, SQLite's `mode=rw` does this in one step, so
+ * a file removed just before the open is not made again. Older Node 22
+ * releases (the project supports 22.5 and later) take only a string path, so
+ * there the file is checked and then opened: a file removed between the two
+ * is created again, empty. Still reading the store matters more there than
+ * that narrow window, because an unread store makes every plan look unknown.
+ */
+export function openExisting(file: string, urlPath: boolean = urlPathSupported()): DatabaseSync {
+  if (urlPath) {
+    const existing = pathToFileURL(path.resolve(file));
+    existing.searchParams.set('mode', 'rw');
+    return new DatabaseSync(existing);
+  }
+  if (!fs.existsSync(file)) throw new Error(`No usage store at ${file}`);
+  return new DatabaseSync(file);
+}
+
 export class UsageLedger {
   private db: DatabaseSync;
 
@@ -25,17 +51,14 @@ export class UsageLedger {
   // as routing before every run and `acp run --why`: no folder, file or table
   // is created and nothing is pruned. It throws when there is no store yet;
   // readings past the kept month are still left out by `latest`.
-  // The file is opened read-write but never created (SQLite's `mode=rw`), in
-  // one step, so a file removed just before the open is not made again.
+  // The file is opened read-write but never created (see `openExisting`).
   // SQLite's read-only flag is not used: a write that was cut off leaves a
   // journal that only a writable connection can roll back, and a read-only
   // one would fail and make every plan look unknown.
   constructor(dataDir: string, private now: () => Date = () => new Date(), options: { lookup?: boolean } = {}) {
     const file = path.join(dataDir, 'acp.sqlite');
     if (options.lookup) {
-      const existing = pathToFileURL(path.resolve(file));
-      existing.searchParams.set('mode', 'rw');
-      this.db = new DatabaseSync(existing);
+      this.db = openExisting(file);
       return;
     }
     fs.mkdirSync(dataDir, { recursive: true });
