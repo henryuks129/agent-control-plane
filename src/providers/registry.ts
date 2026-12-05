@@ -17,7 +17,8 @@ export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'gemini'
  * How much the agent may do on one run.
  * - `ask`:  read and answer. It cannot change files.
  * - `edit`: it may change files. It starts in the run's own worktree, but
- *   only an agent's own sandbox (Codex's) keeps writes inside it.
+ *   only an agent's own sandbox (Codex's) limits writes, and Codex's still
+ *   allows `$TMPDIR`, `/tmp` and writable roots from its own settings.
  */
 export type RunMode = 'ask' | 'edit';
 
@@ -156,7 +157,8 @@ const codex: AgentDefinition = {
   },
   runArgs(mode, cwd, model) {
     // Codex enforces these with its own sandbox: `read-only` cannot write at
-    // all, and `workspace-write` can write only inside the folder given by -C.
+    // all, and `workspace-write` can write inside the folder given by -C, plus
+    // `$TMPDIR`, `/tmp` and any writable roots in the user's Codex settings.
     return ['exec', '--sandbox', mode === 'edit' ? 'workspace-write' : 'read-only', '-C', cwd, ...withModel(model), '-']; // `-` tells Codex to read the prompt from standard input
   },
 };

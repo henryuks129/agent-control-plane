@@ -70,6 +70,7 @@ async function connect(agentId: string | undefined, again: boolean, deps: { run:
   const before = await agentStatus(agent, deps.run);
   // ACP never installs a tool: that is the user's choice, from the maker's own command.
   if (!before.installed) return { output: `${agent.name} is not installed. To install it, run: ${agent.install}\nThen run acp connect ${agent.id}.`, exitCode: 1 };
+  if (before.cannotStart) return { output: `${agent.name} cannot be started: ${before.cannotStart}`, exitCode: 1 };
   // A sign-in the tool already has is used as it is: no second sign-in.
   // `--again` is for the one case the status cannot see: a saved sign-in
   // the tool's service has since refused, which only a run reveals.
@@ -83,6 +84,7 @@ async function connect(agentId: string | undefined, again: boolean, deps: { run:
   if (!interactive) return { output: `Run ${signInCommand(agent)} in a terminal to sign in.`, exitCode: 1 };
   const opened = await interactive(agent.binary, agent.signInArgs);
   if (opened.missing) return { output: `${agent.name} could not be started. To install it, run: ${agent.install}`, exitCode: 1 };
+  if (opened.refused) return { output: `${agent.name}'s sign-in was not opened: ${opened.refused}`, exitCode: 1 };
 
   const after = await agentStatus(agent, deps.run);
   if (after.signedIn === null) {

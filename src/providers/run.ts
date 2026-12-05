@@ -107,6 +107,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
   // slow each run down for nothing.
   const status = await agentStatus(agent, deps.run);
   if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
+  if (status.cannotStart) throw new Error(`${agent.name} cannot be started: ${status.cannotStart}`);
   if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
 
   const worktree = await new GitManager(input.root, input.worktreeDir).ensureWorktree(input.runId);

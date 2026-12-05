@@ -91,8 +91,9 @@ acp run codex "Explain how memory rules are matched"
 Every run:
 
 1. Checks the agent is installed and signed in, and says what to do if not.
-2. Creates a Git worktree and a branch `acp/run-…`. Your project folder is
-   never touched.
+2. Creates a Git worktree and a branch `acp/run-…`. This step does not change
+   your project folder. Some agents can still reach it during the run; see
+   [how each agent is limited](#how-each-agent-is-limited).
 3. Gives the agent ACP's memory for those files, then your request
    (see [memory](memory.md)).
 4. If the request is design work, adds the built-in design skills
@@ -105,7 +106,7 @@ Every run:
 | Agent | Ask | Edit |
 |---|---|---|
 | Claude Code | `plan` permission mode | `acceptEdits`: file edits allowed, shell commands refused |
-| Codex | `read-only` sandbox | `workspace-write` sandbox, confined to the worktree |
+| Codex | `read-only` sandbox | `workspace-write` sandbox: the worktree, plus `$TMPDIR`, `/tmp` and any writable roots in your Codex settings |
 | OpenCode | its `plan` agent | its `build` agent with `--auto` |
 | Gemini CLI | `--approval-mode plan` | `--approval-mode auto_edit` |
 | Qwen Code | `--approval-mode plan` | `--approval-mode auto-edit`: shell commands refused |
@@ -121,8 +122,9 @@ Every run:
 
 An agent with no read-only mode runs only with `--edit`. ACP starts every run
 in its own worktree and merges nothing without you, but it only chooses the
-folder the agent starts in. Of the edit modes above, only Codex's sandbox keeps
-writes inside the worktree. Agents that may run shell commands with `--edit`,
+folder the agent starts in. Of the edit modes above, only Codex's sandbox limits
+where the agent writes, and it still allows `$TMPDIR`, `/tmp` and any writable
+roots set in your Codex settings. Agents that may run shell commands with `--edit`,
 such as Amp, Kiro CLI, Cline CLI, OpenCode with `--auto`, Pi and Goose, can
 reach files outside it. Run them only on projects where you accept that.
 

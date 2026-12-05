@@ -13,6 +13,8 @@ export interface CommandResult {
   missing: boolean;
   /** True when ACP stopped the program because it ran past its time limit. */
   timedOut?: boolean;
+  /** Why ACP refused to start the program, when it did (an unsafe Windows path). */
+  refused?: string;
 }
 
 /**
@@ -50,13 +52,15 @@ export interface AgentStatus {
   models?: Model[];
   /** What the user should do next, when something is missing. */
   next?: string;
+  /** Why ACP will not start this tool. Set only when it is found but refused. */
+  cannotStart?: string;
 }
 
 /**
  * Starts a program in the user's own terminal, so they can answer it: a
  * sign-in asks questions and opens a browser. Nothing it prints reaches ACP.
  */
-export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ code: number | null; missing: boolean }>;
+export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ code: number | null; missing: boolean; refused?: string }>;
 
 /**
  * Stops a program and everything it started. On Windows, killing cmd.exe
@@ -88,7 +92,8 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       launch = plan(binary, args);
     } catch (error) {
       // A path or argument cmd.exe cannot carry safely: a failed start, with the reason.
-      resolve({ code: null, stdout: '', stderr: error instanceof Error ? error.message : String(error), missing: false, timedOut: false });
+      const reason = error instanceof Error ? error.message : String(error);
+      resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
     const child = spawn(launch.file, launch.args, { cwd: options.cwd, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
@@ -124,8 +129,8 @@ export const interactiveRunner = (plan: typeof launchFor = launchFor): Interacti
     try {
       launch = plan(binary, args);
     } catch (error) {
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-      resolve({ code: null, missing: false });
+      // The caller says why; printing here as well would say it twice.
+      resolve({ code: null, missing: false, refused: error instanceof Error ? error.message : String(error) });
       return;
     }
     const child = spawn(launch.file, launch.args, { stdio: 'inherit', windowsVerbatimArguments: launch.windowsVerbatimArguments });
@@ -144,6 +149,11 @@ export async function agentStatus(agent: AgentDefinition, run: CommandRunner): P
   const version = await run(agent.binary, agent.versionArgs);
   if (version.missing) {
     return { id: agent.id, name: agent.name, installed: false, signedIn: false, ready: false, detail: 'Not installed', next: `install it: ${agent.install}` };
+  }
+  // Found, but ACP will not start it: not ready, whatever the sign-in, and
+  // the reason is the fix, so it is kept rather than read as "not checked".
+  if (version.refused) {
+    return { id: agent.id, name: agent.name, installed: true, signedIn: null, ready: false, detail: version.refused, cannotStart: version.refused };
   }
   const base = { id: agent.id, name: agent.name, installed: true, version: /\d+\.\d+\.\d+/.exec(version.stdout + version.stderr)?.[0] };
 

@@ -119,7 +119,10 @@ test('when the start cannot be planned, the runner reports a failed start instea
   const result = await commandRunner(refuse)('claude', ['--version']);
   assert.deepEqual({ code: result.code, missing: result.missing, timedOut: result.timedOut }, { code: null, missing: false, timedOut: false });
   assert.match(result.stderr, /cannot be started safely/);
-  assert.deepEqual(await interactiveRunner(refuse)('claude', ['auth', 'login']), { code: null, missing: false });
+  assert.match(result.refused ?? '', /cannot be started safely/);
+  const opened = await interactiveRunner(refuse)('claude', ['auth', 'login']);
+  assert.deepEqual({ code: opened.code, missing: opened.missing }, { code: null, missing: false });
+  assert.match(opened.refused ?? '', /cannot be started safely/);
 });
 
 test('one agent that cannot be started does not stop the others from being listed', async () => {
@@ -127,4 +130,49 @@ test('one agent that cannot be started does not stop the others from being liste
   const agents = await listAgents(commandRunner(refuse));
   assert.ok(agents.length > 1);
   assert.ok(agents.every(agent => agent.installed), 'a refused start is not "not installed"');
+  assert.ok(agents.every(agent => !agent.ready && agent.cannotStart === 'unsafe'), 'a refused start is never ready');
+});
+
+// ---- A refused start is never reported as ready ----
+
+import { execFileSync } from 'node:child_process';
+import { agentById } from '../src/providers/registry.js';
+import { agentStatus, type CommandRunner } from '../src/providers/detect.js';
+import { runAgent } from '../src/providers/run.js';
+import { runAgentsCommand } from '../src/providers/cli.js';
+
+const UNSAFE_PATH = 'The program path "C:\\Users\\Anna!\\gemini.cmd" cannot be started safely through cmd.exe.';
+const refusePath = () => { throw new Error(UNSAFE_PATH); };
+
+test('an agent with no sign-in check whose start is refused is not ready, and the status gives the reason', async () => {
+  const status = await agentStatus(agentById('gemini')!, commandRunner(refusePath));
+  assert.equal(status.ready, false);
+  assert.equal(status.cannotStart, UNSAFE_PATH);
+  assert.match(status.detail, /cannot be started safely/);
+});
+
+test('a run whose agent cannot be started is refused before any worktree is made', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-refused-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-q', '--allow-empty', '-m', 'init');
+  const worktreeDir = path.join(root, 'w');
+  await assert.rejects(
+    runAgent({ root, worktreeDir, dataDir: root, agentId: 'gemini', request: 'x', mode: 'ask', files: [], runId: 'r1' }, { run: commandRunner(refusePath) }),
+    /Gemini CLI cannot be started: The program path/,
+  );
+  assert.equal(fs.existsSync(worktreeDir), false);
+});
+
+test('acp connect fails when ACP refuses to open the sign-in', async () => {
+  const where = { root: process.cwd(), worktreeDir: process.cwd(), dataDir: process.cwd() };
+  // The program path itself is refused: connect stops before opening anything.
+  const refused = await runAgentsCommand('agents:connect', ['gemini'], where, { run: commandRunner(refusePath), interactive: interactiveRunner(refusePath) });
+  assert.equal(refused.exitCode, 1);
+  assert.match(refused.output, /cannot be started safely/);
+  // Only the sign-in start is refused: the exit code still says it never opened.
+  const version: CommandRunner = async () => ({ code: 0, stdout: '0.1.0\n', stderr: '', missing: false });
+  const signIn = await runAgentsCommand('agents:connect', ['gemini'], where, { run: version, interactive: interactiveRunner(refusePath) });
+  assert.equal(signIn.exitCode, 1);
+  assert.match(signIn.output, /cannot be started safely/);
 });

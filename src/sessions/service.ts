@@ -133,6 +133,7 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   });
   const status = await agentStatus(agent, deps.run);
   if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
+  if (status.cannotStart) throw new Error(`${agent.name} cannot be started: ${status.cannotStart}`);
   // Ready, not only signed in: OpenCode's free models need no sign-in.
   if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
 
