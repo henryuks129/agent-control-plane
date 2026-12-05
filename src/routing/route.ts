@@ -2,7 +2,7 @@
 // run now. Every step writes down why, so the choice can be shown before it
 // is used (`acp run --why`).
 
-import { agentById, type AgentId } from '../providers/registry.js';
+import { agentById, type AgentId, type RunMode } from '../providers/registry.js';
 import type { SizeEstimate } from './size.js';
 import type { RoutingConfig, Tier, TierModel } from './tiers.js';
 import type { UsageSource } from './usage.js';
@@ -21,6 +21,12 @@ export interface RouteInput {
   agent?: AgentId;
   /** Set when the person named a model. It is used as given. */
   model?: string;
+  /**
+   * What the run may do. A question is only routed to agents that can
+   * promise not to change files. Defaults to `ask`, the safe choice, as
+   * `acp run` does.
+   */
+  mode?: RunMode;
 }
 
 export interface Choice {
@@ -61,13 +67,24 @@ export function chooseModel(input: RouteInput): Choice {
   if (input.agent) reasons.push(`you chose ${nameOf(input.agent)}`);
 
   const skipped: string[] = [];
+  const mode = input.mode ?? 'ask';
+  // The same checks `runAgent` makes before it starts anything, so routing
+  // never picks an agent that would then be refused (and `--why` says why).
+  const refused = (agent: AgentId): string | undefined => {
+    const definition = agentById(agent);
+    if (definition?.cannotRun) return `acp cannot start ${agent} yet`;
+    if (mode === 'ask' && definition && !definition.readOnly) return `${agent} has no read-only mode, and this run only asks a question`;
+    return undefined;
+  };
+  const lowPlan = (agent: AgentId): string | undefined => {
+    const left = usage.remainingCapacity(agent);
+    return left !== undefined && left < config.lowCapacity ? `the plan has ${percent(left)} left` : undefined;
+  };
   const usable = (entry: TierModel): boolean => {
     const label = `${entry.agent}/${entry.model}`;
     if (!input.available[entry.agent]) { skipped.push(`${label}: ${entry.agent} is not ready (not installed or not signed in)`); return false; }
-    const sick = input.unhealthy?.(entry.agent, entry.model);
-    if (sick) { skipped.push(`${label}: ${sick}`); return false; }
-    const room = usage.remainingCapacity(entry.agent);
-    if (!entry.free && room !== undefined && room < config.lowCapacity) { skipped.push(`${label}: the plan has ${percent(room)} left`); return false; }
+    const why = refused(entry.agent) ?? input.unhealthy?.(entry.agent, entry.model) ?? (entry.free ? undefined : lowPlan(entry.agent));
+    if (why) { skipped.push(`${label}: ${why}`); return false; }
     return true;
   };
   const room = (entry: TierModel) => (entry.free ? 2 : usage.remainingCapacity(entry.agent) ?? UNKNOWN_ROOM);
@@ -93,8 +110,14 @@ export function chooseModel(input: RouteInput): Choice {
   }
 
   if (input.agent && input.available[input.agent] && !config.models.some(entry => entry.agent === input.agent && tiers.includes(entry.tier))) {
-    reasons.push(`no ${tiers.join(' or ')} model is listed for it, so it uses its own default`);
-    return pick(input.agent, undefined, tiers[0], skipped);
+    // The agent's own default model draws on the same plan, so the same
+    // limits apply to it as to a listed model.
+    const why = refused(input.agent) ?? lowPlan(input.agent);
+    if (why) skipped.push(`${input.agent} (its default model): ${why}`);
+    else {
+      reasons.push(`no ${tiers.join(' or ')} model is listed for it, so it uses its own default`);
+      return pick(input.agent, undefined, tiers[0], skipped);
+    }
   }
 
   throw new Error([
