@@ -15,14 +15,31 @@ import type { UsageReading } from './readings.js';
 // more than the longest window any agent reports (a week).
 const KEEP_DAYS = 30;
 
+// A report or a routing check runs on the UI server's only thread, so a
+// reader gives up on a held lock quickly; a writer can afford to wait.
+const READ_BUSY_TIMEOUT_MS = 250;
+
 export class UsageLedger {
-  private db: DatabaseSync;
+  // Undefined for a reader when there is nothing stored yet.
+  private db: DatabaseSync | undefined;
+  private hasTable: boolean;
+  private reader: boolean;
 
   // The clock is passed in so retention follows the same time as the
   // readings: the caller's `now`, not whatever day the code happens to run.
-  constructor(dataDir: string, private now: () => Date = () => new Date()) {
+  // A reader (`mode: 'read'`) opens the file read-only and never creates the
+  // file, the table or its index: reads must not write.
+  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { mode?: 'read' | 'write' } = {}) {
+    const file = path.join(dataDir, 'acp.sqlite');
+    this.reader = options.mode === 'read';
+    if (this.reader) {
+      this.db = fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined;
+      this.db?.exec(`PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
+      this.hasTable = Boolean(this.db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_usage'").get());
+      return;
+    }
     fs.mkdirSync(dataDir, { recursive: true });
-    this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+    this.db = new DatabaseSync(file);
     // Store and the status-line command open the same file; wait for their
     // lock rather than fail with SQLITE_BUSY.
     this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
@@ -30,16 +47,21 @@ export class UsageLedger {
       CREATE TABLE IF NOT EXISTS agent_usage (id INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,window_name TEXT NOT NULL,window_minutes INTEGER NOT NULL,used REAL NOT NULL,limit_value REAL,unit TEXT NOT NULL,resets_at TEXT,source TEXT NOT NULL,origin TEXT NOT NULL,plan TEXT,checked_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_agent_usage ON agent_usage(agent_id,window_name,checked_at DESC);
     `);
-    // No prune here: a report or a routing check only reads, so opening the
-    // ledger must not write. Reads skip old rows; `save` removes them.
+    this.hasTable = true;
+    // No prune here: only `save` writes. Reads skip old rows anyway.
+  }
+
+  private writable(): DatabaseSync {
+    if (this.reader || !this.db) throw new Error('This usage ledger was opened for reading');
+    return this.db;
   }
 
   private cutoff(): string { return new Date(this.now().getTime() - KEEP_DAYS * 86_400_000).toISOString(); }
 
   /** Drops readings past the kept month. Reads also skip them, so a store nobody writes to never serves them. */
-  prune(): void { this.db.prepare('DELETE FROM agent_usage WHERE checked_at < ?').run(this.cutoff()); }
+  prune(): void { this.writable().prepare('DELETE FROM agent_usage WHERE checked_at < ?').run(this.cutoff()); }
 
-  close(): void { this.db.close(); }
+  close(): void { this.db?.close(); }
 
   /**
    * Stores each reading once. The same observation (agent, window, source and
@@ -49,7 +71,7 @@ export class UsageLedger {
    * duplicates still opens.
    */
   save(readings: UsageReading[]): void {
-    const insert = this.db.prepare(`INSERT INTO agent_usage(agent_id,window_name,window_minutes,used,limit_value,unit,resets_at,source,origin,plan,checked_at)
+    const insert = this.writable().prepare(`INSERT INTO agent_usage(agent_id,window_name,window_minutes,used,limit_value,unit,resets_at,source,origin,plan,checked_at)
       SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM agent_usage WHERE agent_id=? AND window_name=? AND origin=? AND checked_at=?)`);
     for (const r of readings) insert.run(r.agentId, r.window, r.windowMinutes, r.used, r.limit, r.unit, r.resetsAt ?? null, r.source, r.from, r.plan ?? null, r.checkedAt, r.agentId, r.window, r.from, r.checkedAt);
     this.prune();
@@ -57,6 +79,7 @@ export class UsageLedger {
 
   /** The newest reading of each window for one agent, shortest window first. */
   latest(agentId: string): UsageReading[] {
+    if (!this.db || !this.hasTable) return [];
     const rows = this.db.prepare(`
       SELECT * FROM agent_usage u WHERE agent_id=? AND checked_at>=? AND id=(
         SELECT id FROM agent_usage WHERE agent_id=u.agent_id AND window_name=u.window_name ORDER BY checked_at DESC, id DESC LIMIT 1)
@@ -66,6 +89,7 @@ export class UsageLedger {
 
   /** Every kept reading of one window, newest first. */
   history(agentId: string, window: string): UsageReading[] {
+    if (!this.db || !this.hasTable) return [];
     return this.db.prepare('SELECT * FROM agent_usage WHERE agent_id=? AND window_name=? AND checked_at>=? ORDER BY checked_at DESC, id DESC').all(agentId, window, this.cutoff()).map(row => this.reading(row as Record<string, unknown>));
   }
 

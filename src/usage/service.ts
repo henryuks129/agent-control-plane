@@ -32,7 +32,7 @@ export async function refreshUsage(where: { dataDir: string; codexHome?: string 
 
 export function usageReport(where: { dataDir: string; now?: Date }): UsageReport {
   const now = where.now ?? new Date();
-  const ledger = new UsageLedger(where.dataDir, () => now);
+  const ledger = new UsageLedger(where.dataDir, () => now, { mode: 'read' });
   try {
     return {
       checkedAt: now.toISOString(),
@@ -53,7 +53,7 @@ export function usageReport(where: { dataDir: string; now?: Date }): UsageReport
  */
 export function remainingCapacity(agentId: string, where: { dataDir: string; now?: Date }): Capacity {
   const now = where.now ?? new Date();
-  const ledger = new UsageLedger(where.dataDir, () => now);
+  const ledger = new UsageLedger(where.dataDir, () => now, { mode: 'read' });
   try {
     return capacityFrom(agentId, ledger.latest(agentId), now);
   } finally {

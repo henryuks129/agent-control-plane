@@ -422,7 +422,7 @@ test('the usage ledger waits for a lock held by another connection instead of fa
   other.close();
 });
 
-test('the server refreshes usage only on a JSON POST; GET only reads', async () => {
+test('the refresh route sits behind the same write guard as every other POST', async () => {
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
   const server = startUi({ config: { dataDir }, store: {} } as never, 0);
@@ -436,4 +436,65 @@ test('the server refreshes usage only on a JSON POST; GET only reads', async () 
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async () => {
+  const { startUi } = await import('../src/cli/ui.js');
+  const dataDir = tempDir();
+  // A Codex log the old refresh would have read and saved. No codex on PATH,
+  // so the old code would fall back to this log rather than start a real tool.
+  const codexHome = tempDir();
+  const day = path.join(codexHome, 'sessions', '2026', '12', '02');
+  fs.mkdirSync(day, { recursive: true });
+  fs.writeFileSync(path.join(day, 'rollout-x.jsonl'), `${CODEX_LOG_LINE}\n`);
+  const saved = { CODEX_HOME: process.env.CODEX_HOME, PATH: process.env.PATH };
+  process.env.CODEX_HOME = codexHome;
+  process.env.PATH = tempDir();
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
+  try {
+    if (!started) return;
+    const { port } = server.address() as { port: number };
+    const response = await fetch(`http://127.0.0.1:${port}/api/usage?refresh=1`);
+    assert.equal(response.status, 200);
+    const report = await response.json() as { agents: Array<{ id: string; readings: unknown[] }> };
+    assert.deepEqual(report.agents.find(agent => agent.id === 'codex')?.readings, []);
+    assert.deepEqual(new UsageLedger(dataDir, () => NOW).latest('codex'), []);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.CODEX_HOME === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = saved.CODEX_HOME;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('a usage report on a new data folder creates no database and no table', () => {
+  const dataDir = tempDir();
+  const report = usageReport({ dataDir, now: NOW });
+  assert.ok(report.agents.every(agent => agent.readings.length === 0));
+  assert.equal(remainingCapacity('codex', { dataDir, now: NOW }).remainingPercent, null);
+  assert.equal(fs.existsSync(path.join(dataDir, 'acp.sqlite')), false);
+});
+
+test('a usage report on a database without the usage table leaves it without one', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  const file = path.join(dataDir, 'acp.sqlite');
+  new DatabaseSync(file).exec('CREATE TABLE tasks (id TEXT)');
+  assert.ok(usageReport({ dataDir, now: NOW }).agents.every(agent => agent.readings.length === 0));
+  const check = new DatabaseSync(file);
+  assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name='agent_usage'").get(), undefined);
+  check.close();
+});
+
+test('a read-only ledger gives up on a held lock quickly instead of holding up the server', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).save([reading({})]);
+  const reader = new UsageLedger(dataDir, () => NOW, { mode: 'read' });
+  const db = (reader as unknown as { db: InstanceType<typeof DatabaseSync> }).db;
+  const timeout = Object.values(db.prepare('PRAGMA busy_timeout').get() as Record<string, number>)[0];
+  assert.ok(timeout > 0 && timeout <= 500, `read timeout ${timeout}`);
+  assert.equal(reader.latest('codex').length, 1);
+  assert.throws(() => db.exec('DELETE FROM agent_usage'), /readonly|read-only/i);
+  reader.close();
 });
