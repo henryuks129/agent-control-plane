@@ -54,7 +54,7 @@ is missing from your copy, your copy predates the protection.
 | A config file that changes every object in ACP | The TOML reader refuses a key named `__proto__` and follows only a table's own keys. | `src/skills/toml.ts` |
 | Path traversal in memory and skills | File names are reduced to a safe slug or a checked name. | `slug` in `src/memory/local.ts`, `SAFE_NAME` in `src/skills/import.ts` |
 | Stolen GitHub tokens at rest | AES-256-GCM with a 16-byte tag, and a key kept outside the database. | `src/security/secrets.ts` |
-| OAuth tricks | Random single-use state, also bound to the browser by a per-sign-in cookie tagged with this ACP's instance id and callback address, so another ACP on the same host, even one run from a copy of this database, cannot clear it. Return paths stay on this site. | `src/auth/github.ts` |
+| OAuth tricks | Random single-use state, also bound to the browser by a per-sign-in cookie tagged with this ACP's instance id and callback address, so another ACP on the same host, even one run from a copy of this database, cannot clear it. The cookie holds a keyed hash of the state, never the state. Over HTTPS it is a `__Host-` cookie, which a sibling site cannot set; over plain HTTP it is not, so use HTTPS whenever sign-in crosses a network. Return paths stay on this site. | `src/auth/github.ts` |
 | CI write tokens used by outside pull requests | `pull_request_target` workflows check out only the default branch's `.github` folder, without saved credentials. Every action is pinned to a commit. Write permissions are given per job. | `.github/workflows/` |
 
 ## Known gaps
