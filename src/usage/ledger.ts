@@ -20,16 +20,18 @@ export class UsageLedger {
   // The clock is passed in so retention follows the same time as the
   // readings: the caller's `now`, not whatever day the code happens to run.
   //
-  // `readOnly` is for lookups that must leave the store as they found it,
-  // such as routing before every run and `acp run --why`: no folder, file or
-  // table is created and nothing is pruned. It throws when there is no store
-  // yet; readings past the kept month are still left out by `latest`.
-  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { readOnly?: boolean } = {}) {
+  // `lookup` is for reads that must leave the store as they found it, such
+  // as routing before every run and `acp run --why`: no folder, file or table
+  // is created and nothing is pruned. It throws when there is no store yet;
+  // readings past the kept month are still left out by `latest`.
+  // The file is not opened with SQLite's own read-only flag: a write that was
+  // cut off leaves a journal that only a writable connection can roll back,
+  // and a read-only one would fail and make every plan look unknown.
+  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { lookup?: boolean } = {}) {
     const file = path.join(dataDir, 'acp.sqlite');
-    if (options.readOnly) {
-      // Checked first: a Node that ignores `readOnly` would otherwise create the file.
+    if (options.lookup) {
       if (!fs.existsSync(file)) throw new Error(`No usage store at ${file}`);
-      this.db = new DatabaseSync(file, { readOnly: true });
+      this.db = new DatabaseSync(file);
       return;
     }
     fs.mkdirSync(dataDir, { recursive: true });

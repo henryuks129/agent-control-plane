@@ -412,3 +412,22 @@ test('routing reads usage without deleting readings or adding the usage table', 
   assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name = 'agent_usage'").get(), undefined);
   check.close();
 });
+
+test('routing still reads a store that an interrupted write left with a journal to roll back', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const writing = tempDir();
+  const ledger = new UsageLedger(writing, () => NOW);
+  ledger.save([reading({ used: 40 })]);
+  ledger.close();
+  // A write that never finished: copy the files while it is still open, as a
+  // crash would leave them. A tiny cache makes SQLite write the journal.
+  const db = new DatabaseSync(path.join(writing, 'acp.sqlite'));
+  db.exec('PRAGMA cache_size=1; BEGIN');
+  for (let i = 0; i < 12; i++) db.exec('INSERT INTO agent_usage(agent_id,window_name,window_minutes,used,limit_value,unit,resets_at,source,origin,plan,checked_at) SELECT agent_id,window_name,window_minutes,99,limit_value,unit,resets_at,source,origin,plan,checked_at FROM agent_usage');
+  const crashed = tempDir();
+  for (const name of ['acp.sqlite', 'acp.sqlite-journal']) fs.copyFileSync(path.join(writing, name), path.join(crashed, name));
+  db.exec('ROLLBACK');
+  db.close();
+  assert.equal(storedUsage(crashed, () => NOW).remainingCapacity('codex'), 0.6);
+});

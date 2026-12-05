@@ -72,10 +72,10 @@ export function storedUsage(dataDir: string, now: () => Date = () => new Date())
   return {
     remainingCapacity(agentId) {
       try {
-        // Read-only: routing runs before every run and for every --why, and
+        // A lookup: routing runs before every run and for every --why, and
         // must not create the store or prune it. `acp usage` keeps it tidy.
         const when = now();
-        const ledger = new UsageLedger(dataDir, () => when, { readOnly: true });
+        const ledger = new UsageLedger(dataDir, () => when, { lookup: true });
         try {
           const left = capacityFrom(agentId, ledger.latest(agentId), when).remainingPercent;
           return left === null ? undefined : left / 100;
