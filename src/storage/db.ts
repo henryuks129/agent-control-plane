@@ -12,6 +12,8 @@ export const LOCAL_ORGANIZATION_ID='ORG-LOCAL';
 
 export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStore {
   private db: DatabaseSync;
+  /** Windows will not delete the data folder while the database file is open. */
+  close() { this.db.close(); }
   constructor(dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
