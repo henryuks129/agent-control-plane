@@ -77,14 +77,14 @@ the app's message box, type `/` and the same word. Without `npm link`,
 | Command | What it does |
 |---|---|
 | `acp agents` | Each agent: installed, signed in, its models, what to fix |
-| `acp run [agent] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`) |
-| `acp new <agent> "<request>"` | Start a named session that works in the background |
+| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree |
+| `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
 | `acp sessions` / `acp send` / `acp stop` | List sessions, send a follow-up in the same conversation, stop one (its worktree is kept) |
 | `acp usage` | How much of each agent's plan is left |
 | `acp runs` / `acp clean` / `acp remove` | Runs still on this computer; remove ones that changed nothing, or one by name |
 | `acp init` / `acp memory <files>` / `acp sync` | Start project memory, see what an agent would be told, copy the summary into `AGENTS.md` and `CLAUDE.md` |
 | `acp proposals` / `acp accept <name>` | Rules agents have proposed, and accepting one |
-| `acp import` | Bring in skills, commands and MCP servers from your other agents |
+| `acp import` / `acp import <name> --yes` | List the skills, commands and MCP servers your other agents have; import the ones you name |
 | `acp skills` / `acp check <files>` | Design skills a request would get; look for design mistakes |
 | `acp start` / `acp mcp` / `acp doctor` | Open ACP in the browser, run it as an MCP server, show settings |
 
