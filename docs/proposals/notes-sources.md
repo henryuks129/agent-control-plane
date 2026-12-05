@@ -65,7 +65,9 @@ Works for an Obsidian vault and any Markdown folder alike. acp ignores
 and keeps a small index (titles, properties, links, word index) in SQLite,
 rebuilt from the files at any time.
 - **Token cost:** none to index (no model).
-- **Privacy:** nothing leaves the machine until an agent reads a note.
+- **Privacy:** nothing leaves the machine until an agent searches or reads.
+  Search results carry short snippets of note text, so a search already
+  sends some note content to the agent's model.
 - **Effort:** small to medium.
 - **What breaks:** acp does not see what Obsidian plugins compute (for
   example query results); only what is written in the files.
