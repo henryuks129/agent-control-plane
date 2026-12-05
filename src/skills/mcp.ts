@@ -42,8 +42,10 @@ const SECRET_NAME = /(?:api[-_]?key|token|password|passwd|secret|auth|bearer|cre
 
 // A flag whose next argument is an HTTP header: `--header "Authorization: Bearer abc"`.
 const HEADER_FLAG = /^(?:-H|--header)$/;
-// `Name: value`, the shape of a header given as an argument.
-const HEADER = /^([A-Za-z][\w-]*)\s*:\s*(.+)$/;
+// `Name: value`, the shape of a header given as an argument. The name takes
+// every character HTTP allows in one (RFC 9110 token), dots included, so a
+// name such as `X.Api.Key` is still read as a header.
+const HEADER = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:\s*(.+)$/;
 // Header names whose value is a credential even when given on its own.
 const SECRET_HEADER = /(?:auth|token|key|secret|cookie|session|password)/i;
 
@@ -64,6 +66,10 @@ function cleanArgs(args: string[], removed: string[]): string[] {
     if (header && (HEADER_FLAG.test(String(args[i - 1] ?? '')) || SECRET_HEADER.test(header[1]))) {
       out.push(`${header[1]}: ${REMOVED}`);
       removed.push(`value of header ${header[1]}`);
+    } else if (HEADER_FLAG.test(String(args[i - 1] ?? ''))) {
+      // A header that cannot be read as `Name: value` is still a header.
+      out.push(REMOVED);
+      removed.push('a header argument that could not be read');
     } else if (/^https?:\/\//i.test(arg)) {
       const before = removed.length;
       const url = cleanUrl(arg, removed);
@@ -104,15 +110,16 @@ function cleanUrl(url: string, removed: string[]): string {
   // the part holding a key, and lower-cases the host, which hides one. The
   // query, fragment and user name are removed below in any case, so a key
   // there does not cost the rest of the address.
-  const written = url.replace(/[?#][\s\S]*$/, '').replace(/^([a-z][\w+.-]*:\/\/)[^/@]*@/i, '$1');
+  const written = url.replace(/[?#][\s\S]*$/, '').replace(/^([a-z][\w+.-]*:\/\/)[^/\\@]*@/i, '$1');
   if (findSecrets(written).length || findSecrets(decoded(written)).length) {
     removed.push('the address, which looks like it holds a secret');
     return REMOVED;
   }
   // A key-shaped part the parser would drop must still count as removed,
   // so the caller keeps the cleaned address, not the one as written.
-  const writtenPath = written.replace(/^[a-z][\w+.-]*:\/\/[^/]*/i, '');
-  const droppedKey = writtenPath.split('/').some(segment => looksLikeKey(decoded(segment)));
+  // The parser reads \\ as / in web addresses, so both end a part here too.
+  const writtenPath = written.replace(/^[a-z][\w+.-]*:\/\/[^/\\]*/i, '');
+  const droppedKey = writtenPath.split(/[/\\]/).some(segment => looksLikeKey(decoded(segment)));
   try {
     const parsed = new URL(url);
     if (parsed.username || parsed.password) removed.push('user name and password in the address');

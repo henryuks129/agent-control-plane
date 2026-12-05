@@ -188,6 +188,24 @@ test('a header passed as an argument keeps its name and loses its value', () => 
   assert.doesNotMatch(JSON.stringify(cleaned.server), /short-token|acme-7|session=abc/);
 });
 
+test('a header name with any punctuation HTTP allows still loses its value', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', '--header', 'X.Api.Key: private-value-7', '-H', "X_Team~Id!: acme-8", '-H', 'no colon here-9'] });
+  assert.deepEqual(cleaned.server.args, ['mcp-remote', '--header', 'X.Api.Key: <removed>', '-H', 'X_Team~Id!: <removed>', '-H', '<removed>']);
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /private-value|acme-8|colon here/);
+});
+
+test('a key in a path part split off by a backslash is removed', () => {
+  // The parser reads \ as / and resolves "..", which would drop the key unseen.
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://x.test/Zk81q7RtZk81q7RtZk81q7Rt\\..\\mcp'] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /Zk81q7Rt/);
+  assert.ok(cleaned.removed.length > 0);
+});
+
+test('path text before an @ is not mistaken for a user name when a backslash ends the host', () => {
+  const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://x.test\\Zk81q7RtZk81q7RtZk81q7Rt\\..\\a@b'] });
+  assert.doesNotMatch(JSON.stringify(cleaned.server), /Zk81q7Rt/);
+});
+
 test('an address passed as an argument is cleaned like the server address', () => {
   const cleaned = cleanServer({ command: 'npx', args: ['mcp-remote', 'https://user:pw@mcp.example.com/mcp?api_key=k1'] });
   assert.deepEqual(cleaned.server.args, ['mcp-remote', 'https://mcp.example.com/mcp']);
