@@ -77,8 +77,10 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1') {
         // Each sign-in has its own cookie. Ones whose sign-in is finished or
         // expired are cleared here, and a few pending at once is enough, so
         // abandoned attempts cannot pile up until the browser drops cookies.
-        const live=github.pendingCookieNames();
-        const bindings=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(github.cookiePrefix())).map(value=>{const name=value.split('=')[0];return {name,live:live.has(name)};});
+        const sent=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(github.cookiePrefix()));
+        // Looked up only when this browser holds sign-in cookies to sort.
+        const live=sent.length?github.pendingCookieNames():new Set<string>();
+        const bindings=sent.map(value=>{const name=value.split('=')[0];return {name,live:live.has(name)};});
         if(bindings.filter(binding=>binding.live).length>=5) throw new Error('Too many GitHub sign-ins are in progress in this browser. Finish one, or wait 10 minutes and try again.');
         const target=github.begin(url.searchParams.get('returnTo') ?? '/app');
         const state=new URL(target).searchParams.get('state') ?? '';

@@ -261,3 +261,18 @@ test('a copy of the database run at another address keeps its own sign-in cookie
     } finally { first.close(); copy.close(); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(copyDir, { recursive: true, force: true }); }
 });
+
+test('expired sign-ins are pruned, not read on every start', () => withStore(store => {
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const future = new Date(Date.now() + 60_000).toISOString();
+  for (let i = 0; i < 50; i++) store.saveOAuthState({ state: `old${i}`, returnTo: '/app', createdAt: past, expiresAt: past });
+  store.saveOAuthState({ state: 'live', returnTo: '/app', createdAt: past, expiresAt: future });
+  assert.deepEqual(store.pendingOAuthStates(), ['live']);
+  const rows = (store as unknown as { db: { prepare(sql: string): { get(): { n: number } } } }).db.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n;
+  assert.equal(rows, 1, 'expired sign-ins are deleted');
+  // A new sign-in also clears abandoned ones, so they go even when no browser sends a cookie.
+  store.saveOAuthState({ state: 'old-again', returnTo: '/app', createdAt: past, expiresAt: past });
+  store.saveOAuthState({ state: 'next', returnTo: '/app', createdAt: past, expiresAt: future });
+  assert.deepEqual(['old-again', 'next'].map(state => store.oauthStatePending(state)), [false, true]);
+  assert.equal((store as unknown as { db: { prepare(sql: string): { get(): { n: number } } } }).db.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n, 2);
+}));
