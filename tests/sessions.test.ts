@@ -328,6 +328,39 @@ test('stopping ends the worker and its agent, and a late finish does not undo th
   assert.equal(new SessionStore(project.dataDir).get(session.id)!.status, 'stopped');
 });
 
+test('a finish from a turn that no longer owns the session changes nothing of the newer turn', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const store = new SessionStore(project.dataDir);
+  store.stop(session.id);
+  store.openTurn(session.id, 'more', 5);
+  store.setPid(session.id, 4242);
+  const stale = { session: session.id, name: session.name, agent: 'codex' as const, turn: 1, status: 'needs you' as const, goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, changed: [], commits: 0, lastMessage: '', next: 'n', at: new Date().toISOString() };
+  store.finishTurn(session.id, 1, { exitCode: null, status: 'needs you', reason: 'Codex was not started: unsafe', checkpoint: stale });
+  const after = store.get(session.id)!;
+  assert.equal(after.status, 'working');
+  assert.equal(after.pid, 4242);
+  assert.equal(after.reason, undefined);
+  assert.equal(after.checkpoint, undefined);
+});
+
+test('a finish that lands after a stop keeps the stop, and its checkpoint says stopped', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const store = new SessionStore(project.dataDir);
+  store.stop(session.id);
+  const late = { session: session.id, name: session.name, agent: 'codex' as const, turn: 1, status: 'needs you' as const, goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, changed: [], commits: 0, lastMessage: '', next: 'n', at: new Date().toISOString() };
+  store.finishTurn(session.id, 1, { exitCode: null, status: 'needs you', reason: 'Codex was not started: unsafe', checkpoint: late });
+  const after = store.get(session.id)!;
+  assert.equal(after.status, 'stopped');
+  assert.equal(after.checkpoint?.status, 'stopped');
+  assert.notEqual(after.checkpoint?.next, 'n');
+});
+
 test('the checkpoint is short and names everything another agent needs to pick the work up', () => {
   const text = renderCheckpoint({
     session: 's-1', name: 'fix-login', agent: 'codex', model: 'gpt-5', agentSessionId: 'thread-1', turn: 2, status: 'done',
