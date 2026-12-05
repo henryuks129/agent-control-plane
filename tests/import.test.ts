@@ -477,3 +477,99 @@ test('a skill copy into a worktree that fails leaves nothing a retry would mista
   const result = await attachSkills(worktree, [skill]);
   assert.deepEqual(result.attached, ['review-helper']);
 });
+
+// ---- Second review round ----
+
+const canLock = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+test('a skill whose SKILL.md is a link is not a project skill and is never attached', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-manifest-'));
+  const elsewhere = path.join(root, 'elsewhere.md');
+  write(elsewhere, '---\ndescription: Outside.\n---\nx\n');
+  fs.mkdirSync(path.join(root, '.acp/skills/linked-manifest'), { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(root, '.acp/skills/linked-manifest/SKILL.md'));
+  assert.deepEqual(loadProjectSkills(root), []);
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-worktree-'));
+  execFileSync('git', ['init', '-q'], { cwd: worktree });
+  const result = await attachSkills(worktree, [{ name: 'linked-manifest', repository: 'this project', commit: '', source: '', licence: '-', role: 'default', keywords: [], summary: '', digest: '', dir: path.join(root, '.acp/skills/linked-manifest') }]);
+  assert.deepEqual(result.attached, []);
+  assert.equal(fs.existsSync(path.join(worktree, '.claude/skills/linked-manifest')), false);
+});
+
+test('a link placed in .acp/skills without acp import is not a project skill', () => {
+  const { home, root } = fixture();
+  fs.mkdirSync(path.join(root, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(path.join(home, '.claude/skills/review-helper'), path.join(root, '.acp/skills/planted'), 'junction');
+  assert.deepEqual(loadProjectSkills(root).map(skill => skill.name), []);
+});
+
+test('an install that fails at the last step keeps the earlier import', (t) => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  const skill = path.join(root, '.acp/skills/standup/SKILL.md');
+  const before = fs.readFileSync(skill, 'utf8');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    // Only the step that puts the new copy in place fails; restoring the old one works.
+    if (String(to) === path.join(root, '.acp/skills/standup') && path.basename(String(from)) === 'new') throw Object.assign(new Error('rename failed'), { code: 'EBUSY' });
+    return rename(from, to);
+  });
+  const report = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  t.mock.restoreAll();
+  assert.match(report.refused.join('\n'), /standup.*rename failed/);
+  assert.equal(fs.readFileSync(skill, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.acp/skills')), ['standup']);
+});
+
+test('a link import whose Git exclusion cannot be written leaves nothing behind and can be retried', { skip: !canLock }, () => {
+  const { home, root } = fixture();
+  const exclude = path.join(root, '.git/info/exclude');
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.writeFileSync(exclude, '/.acp/skills/review-helper/\n');
+  fs.chmodSync(exclude, 0o444);
+  try {
+    const report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+    assert.deepEqual(report.imported, []);
+    assert.equal(fs.existsSync(path.join(root, '.acp/skills/review-helper')), false);
+  } finally {
+    fs.chmodSync(exclude, 0o644);
+  }
+  const retry = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(retry.imported, ['claude:skill:review-helper']);
+});
+
+test('a worktree copy is made only after Git has been told to ignore it', { skip: !canLock }, async () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' });
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-worktree-'));
+  execFileSync('git', ['init', '-q'], { cwd: worktree });
+  const exclude = path.join(worktree, '.git/info/exclude');
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.writeFileSync(exclude, '');
+  fs.chmodSync(exclude, 0o444);
+  try {
+    const skill = loadProjectSkills(root).find(entry => entry.name === 'review-helper')!;
+    await assert.rejects(attachSkills(worktree, [skill]));
+    assert.equal(fs.existsSync(path.join(worktree, '.claude/skills/review-helper')), false);
+  } finally {
+    fs.chmodSync(exclude, 0o644);
+  }
+});
+
+test("an import never removes staging it does not own, and waits for another import's lock", () => {
+  const { home, root } = fixture();
+  const foreign = path.join(root, '.acp/skills/.standup.importing/note.md');
+  write(foreign, 'someone else\n');
+  let report = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['claude:command:standup']);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'someone else\n');
+  // A lock held by a running process stops a second import of the same name.
+  write(path.join(root, '.acp/skills/.standup.lock'), `${process.ppid}\n`);
+  report = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  assert.match(report.refused.join('\n'), /standup.*another import/);
+  // A lock left by a process that has ended is taken over.
+  write(path.join(root, '.acp/skills/.standup.lock'), '999999999\n');
+  report = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['claude:command:standup']);
+  assert.equal(fs.existsSync(path.join(root, '.acp/skills/.standup.lock')), false);
+});

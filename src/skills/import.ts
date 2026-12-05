@@ -16,7 +16,7 @@ import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
 import { cleanServer, type CleanServer } from './mcp.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
-import { CREDENTIAL_FILE } from './files.js';
+import { CREDENTIAL_FILE, IMPORT_RECORD } from './files.js';
 
 export type Mode = 'copy' | 'link';
 
@@ -29,10 +29,11 @@ export interface ImportReport {
 }
 
 interface Record {
-  skills: { [name: string]: { id: string; from: string; summary: string; mode: Mode; licence: string } };
+  /** `linkedTo` is the real path a `--link` import points at; a link that no longer matches it is not used. */
+  skills: { [name: string]: { id: string; from: string; summary: string; mode: Mode; licence: string; linkedTo?: string } };
 }
 
-const RECORD = '.acp/imported.json';
+const RECORD = IMPORT_RECORD;
 const MCP_FILE = '.acp/mcp.json';
 const BLOCK_START = '<!-- acp:imported -->';
 const BLOCK_END = '<!-- /acp:imported -->';
@@ -117,17 +118,31 @@ function licenceOf(dir: string, files: string[], licenceDir?: string): { name: s
   return { name: declared ? `${declared} (stated in SKILL.md)` : '' };
 }
 
-function excludeFromGit(root: string, line: string) {
-  let file: string;
+function excludeFile(root: string): string | null {
   try {
-    file = path.resolve(root, execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+    return path.resolve(root, execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
   } catch {
-    return; // Not a Git repository: there is nothing to keep it out of.
+    return null; // Not a Git repository: there is nothing to keep it out of.
   }
+}
+
+/** Adds a line to Git's own ignore list. Returns whether it was added (so a failure can take it back). */
+function excludeFromGit(root: string, line: string): boolean {
+  const file = excludeFile(root);
+  if (!file) return false;
   const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (existing.split('\n').includes(line)) return;
+  if (existing.split('\n').includes(line)) return false;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
+  return true;
+}
+
+function unexclude(root: string, lines: string[]) {
+  const file = excludeFile(root);
+  if (!file || !fs.existsSync(file)) return;
+  const existing = fs.readFileSync(file, 'utf8');
+  const kept = existing.split('\n').filter(line => !lines.includes(line));
+  if (kept.length !== existing.split('\n').length) fs.writeFileSync(file, kept.join('\n'));
 }
 
 /**
@@ -135,18 +150,67 @@ function excludeFromGit(root: string, line: string) {
  * only once it is whole. A failure part-way leaves the earlier import, and
  * the record that describes it, exactly as they were.
  */
-function replaceDir(dest: string, build: (staged: string) => void) {
-  const staged = path.join(path.dirname(dest), `.${path.basename(dest)}.importing`);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.rmSync(staged, { recursive: true, force: true });
-  try {
-    build(staged);
-  } catch (error) {
-    fs.rmSync(staged, { recursive: true, force: true });
-    throw error;
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/** Only one import writes a given skill at a time. A lock left by an import that has ended is taken over. */
+function lock(parent: string, name: string): () => void {
+  const file = path.join(parent, `.${name}.lock`);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.writeFileSync(file, `${process.pid}\n`, { flag: 'wx' });
+      return () => fs.rmSync(file, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw error;
+      const pid = Number(fs.readFileSync(file, 'utf8').trim());
+      if (Number.isInteger(pid) && pid > 0 && alive(pid)) throw new Error(`another import is writing ${name} (process ${pid}). Try again when it has finished.`);
+      fs.rmSync(file, { force: true });
+    }
   }
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.renameSync(staged, dest);
+}
+
+/**
+ * Builds the new skill in a staging folder of its own and swaps it in only
+ * once it is whole. The earlier import is moved aside, not deleted, until the
+ * new one is in place, so a failure at any step leaves it, and the record that
+ * describes it, as they were.
+ */
+function replaceDir(dest: string, build: (staged: string) => void) {
+  const parent = path.dirname(dest);
+  const name = path.basename(dest);
+  fs.mkdirSync(parent, { recursive: true });
+  const release = lock(parent, name);
+  // A unique folder per import, so cleanup only ever removes this import's own files.
+  const work = fs.mkdtempSync(path.join(parent, `.${name}.importing-`));
+  let keepWork = false;
+  try {
+    const staged = path.join(work, 'new');
+    build(staged);
+    const previous = path.join(work, 'previous');
+    let moved = false;
+    try { fs.lstatSync(dest); fs.renameSync(dest, previous); moved = true; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    try {
+      fs.renameSync(staged, dest);
+    } catch (error) {
+      if (moved) {
+        try { fs.renameSync(previous, dest); } catch {
+          // Keep the earlier import where it is rather than lose it.
+          keepWork = true;
+          throw new Error(`${error instanceof Error ? error.message : error}; the earlier copy is kept in ${work}`);
+        }
+      }
+      throw error;
+    }
+    fs.rmSync(work, { recursive: true, force: true });
+  } catch (error) {
+    if (!keepWork) fs.rmSync(work, { recursive: true, force: true });
+    throw error;
+  } finally {
+    release();
+  }
 }
 
 function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, report: ImportReport) {
@@ -166,31 +230,40 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
   }
   const licence = licenceOf(source, check.keep, item.licenceDir);
 
-  replaceDir(dest, staged => {
-    if (mode === 'link') {
-      // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
-      fs.symlinkSync(source, staged, 'junction');
-    } else {
-      for (const file of check.keep) {
-        fs.mkdirSync(path.dirname(path.join(staged, file)), { recursive: true });
-        fs.copyFileSync(path.join(source, file), path.join(staged, file));
+  // Git must ignore a link before it exists, so it can never be committed.
+  // No trailing slash: Git sees a link as a file, and `name/` matches folders only.
+  const ignoreLine = `/.acp/skills/${item.name}`;
+  const added = mode === 'link' && excludeFromGit(root, ignoreLine);
+  try {
+    replaceDir(dest, staged => {
+      if (mode === 'link') {
+        // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
+        fs.symlinkSync(source, staged, 'junction');
+      } else {
+        for (const file of check.keep) {
+          fs.mkdirSync(path.dirname(path.join(staged, file)), { recursive: true });
+          fs.copyFileSync(path.join(source, file), path.join(staged, file));
+        }
+        if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(staged, path.basename(licence.copyFrom)));
       }
-      if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(staged, path.basename(licence.copyFrom)));
-    }
-  });
+    });
+  } catch (error) {
+    // The earlier import is still in place; it must not be newly hidden from Git.
+    if (added) unexclude(root, [ignoreLine]);
+    throw error;
+  }
   if (mode === 'link') {
-    // The link points into this person's home folder, which no one else has,
-    // so it must never be committed. No trailing slash: Git sees a link as a
-    // file, and `name/` matches folders only.
-    excludeFromGit(root, `/.acp/skills/${item.name}`);
     report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);
+  } else {
+    // A copy replacing an earlier link belongs in Git again.
+    unexclude(root, [ignoreLine, `${ignoreLine}/`]);
   }
   if (check.left.length) report.notes.push(`${item.name}: left behind ${check.left.join(', ')}, because files like these hold credentials.`);
   if (check.skipped.length) report.notes.push(`${item.name}: left behind ${check.skipped.join(', ')}.`);
   if (check.links.length) report.notes.push(`${item.name}: left behind the links ${check.links.join(', ')}, because a link can point anywhere on this computer.`);
   if (check.scripts.length) report.notes.push(`${item.name}: includes scripts (${check.scripts.join(', ')}). An agent that follows this skill may run them, so read them before committing.`);
   if (!licence.name) report.notes.push(`${item.name}: no licence found. Check you may share it before committing .acp/skills/${item.name}.`);
-  record.skills[item.name] = { id: item.id, from: item.from, summary: item.summary, mode, licence: licence.name || 'none found' };
+  record.skills[item.name] = { id: item.id, from: item.from, summary: item.summary, mode, licence: licence.name || 'none found', ...(mode === 'link' ? { linkedTo: fs.realpathSync(source) } : {}) };
   report.imported.push(item.id);
 }
 

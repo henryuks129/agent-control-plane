@@ -20,3 +20,26 @@ export function skillFileFilter(source: string): (file: string) => boolean {
     try { return !fs.lstatSync(file).isSymbolicLink(); } catch { return false; }
   };
 }
+
+/** Where `acp import` records what it brought in. */
+export const IMPORT_RECORD = '.acp/imported.json';
+
+/** A skill folder's SKILL.md must be a real file: a link could point anywhere. */
+export function hasRegularManifest(dir: string): boolean {
+  try { return fs.lstatSync(path.join(dir, 'SKILL.md')).isFile(); } catch { return false; }
+}
+
+/**
+ * Whether a link in `.acp/skills/` was made by `acp import --link` and still
+ * points where it did then. Any other link is ignored, so a link placed there
+ * some other way can never make ACP copy files from where it points.
+ */
+export function approvedLink(root: string, name: string): boolean {
+  try {
+    const record = JSON.parse(fs.readFileSync(path.join(root, IMPORT_RECORD), 'utf8')) as { skills?: Record<string, { mode?: string; linkedTo?: string }> };
+    const entry = record.skills && Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
+    return entry?.mode === 'link' && typeof entry.linkedTo === 'string' && fs.realpathSync(path.join(root, '.acp', 'skills', name)) === entry.linkedTo;
+  } catch {
+    return false;
+  }
+}

@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { skillFileFilter } from '../skills/files.js';
+import { approvedLink, hasRegularManifest, skillFileFilter } from '../skills/files.js';
 
 const exec = promisify(execFile);
 
@@ -75,7 +75,11 @@ export function loadProjectSkills(root: string): DesignSkill[] {
     // `existsSync` follows links, so a skill linked in by `acp import --link` counts too.
     // A name starting with a dot is never a skill: `acp import` builds a new
     // skill in `.name.importing` and only then moves it into place.
-    .filter(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isSymbolicLink()) && fs.existsSync(path.join(base, entry.name, 'SKILL.md')))
+    // A link counts only when `acp import --link` made it, and SKILL.md must
+    // be a real file: either kind of link could point anywhere.
+    .filter(entry => !entry.name.startsWith('.')
+      && (entry.isDirectory() || (entry.isSymbolicLink() && approvedLink(root, entry.name)))
+      && hasRegularManifest(path.join(base, entry.name)))
     .map(entry => {
       const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(path.join(base, entry.name, 'SKILL.md'), 'utf8'))?.[1] ?? '';
       const field = (name: string) => new RegExp(`^${name}:\\s*(.+)$`, 'm').exec(header)?.[1].trim().replace(/^["']|["']$/g, '') ?? '';
@@ -148,8 +152,8 @@ export function loadDesignSetting(root: string): DesignSetting {
 export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir()): Promise<{ attached: string[]; skipped: string[] }> {
   const attached: string[] = [];
   const skipped: string[] = [];
-  const ignore: string[] = [];
 
+  const planned: Array<{ skill: DesignSkill; targets: string[]; source: string }> = [];
   for (const skill of skills) {
     const targets = SKILL_FOLDERS.map(folder => path.join(worktree, folder, skill.name));
     // The project's own skill of the same name wins, in every folder, so
@@ -158,27 +162,21 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
       skipped.push(skill.name);
       continue;
     }
-    for (const target of targets) {
-      fs.rmSync(target, { recursive: true, force: true });
-      // A project skill may be a link into the person's own folder (`acp import
-      // --link`). Copying from its real path gives the worktree real files, so
-      // an edit there never reaches the original; the filter keeps out
-      // credential files and links, as the import itself does.
-      const source = fs.realpathSync(skill.dir ?? path.join(dir, skill.name));
-      // A copy that fails part-way would leave a folder with no marker, which a
-      // later run would take for the project's own skill and never repair.
-      try {
-        fs.cpSync(source, target, { recursive: true, filter: skillFileFilter(source) });
-        fs.writeFileSync(path.join(target, MARKER), `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`);
-      } catch (error) {
-        fs.rmSync(target, { recursive: true, force: true });
-        throw error;
-      }
+    // A project skill may be a link into the person's own folder (`acp import
+    // --link`). Copying from its real path gives the worktree real files, so
+    // an edit there never reaches the original.
+    const source = fs.realpathSync(skill.dir ?? path.join(dir, skill.name));
+    if (!hasRegularManifest(source)) {
+      skipped.push(skill.name);
+      continue;
     }
-    ignore.push(...SKILL_FOLDERS.map(folder => `/${folder}/${skill.name}/`));
-    attached.push(skill.name);
+    planned.push({ skill, targets, source });
   }
 
+  // Git is told to ignore the copies before any is made, so a copy can never
+  // sit in the worktree where an agent could commit it. If this fails, nothing
+  // has been copied yet.
+  const ignore = planned.flatMap(({ skill }) => SKILL_FOLDERS.map(folder => `/${folder}/${skill.name}/`));
   if (ignore.length) {
     // `info/exclude` is Git's ignore list that is itself never committed, so
     // nothing in the user's repository changes.
@@ -190,6 +188,24 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
     }
+  }
+
+  for (const { skill, targets, source } of planned) {
+    for (const target of targets) {
+      fs.rmSync(target, { recursive: true, force: true });
+      // A copy that fails part-way would leave a folder with no marker, which a
+      // later run would take for the project's own skill and never repair.
+      try {
+        // The filter keeps out credential files and links, as the import does.
+        fs.cpSync(source, target, { recursive: true, filter: skillFileFilter(source) });
+        if (!hasRegularManifest(target)) throw new Error(`${skill.name} has no SKILL.md after copying, so it was not attached.`);
+        fs.writeFileSync(path.join(target, MARKER), `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`);
+      } catch (error) {
+        fs.rmSync(target, { recursive: true, force: true });
+        throw error;
+      }
+    }
+    attached.push(skill.name);
   }
   return { attached, skipped };
 }
