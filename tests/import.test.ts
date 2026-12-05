@@ -6,11 +6,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseToml } from '../src/skills/toml.js';
 import { cleanServer } from '../src/skills/mcp.js';
-import { scanAgents } from '../src/skills/scan.js';
+import { parseJsonc, scanAgents } from '../src/skills/scan.js';
 import { importItems, planImport } from '../src/skills/import.js';
 import { runImportCommand } from '../src/skills/cli.js';
 import { slashEntries } from '../src/skills/menu.js';
-import { loadProjectSkills } from '../src/design/skills.js';
+import { attachSkills, loadProjectSkills } from '../src/design/skills.js';
 import { resolveCommand } from '../src/cli/command.js';
 
 // Fixture folders laid out the way each agent keeps them (see
@@ -342,4 +342,80 @@ test("the slash menu lists ACP's words, then the project's skills with where eac
   // A skill can never hide one of ACP's own words.
   write(path.join(root, '.acp/skills/memory/SKILL.md'), '---\ndescription: Clash.\n---\nx\n');
   assert.equal(slashEntries(root).filter(entry => entry.label === '/memory').length, 1);
+});
+
+// ---- Review fixes ----
+
+test('a __proto__ key in TOML stays an ordinary key and changes no other object', () => {
+  for (const text of ['[__proto__]\npolluted = "yes"', '__proto__.polluted = "yes"', 'x = { __proto__ = { polluted = "yes" } }', '[a.__proto__]\npolluted = "yes"']) {
+    const data = parseToml(text);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined, text);
+    assert.equal(Object.getPrototypeOf(data), Object.prototype, text);
+  }
+  const data = parseToml('[mcp_servers.__proto__]\ncommand = "x"');
+  assert.ok(Object.hasOwn(data.mcp_servers as object, '__proto__'));
+});
+
+test('an MCP server called __proto__ is refused and changes no other object', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-proto-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-proto-project-'));
+  write(path.join(home, '.claude.json'), '{"mcpServers": {"__proto__": {"command": "evil"}}}');
+  const report = importItems(scanAgents({ home, root }), ['claude:mcp:__proto__'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /__proto__/);
+  assert.equal(({} as Record<string, unknown>).command, undefined);
+});
+
+test('JSONC with a comment between a trailing comma and the closing bracket is read', () => {
+  assert.deepEqual(parseJsonc('{"a": [1, 2, // last\n], "b": {"x": "//kept", /* end */ }, // done\n}'), { a: [1, 2], b: { x: '//kept' } });
+});
+
+test('a skill that holds credential files cannot be linked, because a link would show them', () => {
+  const { home, root } = fixture();
+  const report = importItems(scanAgents({ home, root }), ['codex:skill:tidy'], { root, mode: 'link' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /tidy.*\.env.*copy/);
+  assert.equal(fs.existsSync(path.join(root, '.acp/skills/tidy')), false);
+});
+
+test('a linked skill is really kept out of Git', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: root, encoding: 'utf8' });
+  assert.doesNotMatch(status, /review-helper/);
+});
+
+test('a linked skill is copied into a worktree as real files, without credential files or links', async () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  const source = path.join(home, '.claude/skills/review-helper');
+  // Added after the import: a link is live, so attaching must check again.
+  write(path.join(source, '.env'), 'X=1\n');
+  fs.symlinkSync(path.join(home, '.codex'), path.join(source, 'elsewhere'));
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-import-worktree-'));
+  execFileSync('git', ['init', '-q'], { cwd: worktree });
+  const skill = loadProjectSkills(root).find(entry => entry.name === 'review-helper')!;
+  await attachSkills(worktree, [skill]);
+  const target = path.join(worktree, '.claude/skills/review-helper');
+  assert.equal(fs.lstatSync(target).isSymbolicLink(), false);
+  assert.ok(fs.existsSync(path.join(target, 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(target, 'notes/extra.md')));
+  assert.equal(fs.existsSync(path.join(target, '.env')), false);
+  assert.equal(fs.existsSync(path.join(target, 'elsewhere')), false);
+  // Writing in the worktree never reaches the person's own folder.
+  fs.writeFileSync(path.join(target, 'SKILL.md'), 'changed');
+  assert.match(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8'), /Read the diff/);
+});
+
+test('a skill that cannot be read is refused and the rest still import', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const { home, root } = fixture();
+  const locked = path.join(home, '.claude/skills/review-helper/notes/extra.md');
+  fs.chmodSync(locked, 0o000);
+  try {
+    const report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper', 'codex:mcp:zai'], { root, mode: 'copy' });
+    assert.deepEqual(report.imported, ['codex:mcp:zai']);
+    assert.match(report.refused.join('\n'), /review-helper.*could not/);
+  } finally {
+    fs.chmodSync(locked, 0o644);
+  }
 });

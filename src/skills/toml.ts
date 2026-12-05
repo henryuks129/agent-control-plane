@@ -113,10 +113,19 @@ function unescape(raw: string): string {
   });
 }
 
+// Keys are written with defineProperty and read only when they are the
+// table's own. A plain `table[key] = value` with the key `__proto__` would
+// change the table's prototype, and reading `table.__proto__` would return
+// Object.prototype, so a config file could change every object in ACP.
+function set(table: Table, key: string, value: Value) {
+  Object.defineProperty(table, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function descend(table: Table, keys: string[], reader: Reader): Table {
   let at = table;
   for (const key of keys) {
-    const next = at[key] ??= {};
+    if (!Object.hasOwn(at, key)) set(at, key, {});
+    const next = at[key];
     if (typeof next !== 'object' || Array.isArray(next)) reader.fail(`${keys.join('.')} is not a table`);
     at = next as Table;
   }
@@ -124,7 +133,7 @@ function descend(table: Table, keys: string[], reader: Reader): Table {
 }
 
 function assign(table: Table, keys: string[], value: Value, reader: Reader) {
-  descend(table, keys.slice(0, -1), reader)[keys[keys.length - 1]] = value;
+  set(descend(table, keys.slice(0, -1), reader), keys[keys.length - 1], value);
 }
 
 export function parseToml(text: string): Table {

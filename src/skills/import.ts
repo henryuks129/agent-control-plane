@@ -16,6 +16,7 @@ import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
 import { cleanServer, type CleanServer } from './mcp.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
+import { CREDENTIAL_FILE } from './files.js';
 
 export type Mode = 'copy' | 'link';
 
@@ -36,9 +37,6 @@ const MCP_FILE = '.acp/mcp.json';
 const BLOCK_START = '<!-- acp:imported -->';
 const BLOCK_END = '<!-- /acp:imported -->';
 
-// Files that hold credentials by convention. They are left behind even when
-// their content matches no secret pattern.
-const CREDENTIAL_FILE = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx)|id_rsa.*|id_ed25519.*|credentials.*|\.netrc|\.npmrc)$/i;
 const SKIPPED_FOLDER = new Set(['.git', 'node_modules', '.DS_Store']);
 const SCRIPT = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|ps1|bat|cmd|exe)$/i;
 const LICENCE = /^(?:licen[cs]e|copying)(?:\.[a-z]+)?$/i;
@@ -71,11 +69,12 @@ export function loadMcp(root: string): { [name: string]: CleanServer } {
   return readJson<{ servers?: { [name: string]: CleanServer } }>(path.join(root, MCP_FILE), {}).servers ?? {};
 }
 
-function filesIn(dir: string, base = dir): string[] {
+function filesIn(dir: string, links: string[], base = dir): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     if (SKIPPED_FOLDER.has(entry.name)) return [];
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return filesIn(full, base);
+    if (entry.isSymbolicLink()) { links.push(path.relative(base, full)); return []; }
+    if (entry.isDirectory()) return filesIn(full, links, base);
     return entry.isFile() ? [path.relative(base, full)] : [];
   });
 }
@@ -85,21 +84,22 @@ function looksLikeText(buffer: Buffer): boolean {
 }
 
 /** What a skill folder holds, and whether it can come in. */
-function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; secret?: string } {
+function inspectSkill(dir: string): { keep: string[]; left: string[]; links: string[]; scripts: string[]; secret?: string } {
   const keep: string[] = [];
   const left: string[] = [];
+  const links: string[] = [];
   const scripts: string[] = [];
-  for (const file of filesIn(dir)) {
+  for (const file of filesIn(dir, links)) {
     if (CREDENTIAL_FILE.test(path.basename(file))) { left.push(file); continue; }
     const buffer = fs.readFileSync(path.join(dir, file));
     if (looksLikeText(buffer)) {
       const kinds = findSecrets(buffer.toString('utf8'));
-      if (kinds.length) return { keep, left, scripts, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
+      if (kinds.length) return { keep, left, links, scripts, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
     }
     if (SCRIPT.test(file) || file.split(path.sep)[0] === 'scripts') scripts.push(file);
     keep.push(file);
   }
-  return { keep, left, scripts };
+  return { keep, left, links, scripts };
 }
 
 function licenceOf(dir: string, files: string[], licenceDir?: string): { name: string; copyFrom?: string } {
@@ -134,25 +134,43 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
     report.refused.push(`${item.id}: ${check.secret}. Not imported; remove it from the skill and try again.`);
     return;
   }
+  // A link shows the whole folder, so it cannot leave anything behind. A
+  // skill with files a copy would skip has to be copied instead.
+  const hidden = [...check.left, ...check.links];
+  if (mode === 'link' && hidden.length) {
+    report.refused.push(`${item.id}: holds ${hidden.join(', ')}, which a link would show to agents. Not linked; import it without --link to copy it and leave those behind.`);
+    return;
+  }
   const licence = licenceOf(source, check.keep, item.licenceDir);
 
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  if (mode === 'link') {
-    // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
-    fs.symlinkSync(source, dest, 'junction');
-    // The link points into this person's home folder, which no one else has,
-    // so it must never be committed.
-    excludeFromGit(root, `/.acp/skills/${item.name}/`);
-    report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);
-  } else {
-    for (const file of check.keep) {
-      fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
-      fs.copyFileSync(path.join(source, file), path.join(dest, file));
+  // Reading the source can still fail part-way (a file that cannot be read).
+  // Then nothing is left half-written, and the old copy's record goes too,
+  // because the old copy was removed first.
+  try {
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (mode === 'link') {
+      // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
+      fs.symlinkSync(source, dest, 'junction');
+      // The link points into this person's home folder, which no one else has,
+      // so it must never be committed.
+      // No trailing slash: Git sees a link as a file, and `name/` matches folders only.
+      excludeFromGit(root, `/.acp/skills/${item.name}`);
+      report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);
+    } else {
+      for (const file of check.keep) {
+        fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
+        fs.copyFileSync(path.join(source, file), path.join(dest, file));
+      }
+      if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(dest, path.basename(licence.copyFrom)));
     }
-    if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(dest, path.basename(licence.copyFrom)));
+  } catch (error) {
+    fs.rmSync(dest, { recursive: true, force: true });
+    delete record.skills[item.name];
+    throw error;
   }
   if (check.left.length) report.notes.push(`${item.name}: left behind ${check.left.join(', ')}, because files like these hold credentials.`);
+  if (check.links.length) report.notes.push(`${item.name}: left behind the links ${check.links.join(', ')}, because a link can point anywhere on this computer.`);
   if (check.scripts.length) report.notes.push(`${item.name}: includes scripts (${check.scripts.join(', ')}). An agent that follows this skill may run them, so read them before committing.`);
   if (!licence.name) report.notes.push(`${item.name}: no licence found. Check you may share it before committing .acp/skills/${item.name}.`);
   record.skills[item.name] = { id: item.id, from: item.from, summary: item.summary, mode, licence: licence.name || 'none found' };
@@ -180,8 +198,13 @@ function importCommand(item: FoundItem, root: string, record: Record, report: Im
 }
 
 function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, report: ImportReport) {
+  // These names would change the object that holds the servers, not add one.
+  if (['__proto__', 'constructor', 'prototype'].includes(item.name)) {
+    report.refused.push(`${item.id}: ${item.name} cannot be used as a server name.`);
+    return;
+  }
   const { server, removed } = cleanServer(item.server!, item.from);
-  const existing = servers[item.name];
+  const existing = Object.hasOwn(servers, item.name) ? servers[item.name] : undefined;
   if (existing && existing.from !== item.from) {
     report.refused.push(`${item.id}: .acp/mcp.json already has a server called ${item.name} (from ${existing.from}). Remove it there first to replace it.`);
     return;
@@ -268,8 +291,13 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
       report.refused.push(`${item.id}: .acp/skills/${item.name} already exists and was not imported by ACP. It was left as it is.`);
       continue;
     }
-    if (item.kind === 'skill') importSkill(item, root, options.mode, record, report);
-    else importCommand(item, root, record, report);
+    // One unreadable file must not stop the rest, and must not leave half a skill.
+    try {
+      if (item.kind === 'skill') importSkill(item, root, options.mode, record, report);
+      else importCommand(item, root, record, report);
+    } catch (error) {
+      report.refused.push(`${item.id}: could not be imported (${error instanceof Error ? error.message : error}).`);
+    }
   }
 
   if (report.imported.length) {
