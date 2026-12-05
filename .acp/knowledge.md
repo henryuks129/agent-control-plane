@@ -14,8 +14,10 @@ this. The non-negotiable rules are in AGENTS.md and are not repeated here.
 ## Rules
 
 - Changes go branch → pull request → `dev` → pull request → `main`. Never
-  push to `dev` or `main`. Open pull requests into `dev`; the maintainer
-  merges.
+  push to `dev` or `main`. Open pull requests into `dev`. Anyone on the
+  team (write access, listed in `.github/TRIAGE_EXEMPTIONS.td`) may merge
+  into `dev` once the required checks pass; only the maintainer merges
+  `dev` into `main`.
 - Commit messages and pull request text carry no dates, no tool or AI
   attribution, and do not name or compare other products.
 - Node built-ins first. Ask before adding a dependency.
