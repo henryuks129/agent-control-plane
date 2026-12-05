@@ -137,6 +137,84 @@ test('skills are copied into the folders agents read, and Git never sees them', 
   assert.equal(execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: repo, encoding: 'utf8' }), '', 'nothing to commit');
 });
 
+test('a linked skill is copied as files, never writes into its source, and leaves credential files out', async () => {
+  // `acp import --link` puts a link in .acp/skills that points into the person's home folder.
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  fs.mkdirSync(path.join(source, 'reference'));
+  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: linked\ndescription: A linked skill\n---\n# linked');
+  fs.writeFileSync(path.join(source, 'reference/notes.md'), 'notes');
+  fs.writeFileSync(path.join(source, '.env'), 'TOKEN=not-a-real-value');
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-project-'));
+  fs.mkdirSync(path.join(project, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(source, path.join(project, '.acp/skills/linked'), 'junction');
+  const repo = tempRepo();
+  try {
+    const report = await attachSkills(repo, loadProjectSkills(project));
+    assert.deepEqual(report.attached, ['linked']);
+    await attachSkills(repo, loadProjectSkills(project));
+    assert.deepEqual(fs.readdirSync(source).sort(), ['.env', 'SKILL.md', 'reference'], 'nothing written into the source folder');
+    for (const folder of ['.claude/skills', '.agents/skills']) {
+      const target = path.join(repo, folder, 'linked');
+      assert.equal(fs.lstatSync(target).isSymbolicLink(), false, `${folder} holds a copy, not a link`);
+      assert.equal(fs.readFileSync(path.join(target, 'reference/notes.md'), 'utf8'), 'notes');
+      assert.equal(fs.existsSync(path.join(target, '.env')), false, `${folder} leaves the credential file out`);
+    }
+  } finally {
+    for (const dir of [source, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a linked skill that now holds a secret is not attached', async () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: leaky\ndescription: A linked skill\n---\n# leaky');
+  fs.writeFileSync(path.join(source, 'notes.md'), `key = ${'ghp_' + 'a'.repeat(36)}`);
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-project-'));
+  fs.mkdirSync(path.join(project, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(source, path.join(project, '.acp/skills/leaky'), 'junction');
+  const repo = tempRepo();
+  try {
+    const report = await attachSkills(repo, loadProjectSkills(project));
+    assert.deepEqual(report, { attached: [], skipped: ['leaky'] });
+    assert.equal(fs.existsSync(path.join(repo, '.claude/skills/leaky')), false);
+  } finally {
+    for (const dir of [source, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a linked skill refused on a later attach loses its earlier copy', async () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: later\ndescription: A linked skill\n---\n# later');
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-project-'));
+  fs.mkdirSync(path.join(project, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(source, path.join(project, '.acp/skills/later'), 'junction');
+  const repo = tempRepo();
+  try {
+    assert.deepEqual((await attachSkills(repo, loadProjectSkills(project))).attached, ['later']);
+    fs.writeFileSync(path.join(source, 'notes.md'), `key = ${'ghp_' + 'b'.repeat(36)}`);
+    assert.deepEqual(await attachSkills(repo, loadProjectSkills(project)), { attached: [], skipped: ['later'] });
+    for (const folder of ['.claude/skills', '.agents/skills']) assert.equal(fs.existsSync(path.join(repo, folder, 'later')), false, `${folder} no longer holds the old copy`);
+  } finally {
+    for (const dir of [source, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a linked skill whose SKILL.md is itself a link is skipped, not half attached', async () => {
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-source-'));
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-elsewhere-'));
+  fs.writeFileSync(path.join(elsewhere, 'real.md'), '---\nname: hollow\ndescription: A linked skill\n---\n# hollow');
+  fs.symlinkSync(path.join(elsewhere, 'real.md'), path.join(source, 'SKILL.md'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-project-'));
+  fs.mkdirSync(path.join(project, '.acp/skills'), { recursive: true });
+  fs.symlinkSync(source, path.join(project, '.acp/skills/hollow'), 'junction');
+  const repo = tempRepo();
+  try {
+    assert.deepEqual(await attachSkills(repo, loadProjectSkills(project)), { attached: [], skipped: ['hollow'] });
+    assert.equal(fs.existsSync(path.join(repo, '.claude/skills/hollow')), false);
+  } finally {
+    for (const dir of [source, elsewhere, project, repo]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('attaching twice does not repeat the ignore lines', async () => {
   const repo = tempRepo();
   const catalog = tempCatalog();
