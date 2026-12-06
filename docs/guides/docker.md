@@ -71,3 +71,7 @@ settings are for running ACP without Docker.
 - **Read-only file system.** ACP can write only to its data volume
   (`/var/lib/acp`) and to `/tmp`.
 - **Data survives restarts** in the `acp-data` volume.
+
+### Removing legacy sign-in data
+
+The new server does not use the old GitHub sign-in tables. Opening ACP preserves them so an ordinary command does not silently destroy rollback data. Stop all older ACP servers and workers before upgrading. Once you have decided to remove those credentials permanently, run `acp purge-legacy-auth --confirm-stopped` against the intended ACP data directory. Cleanup enables SQLite secure deletion before dropping the old tables. Existing backups, SQLite WAL files from older runs, and filesystem snapshots can still contain previous copies; manage those separately.

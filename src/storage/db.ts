@@ -44,8 +44,11 @@ export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStor
     this.ensureColumn('artifacts','organization_id',`TEXT NOT NULL DEFAULT '${LOCAL_ORGANIZATION_ID}'`);
     this.ensureColumn('artifacts','project_id','TEXT');
     this.db.prepare('INSERT OR IGNORE INTO organizations(id,name,created_at) VALUES(?,?,?)').run(LOCAL_ORGANIZATION_ID,'Local workspace',new Date().toISOString());
-    // acp no longer has a sign-in. Its old tables held GitHub access tokens
-    // and keys tied to that sign-in; nothing reads them now, so they go.
+
+  }
+  // Cleanup is explicit so help and read-only commands never perform a destructive cutover.
+  purgeLegacyAuth() {
+    this.db.exec('PRAGMA secure_delete = ON;');
     this.db.exec('DROP TABLE IF EXISTS oauth_states; DROP TABLE IF EXISTS user_credentials; DROP TABLE IF EXISTS github_projects; DROP TABLE IF EXISTS workspace_libraries; DROP TABLE IF EXISTS user_sessions;');
   }
   private ensureColumn(table:string,column:string,definition:string) { try { this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`); } catch(error) { if(!String(error).includes('duplicate column name')) throw error; } }

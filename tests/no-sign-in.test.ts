@@ -41,7 +41,7 @@ test('the NVIDIA key still comes from NVIDIA_API_KEY', () => {
   finally { if (before === undefined) delete process.env.NVIDIA_API_KEY; else process.env.NVIDIA_API_KEY = before; }
 });
 
-test('opening the store removes what the old sign-in saved, saved GitHub tokens included', async () => {
+test('explicit cleanup removes what the old sign-in saved, saved GitHub tokens included', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const { Store } = await import('../src/storage/db.js');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-no-sign-in-db-'));
@@ -53,10 +53,20 @@ test('opening the store removes what the old sign-in saved, saved GitHub tokens 
     CREATE TABLE github_projects (session_id TEXT NOT NULL);
     CREATE TABLE workspace_libraries (id TEXT PRIMARY KEY);`);
   old.close();
-  new Store(dataDir).close();
+  const migrated = new Store(dataDir);
+  migrated.purgeLegacyAuth();
+  migrated.close();
   const after = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
   try {
     const left = (after.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('oauth_states','user_sessions','user_credentials','github_projects','workspace_libraries')`).all() as Array<{ name: string }>).map(row => row.name);
     assert.deepEqual(left, []);
   } finally { after.close(); fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test('opening the store preserves legacy rows until explicit cleanup', async () => {
+ const {DatabaseSync}=await import('node:sqlite'); const {Store}=await import('../src/storage/db.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-purge-')); const file=path.join(dir,'acp.sqlite');
+ const db=new DatabaseSync(file);db.exec("PRAGMA secure_delete=OFF; CREATE TABLE user_sessions(id TEXT,access_token_ciphertext TEXT);INSERT INTO user_sessions VALUES('s','legacy-cipher-marker-xyz');");db.close();
+ const store=new Store(dir);const check=new DatabaseSync(file);
+ try { assert.equal((check.prepare('SELECT count(*) AS n FROM user_sessions').get() as any).n,1);check.close();store.purgeLegacyAuth();store.close();assert.equal(fs.readFileSync(file).includes(Buffer.from('legacy-cipher-marker-xyz')),false); } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
