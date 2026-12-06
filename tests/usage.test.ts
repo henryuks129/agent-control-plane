@@ -352,12 +352,12 @@ test('the server gives the same report at /api/usage, from stored readings', asy
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
   await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => new Date(), stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
   if (!started) return;
   try {
     const { port } = server.address() as { port: number };
-    const report = await (await fetch(`http://127.0.0.1:${port}/api/usage`)).json() as { agents: Array<{ id: string; readings: Array<{ used: number; source: string }> }> };
+    const report = await (await fetch(`http://127.0.0.1:${port}/api/usage`,{headers:{authorization:'Bearer usage-test-instance-token'}})).json() as { agents: Array<{ id: string; readings: Array<{ used: number; source: string }> }> };
     assert.deepEqual(report.agents.map(agent => agent.id), AGENTS.map(agent => agent.id));
     assert.deepEqual(report.agents[0].readings.map(r => [r.used, r.source]), [[23.5, 'reported'], [41.2, 'reported']]);
   } finally {
@@ -425,7 +425,7 @@ test('the usage ledger waits for a lock held by another connection instead of fa
 test('the refresh route sits behind the same write guard as every other POST', async () => {
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
   if (!started) return;
   try {
@@ -453,12 +453,12 @@ test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async ()
   const saved = { CODEX_HOME: process.env.CODEX_HOME, PATH: process.env.PATH };
   process.env.CODEX_HOME = codexHome;
   process.env.PATH = tempDir();
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
   try {
     if (!started) return;
     const { port } = server.address() as { port: number };
-    const response = await fetch(`http://127.0.0.1:${port}/api/usage?refresh=1`);
+    const response = await fetch(`http://127.0.0.1:${port}/api/usage?refresh=1`,{headers:{authorization:'Bearer usage-test-instance-token'}});
     assert.equal(response.status, 200);
     const report = await response.json() as { agents: Array<{ id: string; readings: unknown[] }> };
     assert.deepEqual(report.agents.find(agent => agent.id === 'codex')?.readings, []);
