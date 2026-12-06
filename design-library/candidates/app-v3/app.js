@@ -122,6 +122,8 @@
   }
 
   /* ---------- thread ---------- */
+  // The typed message is app state: pages and samples without a message box must not lose it.
+  let draft = '';
   let sideCollapsed = localStorage.getItem('acp-side') === 'closed';
   let panelTab = ['work', 'usage', 'context'].includes(P.get('panel')) ? P.get('panel') : 'work', panelOpen = window.innerWidth > 1000, panelWide = false, workerOpen = -1, popover = '';
 
@@ -446,14 +448,12 @@
     const r = route();
     const view = VIEWS[r.page] || threadView;
     const full = r.page === 'welcome' || r.page === 'error';
-    // Re-rendering replaces the composer, so carry the typed message across.
-    const draft = $('#ask')?.value;
     const html = view(r);
     if (!html) return;
     $('#root').innerHTML = full
       ? `<div style="height:${CONTROLS ? 'calc(100dvh - 30px)' : '100dvh'}">${html}</div>${strip(r)}`
       : `<div class="app ${sideCollapsed ? 'collapsed' : ''}">${sidebar(r)}<div class="scrim" id="scrim"></div><div class="main" style="min-height:0">${html}</div></div>${strip(r)}`;
-    if (draft && $('#ask')) $('#ask').value = draft;
+    if ($('#ask')) $('#ask').value = draft;
     document.querySelectorAll('#root .table').forEach((t) => { const w = document.createElement('div'); w.className = 'tw'; t.replaceWith(w); w.appendChild(t); });
     document.title = `acp · ${r.page[0].toUpperCase() + r.page.slice(1)}`;
   }
@@ -474,6 +474,7 @@
     if (t.classList.contains('toggle')) { t.classList.toggle('on'); t.setAttribute('aria-pressed', t.classList.contains('on')); }
   });
   document.addEventListener('click', (e) => { if (e.target.id === 'scrim') { $('#sidebar').classList.remove('open'); e.target.classList.remove('open'); } });
+  document.addEventListener('input', (e) => { if (e.target.id === 'ask') draft = e.target.value; });
   window.addEventListener('hashchange', () => { workerOpen = -1; popover = ''; render(); });
   if (CONTROLS) document.body.classList.add('controls');
   render();

@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type { UsageReading } from './readings.js';
 
 // History is kept so a planner can see how fast a window fills. A month is
@@ -18,7 +19,21 @@ const BUSY_TIMEOUT_MS = 5000;
 
 // A report or a routing check runs on the UI server's only thread, so a
 // reader gives up on a held lock quickly; a writer can afford to wait.
-const READ_BUSY_TIMEOUT_MS = 250;
+const READ_BUSY_TIMEOUT_MS = 0;
+
+/** node:sqlite takes a URL as the path from Node 22.15.0 and 23.10.0; before that, only a string. */
+export function urlPathSupported(version: string = process.versions.node): boolean {
+  const [major, minor] = version.split('.').map(Number);
+  return major > 23 || (major === 23 && minor >= 10) || (major === 22 && minor >= 15);
+}
+
+/** Opens without SQLITE_OPEN_CREATE while retaining hot-journal recovery. */
+export function openExisting(file: string, urlPath: boolean = urlPathSupported()): DatabaseSync {
+  if (!urlPath) throw new Error('Usage lookup requires Node 22.15+ or 23.10+ for non-creating SQLite opens');
+  const existing = pathToFileURL(path.resolve(file));
+  existing.searchParams.set('mode', 'rw');
+  return new DatabaseSync(existing);
+}
 
 export class UsageLedger {
   // Undefined for a reader when there is nothing stored yet.
@@ -30,11 +45,11 @@ export class UsageLedger {
   // readings: the caller's `now`, not whatever day the code happens to run.
   // A reader (`mode: 'read'`) opens the file read-only and never creates the
   // file, the table or its index: reads must not write.
-  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { mode?: 'read' | 'write'; lockWaitMs?: number } = {}) {
+  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { mode?: 'read' | 'write'; lookup?: boolean; lockWaitMs?: number } = {}) {
     const file = path.join(dataDir, 'acp.sqlite');
-    this.reader = options.mode === 'read';
+    this.reader = options.mode === 'read' || options.lookup === true;
     if (this.reader) {
-      this.db = fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined;
+      this.db = options.lookup ? openExisting(file) : fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined;
       // `readOnly` is ignored before Node 22.12, which package.json still
       // allows; query_only makes SQLite refuse writes on every version.
       this.db?.exec(`PRAGMA query_only = ON; PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);

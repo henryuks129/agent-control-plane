@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveCommand } from '../src/cli/command.js';
 import { capacityFrom, claudeStatusLineReadings, codexLogReadings, codexReadings, windowName, type UsageReading } from '../src/usage/readings.js';
-import { UsageLedger } from '../src/usage/ledger.js';
+import { UsageLedger, openExisting, urlPathSupported } from '../src/usage/ledger.js';
 import { probeCodex, readCodexLog, type RpcSession } from '../src/usage/probes.js';
 import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/service.js';
 import { runUsageCommand } from '../src/usage/cli.js';
@@ -496,7 +496,7 @@ test('a read-only ledger gives up on a held lock quickly instead of holding up t
   const reader = new UsageLedger(dataDir, () => NOW, { mode: 'read' });
   const db = (reader as unknown as { db: InstanceType<typeof DatabaseSync> }).db;
   const timeout = Object.values(db.prepare('PRAGMA busy_timeout').get() as Record<string, number>)[0];
-  assert.ok(timeout > 0 && timeout <= 500, `read timeout ${timeout}`);
+  assert.equal(timeout, 0, `read timeout ${timeout}`);
   assert.equal(reader.latest('codex').length, 1);
   assert.throws(() => db.exec('DELETE FROM agent_usage'), /readonly|read-only/i);
   reader.close();
@@ -514,7 +514,7 @@ test('the task store, which serves UI requests on one thread, gives up on a held
     assert.throws(() => store.modelHealth(), /locked|busy/i);
     const waited = Date.now() - started;
     // It waits a little for the lock, then fails: never seconds on the request thread.
-    assert.ok(waited >= 150 && waited < 1000, `waited ${waited} ms`);
+    assert.ok(waited < 150, `waited ${waited} ms`);
   } finally {
     holder.exec('ROLLBACK');
     holder.close();
@@ -536,4 +536,98 @@ test('a refresh run from the UI server gives up on a held lock quickly', async (
     holder.exec('ROLLBACK');
     holder.close();
   }
+});
+// Routing asks before every run and for every --why, so its lookup must leave
+// the store exactly as it found it.
+
+test('routing reads usage without creating the data folder or the database', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const dataDir = path.join(tempDir(), 'not-yet');
+  assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  assert.equal(fs.existsSync(dataDir), false);
+  const empty = tempDir();
+  assert.equal(storedUsage(empty, () => NOW).remainingCapacity('codex'), undefined);
+  assert.deepEqual(fs.readdirSync(empty), []);
+});
+
+test('routing reads usage without deleting readings or adding the usage table', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  const then = new Date(NOW.getTime() - 40 * 86_400_000);
+  const ledger = new UsageLedger(dataDir, () => then);
+  ledger.save([reading({ checkedAt: then.toISOString() })]);
+  ledger.close();
+  // Past the kept month, so not used for routing, but only `acp usage` may remove it.
+  assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  const db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM agent_usage').get() as { n: number }).n, 1);
+  db.close();
+
+  const other = tempDir();
+  const store = new DatabaseSync(path.join(other, 'acp.sqlite'));
+  store.exec('CREATE TABLE tasks (id TEXT)');
+  store.close();
+  assert.equal(storedUsage(other, () => NOW).remainingCapacity('codex'), undefined);
+  const check = new DatabaseSync(path.join(other, 'acp.sqlite'));
+  assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name = 'agent_usage'").get(), undefined);
+  check.close();
+});
+
+test('routing still reads a store that an interrupted write left with a journal to roll back', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const writing = tempDir();
+  const ledger = new UsageLedger(writing, () => NOW);
+  ledger.save([reading({ used: 40 })]);
+  ledger.close();
+  // A write that never finished: copy the files while it is still open, as a
+  // crash would leave them. A tiny cache makes SQLite write the journal.
+  const db = new DatabaseSync(path.join(writing, 'acp.sqlite'));
+  db.exec('PRAGMA cache_size=1; BEGIN');
+  for (let i = 0; i < 12; i++) db.exec('INSERT INTO agent_usage(agent_id,window_name,window_minutes,used,limit_value,unit,resets_at,source,origin,plan,checked_at) SELECT agent_id,window_name,window_minutes,99,limit_value,unit,resets_at,source,origin,plan,checked_at FROM agent_usage');
+  const crashed = tempDir();
+  for (const name of ['acp.sqlite', 'acp.sqlite-journal']) fs.copyFileSync(path.join(writing, name), path.join(crashed, name));
+  db.exec('ROLLBACK');
+  db.close();
+  assert.equal(storedUsage(crashed, () => NOW).remainingCapacity('codex'), 0.6);
+});
+
+test('routing creates no store even if the file goes away while it is being opened', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const dataDir = tempDir();
+  // Stands in for a file removed between a check and the open: whatever is
+  // checked first, the open itself must not create the file.
+  const realExists = fs.existsSync;
+  fs.existsSync = () => true;
+  try {
+    assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  } finally {
+    fs.existsSync = realExists;
+  }
+  assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
+test('the store is opened by URL only on Node versions whose SQLite module takes one', () => {
+  // node:sqlite accepts a URL path from Node 22.15.0 and 23.10.0.
+  for (const version of ['22.5.0', '22.14.1', '23.9.0']) assert.equal(urlPathSupported(version), false, version);
+  for (const version of ['22.15.0', '22.21.1', '23.10.0', '24.0.0', '26.1.0']) assert.equal(urlPathSupported(version), true, version);
+});
+
+test('unsupported SQLite versions refuse to open rather than risk creating a store', () => {
+  const dataDir = tempDir();
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  ledger.save([reading({ used: 40 })]);
+  ledger.close();
+  assert.throws(() => openExisting(path.join(dataDir, 'acp.sqlite'), false), /Node.*22\.15/);
+  const empty = tempDir();
+  const realExists = fs.existsSync;
+  fs.existsSync = () => true;
+  try {
+    assert.throws(() => openExisting(path.join(empty, 'acp.sqlite'), false), /Node.*22\.15/);
+  } finally {
+    fs.existsSync = realExists;
+  }
+  assert.deepEqual(fs.readdirSync(empty), []);
+
 });

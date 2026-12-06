@@ -11,7 +11,7 @@ export interface PatchLifecycle { artifactId:string; taskId:string; worktree:str
 export const LOCAL_ORGANIZATION_ID='ORG-LOCAL';
 // The UI server answers every request on one thread with this connection, so
 // a held lock may delay a request briefly but never hold up /healthz for long.
-const STORE_BUSY_TIMEOUT_MS=250;
+const STORE_BUSY_TIMEOUT_MS=0;
 
 export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStore {
   private db: DatabaseSync;
