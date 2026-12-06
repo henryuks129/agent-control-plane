@@ -266,3 +266,75 @@ test('acp run rejects a size that is not S, M or L', async () => {
   assert.equal(result.exitCode, 1);
   assert.match(result.output, /--size/);
 });
+
+// ---- Only agents that `runAgent` will start ----
+
+const MIXED: RoutingConfig = {
+  ...CONFIG,
+  models: [
+    { agent: 'grok', model: 'grok-small', tier: 'small' },
+    { agent: 'amp', model: 'amp-small', tier: 'small' },
+    { agent: 'claude', model: 'haiku', tier: 'small' },
+  ],
+};
+const MIXED_READY: Available = { grok: true, amp: true, claude: true };
+
+test('a question is not routed to an agent with no read-only mode', () => {
+  const s = chooseModel({ size: small, config: MIXED, available: MIXED_READY, usage: unknownUsage, mode: 'ask' });
+  assert.deepEqual([s.agent, s.model], ['claude', 'haiku']);
+  assert.ok(s.skipped.some(line => line.startsWith('amp/amp-small') && line.includes('read-only')), s.skipped.join('\n'));
+});
+
+test('an edit may be routed to an agent with no read-only mode', () => {
+  const s = chooseModel({ size: small, config: MIXED, available: MIXED_READY, usage: unknownUsage, mode: 'edit' });
+  assert.deepEqual([s.agent, s.model], ['amp', 'amp-small']);
+});
+
+test('an agent acp cannot start is never routed to, whatever the mode', () => {
+  for (const mode of ['ask', 'edit'] as const) {
+    const s = chooseModel({ size: small, config: MIXED, available: MIXED_READY, usage: unknownUsage, mode });
+    assert.notEqual(s.agent, 'grok');
+    assert.ok(s.skipped.some(line => line.startsWith('grok/grok-small') && line.includes('cannot start')), s.skipped.join('\n'));
+  }
+});
+
+test('acp run --why for a question skips a ready agent with no read-only mode', async () => {
+  const where = projectWith(MIXED);
+  const { run } = tools(['claude']);
+  const ampReady: CommandRunner = async (binary, args, options) => (binary === 'amp' && args.join(' ') === 'version' ? ok('amp 1.0.0') : run(binary, args, options));
+  const result = await runAgentsCommand('agents:run', ['--why', 'what does resolveMemory return?'], where, { run: ampReady });
+  assert.equal(result.exitCode, 0, result.output);
+  assert.match(result.output, /^Using Claude Code with haiku \(small tier\)/);
+  assert.match(result.output, /amp\/amp-small: .*read-only/);
+});
+
+// ---- The agent's own default model still respects plan room ----
+
+test('a named agent with no listed model is not used when its plan is low', () => {
+  const none: RoutingConfig = { ...CONFIG, models: [] };
+  assert.throws(
+    () => chooseModel({ size: small, config: none, available: ALL, usage: usage({ claude: 0.05 }), agent: 'claude' }),
+    /No model .*\n.*the plan has 5% left/,
+  );
+  const s = chooseModel({ size: small, config: none, available: ALL, usage: usage({ claude: 0.6 }), agent: 'claude' });
+  assert.deepEqual([s.agent, s.model], ['claude', undefined]);
+});
+
+test('a named model is still used as given, even on a low plan', () => {
+  const s = chooseModel({ size: small, config: CONFIG, available: ALL, usage: usage({ claude: 0.01 }), model: 'opus' });
+  assert.deepEqual([s.agent, s.model], ['claude', 'opus']);
+});
+
+// ---- "free" must be true or false ----
+
+test('a "free" value that is not true or false is refused', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-routing-'));
+  fs.mkdirSync(path.join(root, '.acp'));
+  const write = (free: unknown) => fs.writeFileSync(path.join(root, '.acp', 'routing.json'), JSON.stringify({ models: [{ agent: 'claude', model: 'opus', tier: 'strong', free }] }));
+  write('false');
+  assert.throws(() => loadRouting(root), /models\[0\]\.free must be true or false/);
+  for (const free of [true, false]) {
+    write(free);
+    assert.equal(loadRouting(root).models[0].free, free);
+  }
+});
