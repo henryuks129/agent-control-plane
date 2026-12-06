@@ -69,3 +69,11 @@ Older link imports did not record their approved target. They are ignored by
 the current loader until you run `acp import <agent>:skill:<name> --link --yes`
 again and review the target. ACP does not trust an unrecorded or retargeted link
 just because it has an existing manifest.
+
+### Upgrading linked imports and recovering interrupted imports
+
+Older linked imports did not record their verified target. Such links are not trusted after upgrade: re-run `acp import <name> --link --yes` to verify and record the intended target. Unrecorded links are never loaded.
+
+Imports fail closed when `.acp/.import.lock` exists, including a lock left after a crash. Stop all ACP import processes first, then remove that lock explicitly and retry. ACP never steals a lock because doing so could let two imports publish conflicting records.
+
+Linked Git worktrees use a worktree-local exclusion file for attached skills. ACP enables Git worktree configuration for that purpose; an existing custom excludes file must be configured explicitly before attachments can proceed.
