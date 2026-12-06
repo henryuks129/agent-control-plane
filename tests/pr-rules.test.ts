@@ -255,3 +255,10 @@ test('a notice remains truthful when keep-open arrives during posting', async()=
  await rules.enforceOpenLimit({github:fake.github,context:{repo:{owner:'o',repo:'r'},payload:{pull_request:{number:4,user:{login:'stranger'}}}},core:{info:()=>{},warning:()=>{}},dryRun:false,lists:{team:new Set(['alice']),vouch:{vouched:new Set(),denounced:new Set()}}});
  assert.deepEqual(fake.writes,[]);assert.doesNotMatch(notice,/This one is closed/);assert.match(notice,/will close/);
 });
+
+test('a closure rechecks the author cap after another request closes',async()=>{
+ const mine=[1,2,3,4].map(number=>({number,user:{login:'stranger'}}));const fake=fakeGithub(mine);let posted=false;
+ fake.github.paginate=async()=>posted?mine.slice(1):mine;
+ fake.github.rest.issues.createComment=async()=>{posted=true;return {data:{}}};
+ await rules.enforceOpenLimit({github:fake.github,context:{repo:{owner:'o',repo:'r'},payload:{pull_request:{number:4,user:{login:'stranger'}}}},core:{info:()=>{},warning:()=>{}},dryRun:false,lists:{team:new Set(['alice']),vouch:{vouched:new Set(),denounced:new Set()}}});assert.deepEqual(fake.writes,[]);
+});

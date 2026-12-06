@@ -30,6 +30,10 @@ permissions:
 jobs:
   open-limit:
     name: Open pull request limit
+    # Serialize targets sharing an author; each run recounts immediately before closure.
+    concurrency:
+      group: pr-open-limit-${{ github.repository }}-${{ github.event.pull_request.user.login }}
+      cancel-in-progress: false
     # unlabeled: only when keep-open itself was removed; other labels do not change the limit.
     if: github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'unlabeled' || github.event.label.name == 'keep-open')
     runs-on: ubuntu-24.04

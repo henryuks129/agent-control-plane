@@ -291,7 +291,10 @@ async function enforceOpenLimit({ github, context, core, dryRun, lists = readLis
     // Events can wait in the queue while a maintainer restores the exemption.
     const eligible = async () => {
       const { data: current } = await github.rest.pulls.get({ ...repo, pull_number: pr.number });
-      return current.state === 'open' && !(current.labels ?? []).some(label => label.name === KEEP_OPEN_LABEL);
+      if (current.state !== 'open' || (current.labels ?? []).some(label => label.name === KEEP_OPEN_LABEL)) return false;
+      const latest = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 });
+      const currentCount = latest.filter(item => item.user.login.toLowerCase() === login.toLowerCase()).length;
+      return overOpenLimit(trust, currentCount);
     };
     if (!await eligible()) return;
     await github.rest.issues.createComment({
