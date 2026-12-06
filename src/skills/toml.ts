@@ -40,6 +40,8 @@ class Reader {
         parts.push(match[0]);
         this.i += match[0].length;
       }
+      // Writing a key named __proto__ would change the prototype of every object in ACP.
+      if (parts[parts.length - 1] === '__proto__') this.fail('the key __proto__ is not allowed');
       this.skip(false);
       if (this.text[this.i] !== '.') return parts;
       this.i++;
@@ -116,7 +118,8 @@ function unescape(raw: string): string {
 function descend(table: Table, keys: string[], reader: Reader): Table {
   let at = table;
   for (const key of keys) {
-    const next = at[key] ??= {};
+    // Own keys only, so a name every object inherits, such as constructor, is a new table.
+    const next = Object.hasOwn(at, key) ? at[key] : (at[key] = {});
     if (typeof next !== 'object' || Array.isArray(next)) reader.fail(`${keys.join('.')} is not a table`);
     at = next as Table;
   }

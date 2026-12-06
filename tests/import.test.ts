@@ -115,6 +115,27 @@ test('the TOML reader handles the parts Codex config uses', () => {
   assert.deepEqual(data, { a: 'x', b: 'lit', n: 3, t: true, arr: ['one', 'two', 'three'], inline: { k: 'v', n: 1 }, x: { 'quoted.key': { y: 'z', sub: { q: 'has # hash' } } } });
 });
 
+test('a TOML key named __proto__ is refused and cannot change every object', () => {
+  // A cloned repository's .codex/config.toml is read by acp import without asking.
+  const inputs = [
+    '[__proto__]\npolluted = "x"',
+    '__proto__.polluted = "x"',
+    '["__proto__"]\npolluted = "x"',
+    'a = { __proto__ = { polluted = "x" } }',
+    '[a]\n__proto__ = { polluted = "x" }',
+  ];
+  try {
+    for (const input of inputs) {
+      assert.throws(() => parseToml(input), /__proto__/, input);
+      assert.equal(({} as Record<string, unknown>).polluted, undefined, input);
+    }
+  } finally { delete (Object.prototype as Record<string, unknown>).polluted; }
+});
+
+test('TOML names that objects inherit are read as ordinary tables', () => {
+  assert.deepEqual(parseToml('[constructor]\na = 1\n[toString.x]\nb = 2'), { constructor: { a: 1 }, toString: { x: { b: 2 } } });
+});
+
 test('a scan finds skills, commands, MCP servers and plugins, grouped by agent', () => {
   const { home, root } = fixture();
   const found = scanAgents({ home, root });
