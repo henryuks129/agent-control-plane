@@ -91,8 +91,8 @@ function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
   for (const session of store.working()) {
     if (session.pid !== undefined && !deps.isAlive(session.pid)) {
       // A stop is waiting on this worker: it ended because it was asked to.
-      if (session.stopping === session.turns) store.stop(session.id, session.turns);
-      else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns);
+      if (session.stopping === session.turns) store.stop(session.id, session.turns, session.pid);
+      else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns, session.pid);
     }
   }
 }
@@ -182,6 +182,8 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   return withStore(where.dataDir, store => {
     reconcile(store, deps);
     const session = find(store, project, ref);
+    const owner = store.workerPid(session.id);
+    if (owner !== undefined && deps.isAlive(owner)) throw new Error(`The previous worker for ${session.name} is still working and running; its worktree cannot start another turn yet.`);
     return launch(store, store.openTurn(session.id, message, where.limit ?? sessionLimit()), deps);
   });
 }

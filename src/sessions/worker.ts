@@ -96,8 +96,11 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (store.turnOpen(sessionId, turn.n)) {
-        append(log, `\n· needs you: ${reason}\n`);
-        store.needsYou(sessionId, reason, turn.n);
+        if (deps.settle && !(await deps.settle())) return;
+        const state = await gitState(session);
+        const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
+        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
+        if (ended) append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
       }
     }
   } finally {

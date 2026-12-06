@@ -832,3 +832,74 @@ test('a stop for an older turn never overwrites the stop marker of a newer one',
   store.requestStop(session.id, 1);
   assert.equal(store.get(session.id)!.stopping, 2);
 });
+
+ test('a contended token publisher never steals another publishers lock', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-lock-'));
+  const lock = path.join(dataDir, 'api-token.lock');
+  fs.mkdirSync(lock);
+  const noLinks = () => { throw Object.assign(new Error('not supported'), { code: 'EPERM' }); };
+  const wait = Atomics.wait;
+  Atomics.wait = (() => 'timed-out') as typeof Atomics.wait;
+  try {
+    assert.throws(() => apiToken(dataDir, {}, { link: noLinks }), /another ACP|lock/i);
+    assert.ok(fs.existsSync(lock), 'the other publisher retains its lock');
+    assert.equal(fs.existsSync(path.join(dataDir, 'api-token')), false);
+  } finally { Atomics.wait = wait; }
+});
+
+test('stop reports a turn that completed before its stop marker without inventing a newer turn', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  await startSession(where(project), { agent: 'codex', request: 'x', name: 'finished', mode: 'ask' }, deps);
+  const original = SessionStore.prototype.requestStop;
+  SessionStore.prototype.requestStop = function(id, n) { this.needsYou(id, 'finished before stop', n); original.call(this, id, n); };
+  try {
+    const result = await runSessionsCommand('sessions:stop', ['finished'], where(project), { ...deps, write: () => {} });
+    assert.match(result.output, /turn 1.*needs you/);
+    assert.doesNotMatch(result.output, /was stopped|newer turn/);
+  } finally { SessionStore.prototype.requestStop = original; }
+});
+
+test('a legacy writer ending a turn cannot release a live worker worktree', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run, { startWorker: () => 7123, isAlive: () => true });
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const legacy = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  legacy.prepare("UPDATE sessions SET status='done',pid=NULL WHERE id=?").run(session.id);
+  legacy.prepare("UPDATE session_turns SET outcome='done',ended_at='finished' WHERE session_id=?").run(session.id);
+  legacy.close();
+  await assert.rejects(sendFollowUp(where(project), session.name, 'again', deps), /still running|worktree/);
+  const after = await sendFollowUp(where(project), session.name, 'again', { ...deps, isAlive: () => false });
+  assert.equal(after.turns, 2);
+});
+
+test('reconciliation cannot end a replacement worker after inspecting an earlier PID', async () => {
+ const project = tempProject();
+ const { deps } = fakeDeps(fakeAgents().run, { startWorker: () => 8123, isAlive: () => true });
+ const session = await startSession(where(project), {agent: 'codex', request: 'x', mode: 'ask'}, deps);
+ const store = new SessionStore(project.dataDir);
+ await listSessions(where(project), {isAlive: () => {store.setPid(session.id, 8124); return false;}});
+ assert.equal(store.get(session.id)!.status, 'working');
+ assert.equal(store.get(session.id)!.pid, 8124);
+ store.close();
+});
+
+test('a thrown worker turn writes its own failure checkpoint instead of retaining the earlier turn', async () => {
+ const project = tempProject();
+ const {run} = fakeAgents();
+ const {deps} = fakeDeps(run);
+ const session = await startSession(where(project), {agent: 'codex', request: 'first', mode: 'ask'}, deps);
+ await runTurn({dataDir: project.dataDir}, session.id, {run});
+ await sendFollowUp(where(project), session.name, 'second', deps);
+ await runTurn({dataDir: project.dataDir}, session.id, {run: async () => {throw new Error('runner failed');}});
+ const store = new SessionStore(project.dataDir);
+ const after = store.get(session.id)!;
+ assert.equal(after.checkpoint!.turn, 2);
+ assert.equal(after.checkpoint!.lastRequest, 'second');
+ assert.equal(after.checkpoint!.status, 'needs you');
+ store.close();
+});
+
+test('desktop instance identity is not inherited by agent processes', () => {
+ assert.deepEqual(agentEnv({PATH: '/bin', ACP_DESKTOP_INSTANCE: 'private-desktop-instance', Acp_Desktop_Instance: 'mixed-case'}), {PATH: '/bin'});
+});

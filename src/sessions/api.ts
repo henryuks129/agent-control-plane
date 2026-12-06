@@ -72,8 +72,8 @@ function pause(ms: number) {
 
 /**
  * Runs `work` while holding a lock folder beside `file` (making a folder is
- * atomic everywhere). A lock older than a few seconds is from an ACP that
- * stopped part way, and is taken over.
+ * atomic everywhere). A slow publisher may still hold the lock, so timeout refuses rather than
+ * stealing it and risking replacement of a published token.
  */
 function withFileLock<T>(file: string, work: () => T): T {
   const lock = `${file}.lock`;
@@ -83,7 +83,7 @@ function withFileLock<T>(file: string, work: () => T): T {
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (waited >= 3000) { fs.rmSync(lock, { recursive: true, force: true }); continue; }
+      if (waited >= 3000) throw new Error('Another ACP holds the API token publication lock. Retry after it finishes; if it crashed, remove api-token.lock only after all ACP servers have stopped.');
       pause(20);
     }
   }

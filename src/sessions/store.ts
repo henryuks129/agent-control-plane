@@ -79,6 +79,15 @@ export class SessionStore {
         PRIMARY KEY(session_id, n)
       );
     `);
+    // Keep ownership apart from status: an older worker can clear the old
+    // PID column before its descendants have released the worktree.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS session_workers (session_id TEXT PRIMARY KEY, pid INTEGER NOT NULL);
+      INSERT OR IGNORE INTO session_workers SELECT id, pid FROM sessions WHERE pid IS NOT NULL;
+      CREATE TRIGGER IF NOT EXISTS remember_session_worker AFTER UPDATE OF pid ON sessions
+        WHEN NEW.pid IS NOT NULL
+        BEGIN INSERT OR REPLACE INTO session_workers(session_id,pid) VALUES(NEW.id,NEW.pid); END;
+    `);
     // Added after the first release of sessions: older files lack it. Checked
     // again under the write lock, so two ACPs opening an older file together
     // do not both add it.
@@ -178,6 +187,11 @@ export class SessionStore {
     }));
   }
 
+  workerPid(id: string): number | undefined {
+    const row = this.db.prepare('SELECT pid FROM session_workers WHERE session_id=?').get(id) as { pid: number } | undefined;
+    return row?.pid;
+  }
+
   setPid(id: string, pid: number | undefined) {
     this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND status='working'").run(pid ?? null, id);
   }
@@ -205,12 +219,13 @@ export class SessionStore {
    * ended: a worker from an earlier turn that finishes late, after a stop and
    * a follow-up, must not change the newer turn.
    */
-  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint): TurnEnd | undefined {
+  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint, expectedPid?: number): TurnEnd | undefined {
     const now = new Date().toISOString();
     return this.locked(() => {
       // A stop asked for this turn decides how it ends, read here under the
       // lock: a stop recorded while the worker was finishing still counts.
-      const current = this.db.prepare('SELECT stopping, (SELECT COUNT(*) FROM session_turns WHERE session_id=?) AS turns FROM sessions WHERE id=?').get(id, id) as { stopping: number | null; turns: number } | undefined;
+      const current = this.db.prepare('SELECT stopping, pid, (SELECT COUNT(*) FROM session_turns WHERE session_id=?) AS turns FROM sessions WHERE id=?').get(id, id) as { stopping: number | null; turns: number; pid: number | null } | undefined;
+      if (expectedPid !== undefined && current?.pid !== expectedPid) return undefined;
       if (current && current.stopping !== null && Number(current.stopping) === (n ?? Number(current.turns))) {
         outcome = 'stopped';
         reason = null;
@@ -220,6 +235,7 @@ export class SessionStore {
         ? this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(now, exitCode, outcome, id)
         : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);
       if (Number(ended.changes) === 0) return undefined;
+      this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(id);
       this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(outcome, reason, now, id);
       if (checkpoint) this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(checkpoint), now, id);
       return { status: outcome, reason: reason ?? undefined };
@@ -235,13 +251,13 @@ export class SessionStore {
   }
 
   /** Marks a working session as needing the person, for example when its worker died. `n`: only if that turn is still open. */
-  needsYou(id: string, reason: string, n?: number) {
-    this.endTurn(id, n, 'needs you', reason, null);
+  needsYou(id: string, reason: string, n?: number, expectedPid?: number) {
+    this.endTurn(id, n, 'needs you', reason, null, undefined, expectedPid);
   }
 
   /** `n`: only if that turn is still open. */
-  stop(id: string, n?: number) {
-    this.endTurn(id, n, 'stopped', null, null);
+  stop(id: string, n?: number, expectedPid?: number) {
+    this.endTurn(id, n, 'stopped', null, null, undefined, expectedPid);
   }
 }
 
