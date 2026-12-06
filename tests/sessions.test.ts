@@ -797,6 +797,8 @@ test('a stop for a session whose worker has not started yet is not confirmed, an
   // Between create and setPid: working, with no worker recorded.
   const store = new SessionStore(project.dataDir);
   store.setPid(session.id, undefined);
+  const ageDb=new DatabaseSync(path.join(project.dataDir,'acp.sqlite'));
+  ageDb.prepare("UPDATE session_turns SET started_at=? WHERE session_id=?").run("2000-01-01T00:00:00Z",session.id);ageDb.close();
   await assert.rejects(stopSession(where(project), session.name, deps), /not confirmed|still starting/);
   assert.equal(store.get(session.id)!.status, 'working');
   // The worker that starts now finds the stop and does not run the agent.
@@ -841,7 +843,10 @@ test('a stop for an older turn never overwrites the stop marker of a newer one',
   const wait = Atomics.wait;
   Atomics.wait = (() => 'timed-out') as typeof Atomics.wait;
   try {
+    let waits = 0;
+    Atomics.wait = (() => { waits++; return 'timed-out'; }) as typeof Atomics.wait;
     assert.throws(() => apiToken(dataDir, {}, { link: noLinks }), /another ACP|lock/i);
+    assert.equal(waits, 0, 'token contention must never block the event loop');
     assert.ok(fs.existsSync(lock), 'the other publisher retains its lock');
     assert.equal(fs.existsSync(path.join(dataDir, 'api-token')), false);
   } finally { Atomics.wait = wait; }

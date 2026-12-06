@@ -190,3 +190,5 @@ executable honor the new rules.
 If API-token publication reports a lock, retry after the other ACP finishes.
 After a crash, remove the api-token.lock folder only once all ACP instances
 using that data folder have stopped. A waiting publisher never steals a lock.
+
+On Windows, ACP awaits taskkill /T /F and confirms the worker PID exited; it relies on taskkill for descendants rather than independently enumerating them. The process-group verification described above applies to macOS and Linux. A missing worker PID never becomes proof of exit merely because time has elapsed.
