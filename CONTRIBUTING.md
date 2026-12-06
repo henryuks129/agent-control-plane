@@ -11,7 +11,7 @@ each decision are in [docs/decisions](docs/decisions).
 
 ## Set up
 
-You need Node.js 22.5 or newer and Git. Docker is optional.
+You need Node.js 22.15 or newer on the 22.x line, or 23.10 and newer and Git. Docker is optional.
 
 ```bash
 git clone https://github.com/henryuks129/agent-control-plane.git

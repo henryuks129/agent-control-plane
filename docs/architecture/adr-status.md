@@ -188,7 +188,7 @@ Q15.
 | 17 | LICENSE | Done | `LICENSE` |
 | 18 | Secret, dependency, static, slop checks as merge gates | Not built | — |
 | 19 | Diff view, in-app PR review, review guides | Not built **(UI)** | — |
-| 20 | Vendor reviewers, lint rules, context budget, size labels, prompt evals | Not built | — |
+| 20 | Vendor reviewers, lint rules, context budget, size labels, prompt evals | Partly built | Pull request size labels: `.github/workflows/pr-size.yml`; the other gates remain planned |
 | 21 | Depth/exchange/loop/run/replan/tool-call limits, stop button | Not built | Stop button **(UI)** |
 | 22 | Plan usage windows used by routing | Partly | Built for the agents that report usage; see §2 |
 | 23 | Patch report shape | Partly | Pull request template only: `.github/pull_request_template.md` |
