@@ -16,8 +16,10 @@ License: [MIT](LICENSE)
 
 1. **Connect what you have.** Sign in to each agent in its own app or
    command. ACP delegates subscription sign-in to the agent's own tool.
-   API-key agents can receive credentials from the environment or a `.env` in the current working directory
-   that ACP loads before starting them. ACP does not search parent folders for `.env`.
+   For API-key agents, prefer credentials in the process environment. If you
+   use a `.env` in the current working directory, first verify that the target
+   repository ignores it and does not already track it; ACP loads that file
+   before starting an agent. ACP does not search parent folders for `.env`.
    `acp agents` shows which are installed and signed in, and what to fix. No
    paid plan? Use free or local models through OpenCode.
 2. **Hand out the work.** Send a request to one agent with `acp run`, or
