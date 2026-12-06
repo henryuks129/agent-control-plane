@@ -262,26 +262,21 @@ test('a copy of the database run at another address keeps its own sign-in cookie
   } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(copyDir, { recursive: true, force: true }); }
 });
 
-test('expired sign-ins are pruned, not read on every start', () => withStore(store => {
+test('expired sign-ins are pruned when a new one is saved', () => withStore(store => {
   const past = new Date(Date.now() - 60_000).toISOString();
   const future = new Date(Date.now() + 60_000).toISOString();
-  // Seeded directly: saving a state prunes too, and this checks the listing alone.
-  const db = (store as unknown as { db: { prepare(sql: string): { run(...values: string[]): void } } }).db;
+  const db = (store as unknown as { db: { prepare(sql: string): { run(...values: string[]): void; get(): { n: number } } } }).db;
   for (let i = 0; i < 50; i++) db.prepare('INSERT INTO oauth_states(state,return_to,expires_at,created_at) VALUES(?,?,?,?)').run(`old${i}`, '/app', past, past);
-  db.prepare('INSERT INTO oauth_states(state,return_to,expires_at,created_at) VALUES(?,?,?,?)').run('live', '/app', future, past);
-  assert.deepEqual(store.pendingOAuthStates(), ['live']);
-  const rows = (store as unknown as { db: { prepare(sql: string): { get(): { n: number } } } }).db.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n;
-  assert.equal(rows, 1, 'expired sign-ins are deleted');
-  // A new sign-in also clears abandoned ones, so they go even when no browser sends a cookie.
-  store.saveOAuthState({ state: 'old-again', returnTo: '/app', createdAt: past, expiresAt: past });
-  store.saveOAuthState({ state: 'next', returnTo: '/app', createdAt: past, expiresAt: future });
-  assert.deepEqual(['old-again', 'next'].map(state => store.oauthStatePending(state)), [false, true]);
-  assert.equal((store as unknown as { db: { prepare(sql: string): { get(): { n: number } } } }).db.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n, 2);
+  store.saveOAuthState({ state: 'next', returnTo: '/app', createdAt: past, expiresAt: future, cookieId: 'abc' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM oauth_states').get().n, 1, 'abandoned sign-ins are deleted');
+  assert.equal(store.oauthCookiePending('abc'), true);
+  assert.equal(store.oauthCookiePending('old0'), false);
 }));
 
-test('the number of sign-ins waiting at once is capped for the whole ACP', () => withStore(store => {
+test('a flood of sign-in starts from one client does not stop anyone else signing in', () => withStore(store => {
+  // Starts need no sign-in, so nothing shared may run out because of them.
   const auth = new GithubAuth(store, config, github);
-  for (let i = 0; i < 1000; i++) auth.begin('/app');
-  assert.throws(() => auth.begin('/app'), /Too many GitHub sign-ins are waiting/);
-  assert.equal(store.pendingOAuthStates().length, 1000);
+  for (let i = 0; i < 1200; i++) auth.begin('/app');
+  const mine = new URL(auth.begin('/app')).searchParams.get('state')!;
+  assert.equal(store.oauthCookiePending(nameFor(mine, '').split('_').pop()!), true);
 }));

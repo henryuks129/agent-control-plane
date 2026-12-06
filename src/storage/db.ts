@@ -53,10 +53,13 @@ export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStor
     this.ensureColumn('projects','organization_id',`TEXT NOT NULL DEFAULT '${LOCAL_ORGANIZATION_ID}'`);
     this.ensureColumn('artifacts','organization_id',`TEXT NOT NULL DEFAULT '${LOCAL_ORGANIZATION_ID}'`);
     this.ensureColumn('artifacts','project_id','TEXT');
+    // The id in a sign-in's cookie name, so a start checks only the cookies a browser sent.
+    this.ensureColumn('oauth_states','cookie_id','TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS oauth_states_cookie ON oauth_states(cookie_id)');
     this.db.prepare('INSERT OR IGNORE INTO organizations(id,name,created_at) VALUES(?,?,?)').run(LOCAL_ORGANIZATION_ID,'Local workspace',new Date().toISOString());
   }
   private ensureColumn(table:string,column:string,definition:string) { try { this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`); } catch(error) { if(!String(error).includes('duplicate column name')) throw error; } }
-  saveOAuthState(state:{state:string;returnTo:string;expiresAt:string;createdAt:string}) { this.db.prepare('DELETE FROM oauth_states WHERE expires_at<=?').run(new Date().toISOString()); this.db.prepare('INSERT OR REPLACE INTO oauth_states(state,return_to,expires_at,created_at) VALUES(?,?,?,?)').run(state.state,state.returnTo,state.expiresAt,state.createdAt); }
+  saveOAuthState(state:{state:string;returnTo:string;expiresAt:string;createdAt:string;cookieId?:string}) { this.db.prepare('DELETE FROM oauth_states WHERE expires_at<=?').run(new Date().toISOString()); this.db.prepare('INSERT OR REPLACE INTO oauth_states(state,return_to,expires_at,created_at,cookie_id) VALUES(?,?,?,?,?)').run(state.state,state.returnTo,state.expiresAt,state.createdAt,state.cookieId??null); }
   /**
    * A random id made once per database. Containers all keep their data at
    * the same path on separate volumes, so the path cannot tell two ACPs
@@ -64,13 +67,8 @@ export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStor
    */
   instanceId() { const row=this.db.prepare("SELECT value FROM meta WHERE key='instance_id'").get() as {value:string}|undefined; if(row) return row.value; const id=randomBytes(8).toString('hex'); this.db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES('instance_id',?)").run(id); return (this.db.prepare("SELECT value FROM meta WHERE key='instance_id'").get() as {value:string}).value; }
   oauthStatePending(value:string) { const row=this.db.prepare('SELECT expires_at FROM oauth_states WHERE state=?').get(value) as {expires_at:string}|undefined; return Boolean(row && Date.parse(row.expires_at)>Date.now()); }
-  /**
-   * Sign-ins still waiting for their callback. Abandoned ones are deleted
-   * here, so a start never reads the history of every sign-in ever begun.
-   * Expiry times are ISO strings in UTC, so they compare as text.
-   */
-  pendingOAuthStates() { const now=new Date().toISOString(); this.db.prepare('DELETE FROM oauth_states WHERE expires_at<=?').run(now); return (this.db.prepare('SELECT state FROM oauth_states WHERE expires_at>?').all(now) as Array<{state:string}>).map(row=>row.state); }
-  pendingOAuthCount() { return (this.db.prepare('SELECT COUNT(*) AS n FROM oauth_states WHERE expires_at>?').get(new Date().toISOString()) as {n:number}).n; }
+  /** Whether the sign-in whose cookie carries this id is still waiting. Expiry times are ISO strings in UTC, so they compare as text. */
+  oauthCookiePending(cookieId:string) { return Boolean(this.db.prepare('SELECT 1 FROM oauth_states WHERE cookie_id=? AND expires_at>?').get(cookieId,new Date().toISOString())); }
   consumeOAuthState(value:string) { const row=this.db.prepare('SELECT * FROM oauth_states WHERE state=?').get(value) as {state:string;return_to:string;expires_at:string;created_at:string}|undefined; this.db.prepare('DELETE FROM oauth_states WHERE state=?').run(value); if(!row || Date.parse(row.expires_at)<=Date.now()) return undefined; return {state:row.state,returnTo:row.return_to,expiresAt:row.expires_at,createdAt:row.created_at}; }
   saveUserSession(session:{id:string;provider:'github';providerUserId:string;login:string;email?:string;accessTokenCiphertext:string;expiresAt:string;createdAt:string}) { this.db.prepare('INSERT OR REPLACE INTO user_sessions(id,provider,provider_user_id,login,email,access_token_ciphertext,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)').run(session.id,session.provider,session.providerUserId,session.login,session.email??null,session.accessTokenCiphertext,session.expiresAt,session.createdAt); }
   userSession(id:string) { const row=this.db.prepare('SELECT * FROM user_sessions WHERE id=?').get(id) as any; if(!row || Date.parse(row.expires_at)<=Date.now()) { if(row) this.db.prepare('DELETE FROM user_sessions WHERE id=?').run(id); return undefined; } return {id:row.id,provider:row.provider as 'github',providerUserId:row.provider_user_id,login:row.login,email:row.email??undefined,accessTokenCiphertext:row.access_token_ciphertext,expiresAt:row.expires_at,createdAt:row.created_at}; }
