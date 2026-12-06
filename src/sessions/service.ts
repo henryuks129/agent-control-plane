@@ -19,7 +19,7 @@ const exec = promisify(execFile);
 export interface SessionDeps {
   run: CommandRunner;
   /** Starts the background worker for the session's current turn and returns its process ID. */
-  startWorker(sessionId: string): number | undefined;
+  startWorker(sessionId: string, turn?: number): number | undefined;
   /** Ends a worker and the agent it started; `force` when asking politely did not work. */
   stopProcess(pid: number, force?: boolean): void;
   /** True while the worker or anything it started is still running. */
@@ -56,6 +56,7 @@ export interface NewSessionInput {
 export interface FollowUpOptions {
   /** Moves the thread to this agent; it starts a conversation of its own, given the earlier requests. */
   agent?: string;
+  /** The model for this turn and the ones after it. With the same agent the conversation carries on. */
   model?: string;
   /** Runs once the turn is admitted and before the agent starts. Its failure takes the turn back. */
   prepare?: (session: Session) => Promise<void>;
@@ -98,13 +99,23 @@ export async function projectOf(root: string): Promise<string> {
   }
 }
 
-/** A session still marked working whose worker is gone will never finish: say so. */
+/** How long a turn may be prepared (files copied in) before it has a worker. */
+const PREPARE_LIMIT_MS = 10 * 60_000;
+
+/**
+ * A session still marked working whose worker is gone will never finish: say
+ * so. One that never got a worker (acp stopped while the turn was being
+ * prepared) is said so once preparing could not still be going on.
+ */
 function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
   for (const session of store.working()) {
     if (session.pid !== undefined && !deps.isAlive(session.pid)) {
       // A stop is waiting on this worker: it ended because it was asked to.
       if (session.stopping === session.turns) store.stop(session.id, session.turns, session.pid);
       else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns, session.pid);
+    } else if (session.pid === undefined && Date.now() - Date.parse(session.updatedAt) > PREPARE_LIMIT_MS) {
+      store.needsYou(session.id, 'ACP stopped before this turn started. Send a follow-up to try again', session.turns);
+
     }
   }
 }
@@ -131,7 +142,7 @@ function launch(store: SessionStore, session: Session, deps: SessionDeps): Sessi
   let pid: number | undefined;
   let why = '';
   try {
-    pid = deps.startWorker(session.id);
+    pid = deps.startWorker(session.id, session.turns);
   } catch (error) {
     why = `: ${error instanceof Error ? error.message : String(error)}`;
   }
@@ -226,15 +237,27 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     checkOpen(where.dataDir, session);
     const owner = store.workerPid(session.id);
     if (owner !== undefined && deps.isAlive(owner)) throw new Error(`The previous worker for ${session.name} is still working and running; its worktree cannot start another turn yet.`);
-    return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), moving ? { agent: moving.id, model: options.model } : undefined) };
+    return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), { agent: moving?.id, model: options.model }) };
+
   });
   try {
     await options.prepare?.(opened);
   } catch (error) {
-    withStore(where.dataDir, store => store.cancelTurn(before));
+    // Only while this turn still owns the session; a stop or a later turn is left as it is.
+    withStore(where.dataDir, store => { if(store.get(opened.id)?.stopping === opened.turns) store.stop(opened.id,opened.turns); else store.cancelTurn(before); });
     throw error;
   }
-  return withStore(where.dataDir, store => launch(store, store.get(opened.id)!, deps));
+  // The turn may have been stopped, or replaced by a newer one, while it was prepared.
+  // Checked once more where the worker is recorded, and a worker that lost that race is ended at once.
+  const stopped = () => new Error(`${opened.name}'s turn ${opened.turns} was stopped before it started.`);
+  return withStore(where.dataDir, store => {
+    if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
+    if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
+    const pid = deps.startWorker(opened.id, opened.turns);
+    if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
+    if (!store.claimTurn(opened.id, opened.turns, pid)) { deps.stopProcess(pid); throw stopped(); }
+    return store.get(opened.id)!;
+  });
 }
 
 async function gone(pid: number, deps: SessionDeps): Promise<boolean> {

@@ -449,7 +449,7 @@ async function threadThatEdits(setup: (project: ReturnType<typeof tempProject>) 
 }
 
 /** What approval records before it writes anything: what a stop right after that leaves behind. */
-async function beginApproval(base: string, project: { root: string; dataDir: string }, id: string) {
+async function beginApproval(base: string, project: { root: string; dataDir: string }, id: string, owner?: number) {
   const { DecisionStore } = await import('../src/app/decisions.js');
   const { readChanges, stateOf } = await import('../src/app/changes.js');
   const detail = await get<ThreadDetail>(base, `/api/app/threads/${id}`);
@@ -457,7 +457,7 @@ async function beginApproval(base: string, project: { root: string; dataDir: str
   const before = await stateOf(project.root, full.result.map(item => item.path));
   const store = new DecisionStore(project.dataDir);
   try {
-    store.begin(id, { revision: full.changes.revision!, note: null, applied: full.changes.files.map(file => file.path), result: full.result, before });
+    store.begin(id, { revision: full.changes.revision!, note: null, applied: full.changes.files.map(file => file.path), result: full.result, before, owner });
   } finally {
     store.close();
   }
@@ -928,18 +928,19 @@ test('with core.autocrlf on, approval writes the reviewed change the way the pro
     });
 });
 
+// Content, not modes: where Git ignores the executable bit, a mode-only partial write would look like nothing written.
 test('an approval interrupted after a partial write is kept, and settles once the files are back as they were', async () => {
   await threadThatEdits(
-    project => { fs.writeFileSync(path.join(project.root, 'run.sh'), 'echo hi\n'); fs.writeFileSync(path.join(project.root, 'notes.md'), 'one\n'); },
-    cwd => { fs.chmodSync(path.join(cwd, 'run.sh'), 0o755); fs.writeFileSync(path.join(cwd, 'notes.md'), 'one\ntwo\n'); },
+    project => { fs.writeFileSync(path.join(project.root, 'a.txt'), 'one\n'); fs.writeFileSync(path.join(project.root, 'b.txt'), 'one\n'); },
+    cwd => { fs.writeFileSync(path.join(cwd, 'a.txt'), 'one\ntwo\n'); fs.writeFileSync(path.join(cwd, 'b.txt'), 'one\ntwo\n'); },
     async (base, project, id) => {
       await beginApproval(base, project, id);
-      // The stop came after run.sh became executable and before notes.md changed.
-      fs.chmodSync(path.join(project.root, 'run.sh'), 0o755);
+      // The stop came after a.txt was written and before b.txt.
+      fs.writeFileSync(path.join(project.root, 'a.txt'), 'one\ntwo\n');
       const partial = await get<Review>(base, `/api/app/threads/${id}/review`);
       assert.equal(partial.decision, null);
       assert.match(partial.evidence.blockedBy!, /stopped part way/);
-      fs.chmodSync(path.join(project.root, 'run.sh'), 0o644);
+      fs.writeFileSync(path.join(project.root, 'a.txt'), 'one\n');
       const restored = await get<Review>(base, `/api/app/threads/${id}/review`);
       assert.equal(restored.evidence.blockedBy, null, 'back as it was: the approval never happened');
       assert.equal((await approve(base, id)).status, 200);
@@ -981,12 +982,15 @@ test('commands an agent runs are logged by program only, so a secret in their ar
   const secret = `ghp_${'s'.repeat(36)}`;
   const claude = readAgentEvents('claude', JSON.stringify({ type: 'assistant', message: { content: [
     { type: 'tool_use', name: 'Bash', input: { command: `GITHUB_TOKEN=${secret} gh api user` } },
-    { type: 'tool_use', name: 'Bash', input: { command: `curl -H "Authorization: Bearer ${secret}" https://x.example`, description: 'Check the token' } },
+    { type: 'tool_use', name: 'Bash', input: { command: `curl -H "Authorization: Bearer ${secret}" https://x.example` } },
     { type: 'tool_use', name: 'WebFetch', input: { url: `https://x.example/p?token=${secret}` } },
   ] } }));
   const codex = readAgentLine('codex', JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: `bash -lc 'export TOKEN=${secret}; npm test'` } }));
   for (const event of [...claude, codex]) assert.ok(!event.text!.includes(secret), event.text);
-  assert.deepEqual(claude.map(event => event.text), ['$ gh …', '[Bash] Check the token', '[WebFetch] https://x.example/p']);
+  assert.deepEqual(claude.map(event => event.text), ['$ gh …', '$ curl …', '[WebFetch] https://x.example/p']);
+  // The agent's own description of a step is free text, so it can hold a token too: it is not logged.
+  const described = readAgentEvents('claude', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'gh auth status', description: `Check ${secret} works` } }] } }));
+  assert.deepEqual(described.map(event => event.text), ['$ gh …']);
   assert.equal(codex.text, '$ bash …');
 });
 
@@ -1043,13 +1047,13 @@ test('a follow-up to a decided thread is refused through the sessions API too', 
     const { changes } = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
     await post(base, `/api/app/threads/${thread.id}/decision`, { verdict: 'rejected', revision: changes.revision });
   });
-  const api = createSessionsApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir }, deps);
+  const api = createSessionsApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir }, deps, {token:'test-session-api-token'});
   const server = http.createServer(async (request, response) => { if (!(await api(request, response, new URL(request.url ?? '/', 'http://x')))) { response.writeHead(404); response.end(); } });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const { sessions } = await (await fetch(`${base}/api/sessions`)).json() as { sessions: Array<{ id: string }> };
-    const refused = await post(base, `/api/sessions/${sessions[0].id}/messages`, { text: 'More' });
+    const { sessions } = await (await fetch(`${base}/api/sessions`,{headers:{authorization:'Bearer test-session-api-token'}})).json() as { sessions: Array<{ id: string }> };
+    const refused = await fetch(`${base}/api/sessions/${sessions[0].id}/messages`, { method:'POST', headers:{authorization:'Bearer test-session-api-token','content-type':'application/json'},body:JSON.stringify({text:'More'}) });
     assert.equal(refused.status, 409);
   } finally {
     server.closeAllConnections();
@@ -1132,4 +1136,224 @@ test('plain http clone addresses are refused, so a stored credential is never se
   const { cloneAddressProblem } = await import('../src/app/projects.js');
   assert.match(cloneAddressProblem('http://git.example/repo.git') ?? '', /https/);
   assert.equal(cloneAddressProblem('https://git.example/repo.git'), null);
+});
+
+// ---- A turn being prepared belongs to that turn only ----
+
+/** A thread that finished turn 1, with deps that count worker starts. */
+async function finishedThread() {
+  const { project, run, deps } = editingProject();
+  const starts: string[] = [];
+  const counting: SessionDeps = { ...deps, startWorker: id => { starts.push(id); return deps.startWorker(id); } };
+  const where = { root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir };
+  const { startSession } = await import('../src/sessions/service.js');
+  const session = await startSession(where, { agent: 'codex', request: 'Say hello', mode: 'edit' }, counting);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  starts.length = 0;
+  return { project, where, deps: counting, starts, id: session.id };
+}
+
+test('a follow-up stopped while it is being prepared never starts, and does not take over a newer turn', async () => {
+  const { sendFollowUp, stopSession, showSession } = await import('../src/sessions/service.js');
+  const { where, deps, starts, id } = await finishedThread();
+  let finish!: () => void;
+  const slow = sendFollowUp(where, id, 'Turn two', deps, { prepare: () => new Promise<void>(resolve => { finish = resolve; }) });
+  while (!finish) await new Promise(resolve => setTimeout(resolve, 10));
+  await assert.rejects(stopSession(where, id, deps), /still starting/);
+  // Stand in for an older ACP process ending the preparation's turn.
+  const {SessionStore}=await import('../src/sessions/store.js');
+  const legacy=new SessionStore(where.dataDir); legacy.stop(id,2); legacy.close();
+  await sendFollowUp(where, id, 'Turn three', deps);
+  finish();
+  await assert.rejects(slow, /stopped before it started/);
+  assert.equal(starts.length, 1, 'only turn three started a worker');
+  const { session, turns } = await showSession(where, id, deps);
+  assert.equal(session.status, 'working');
+  assert.deepEqual(turns.map(turn => [turn.n, turn.outcome ?? null]), [[1, 'done'], [2, 'stopped'], [3, null]]);
+});
+
+test('a failed preparation does not undo a newer turn', async () => {
+  const { sendFollowUp, stopSession, showSession } = await import('../src/sessions/service.js');
+  const { where, deps, id } = await finishedThread();
+  let fail!: (error: Error) => void;
+  const slow = sendFollowUp(where, id, 'Turn two', deps, { prepare: () => new Promise<void>((_resolve, reject) => { fail = reject; }) });
+  while (!fail) await new Promise(resolve => setTimeout(resolve, 10));
+  await assert.rejects(stopSession(where, id, deps), /still starting/);
+  // Stand in for an older ACP process ending the preparation's turn.
+  const {SessionStore}=await import('../src/sessions/store.js');
+  const legacy=new SessionStore(where.dataDir); legacy.stop(id,2); legacy.close();
+  await sendFollowUp(where, id, 'Turn three', deps);
+  fail(new Error('copy failed'));
+  await assert.rejects(slow, /copy failed/);
+  const { session, turns } = await showSession(where, id, deps);
+  assert.equal(session.status, 'working');
+  assert.equal(turns.length, 3);
+});
+
+test('a session left working without a worker, as a stop during preparation leaves it, is reported after a while', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  const { showSession } = await import('../src/sessions/service.js');
+  const { where, deps, id } = await finishedThread();
+  const store = new SessionStore(where.dataDir);
+  store.openTurn(id, 'Turn two', 3);
+  // As if the process died during preparation, long enough ago.
+  (store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): void } } }).db.prepare('UPDATE sessions SET updated_at=? WHERE id=?').run(new Date(Date.now() - 60 * 60_000).toISOString(), id);
+  store.close();
+  const { session } = await showSession(where, id, deps);
+  assert.equal(session.status, 'needs you');
+});
+
+test('files of a follow-up whose preparation failed are taken out of the worktree again', async () => {
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const attachment = await (await post(base, '/api/app/attachments', { name: 'a.txt', type: 'text/plain', data: Buffer.from('a').toString('base64') })).json() as Attachment;
+    const detail = await get<ThreadDetail>(base, `/api/app/threads/${thread.id}`);
+    // A file where the second attachment must go: the copy of the first is done, then the second fails.
+    const second = await (await post(base, '/api/app/attachments', { name: 'b.txt', type: 'text/plain', data: Buffer.from('b').toString('base64') })).json() as Attachment;
+    fs.mkdirSync(path.join(detail.worktree, '.acp', 'local', 'attachments', `${second.id}-b.txt`), { recursive: true });
+    const refused = await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Use these', context: { attachments: [attachment.id, second.id] } });
+    assert.ok(refused.status >= 400);
+    assert.equal(fs.existsSync(path.join(detail.worktree, '.acp', 'local', 'attachments', `${attachment.id}-a.txt`)), false);
+    const after = await get<ThreadDetail>(base, `/api/app/threads/${thread.id}`);
+    assert.equal(after.turnsList.length, 1);
+  });
+});
+
+// ---- Models, older paths and approvals another process is writing ----
+
+test('a follow-up can change the model and stay in the same conversation', async () => {
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const next = await (await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Again', model: 'gpt-5' })).json() as ThreadSummary;
+    assert.equal(next.model, 'gpt-5');
+    assert.equal(next.agent, 'codex');
+  });
+});
+
+test('sessions saved with Git\'s spelling of the project path are still found', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  const store = new SessionStore(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-spell-')));
+  try {
+    store.create({ id: 's-old', name: 'old', project: 'C:/code/app', agent: 'codex', mode: 'ask', files: [], worktree: 'w', branch: 'b', base: 'x' }, 'hi', 3);
+    assert.equal(store.find('C:\\code\\app', 's-old')?.id, 's-old');
+    assert.deepEqual(store.list('C:\\code\\app').map(session => session.id), ['s-old']);
+  } finally {
+    store.close();
+  }
+});
+
+test('an approval another live process is writing is left alone; one whose process is gone is settled', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    // The test runner that started this process is alive and is not this process.
+    await beginApproval(base, project, thread.id, process.ppid);
+    const during = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    assert.match(during.evidence.blockedBy!, /being applied/);
+    const store = new DecisionStore(project.dataDir);
+    try {
+      assert.ok(store.pending(thread.id), 'not dropped underneath the other process');
+    } finally {
+      store.close();
+    }
+    // Now the process that owned it has ended.
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+    db.prepare('UPDATE thread_decisions SET owner=? WHERE session_id=?').run(Number(execFileSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).trim()), thread.id);
+    db.close();
+    const after = await get<Review>(base, `/api/app/threads/${thread.id}/review`);
+    assert.equal(after.evidence.blockedBy, null, 'nothing was written and its process is gone: dropped');
+  });
+});
+
+
+test('review never runs a repository textconv program', async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  const converter = path.join(project.root, 'converter.cjs');
+  const marker = path.join(project.root, 'converter-ran');
+  fs.writeFileSync(converter, 'require("node:fs").writeFileSync(' + JSON.stringify(marker) + ', "ran");console.log("converted");');
+  fs.writeFileSync(path.join(project.root, '.gitattributes'), 'README.md diff=custom\n');
+  project.git('config', 'diff.custom.textconv', 'node ' + converter);
+  const base = project.git('rev-parse', 'HEAD').trim();
+  fs.writeFileSync(path.join(project.root, 'README.md'), 'reviewed bytes\n');
+  const full = await readChanges(project.root, base, 'main');
+  assert.equal(fs.existsSync(marker), false);
+  assert.match(full.fullDiff, /reviewed bytes/);
+});
+
+test('review excludes private attachment files even when an agent force-staged them', async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  const base = project.git('rev-parse', 'HEAD').trim();
+  fs.mkdirSync(path.join(project.root, '.acp/local/attachments'), { recursive: true });
+  fs.writeFileSync(path.join(project.root, '.acp/local/attachments/private.txt'), 'private upload');
+  project.git('add', '-f', '.acp/local/attachments/private.txt');
+  fs.writeFileSync(path.join(project.root, 'README.md'), 'public change\n');
+  const full = await readChanges(project.root, base, 'main');
+  assert.deepEqual(full.changes.files.map(file => file.path), ['README.md']);
+  assert.equal(full.patch.includes(Buffer.from('private upload')), false);
+});
+
+test('tool step labels never log a search pattern or a quoted shell assignment', async () => {
+  const { readAgentEvents, commandProgram } = await import('../src/sessions/agents.js');
+  const secret = 'private-search-value';
+  const events = readAgentEvents('claude', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Grep', input: { pattern: secret } }] } }));
+  assert.equal(events[0].text, '[Grep]');
+  assert.equal(commandProgram('TOKEN="some ' + secret + '" gh api user').includes(secret), false);
+  assert.equal(commandProgram('TOKEN="some secret" gh api user'), '$ command …');
+});
+
+
+test('a review refuses paths that cannot round-trip through its UTF-8 wire format', async t => {
+  if (process.platform === 'win32') return t.skip('Windows file names use Unicode paths');
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  const base = project.git('rev-parse','HEAD').trim();
+  try { fs.writeFileSync(Buffer.concat([Buffer.from(project.root + '/bad-'),Buffer.from([255])]), 'content'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'EILSEQ') return t.skip('The file system refuses non-UTF-8 names'); throw error; }
+  await assert.rejects(readChanges(project.root,base,'main'), /UTF-8/);
+});
+
+
+test('recovery cannot remove a replacement approval or settle a live writer', async () => {
+  const { DecisionStore, markApplying } = await import('../src/app/decisions.js');
+  const project=tempProject();
+  const store=new DecisionStore(project.dataDir);
+  const pending={revision:'one',note:null,applied:[],result:[],before:[]};
+  try {
+    store.begin('thread',pending);
+    const original=store.pendingKey('thread');
+    store.drop('thread');
+    store.begin('thread',pending);
+    assert.equal(store.settle('thread', original, 'drop'),false);
+    assert.ok(store.pending('thread'));
+    const release=markApplying(project.dataDir,'thread');
+    try { assert.equal(store.settle('thread',store.pendingKey('thread'),'drop'),false); }
+    finally { release(); }
+    assert.equal(store.settle('thread',store.pendingKey('thread'),'drop'),true);
+  } finally {store.close();}
+});
+
+
+test('invalid UTF-8 metadata is refused before a path can reach approval', async () => {
+  const {utf8Paths}=await import('../src/app/changes.js');
+  assert.throws(()=>utf8Paths(Buffer.from([98,97,100,255])), /UTF-8/);
+  assert.equal(utf8Paths(Buffer.from('café.txt')), 'café.txt');
+});
+
+
+test('a delayed worker reserved for an older turn cannot execute the replacement turn', async () => {
+  const {where,deps,id}=await finishedThread();
+  const {sendFollowUp}=await import('../src/sessions/service.js');
+  await sendFollowUp(where,id,'new turn',deps);
+  let calls=0;
+  await runTurn({dataDir:where.dataDir},id,{run:async()=>{calls++;return {code:0,stdout:'',stderr:'',missing:false};}},1);
+  assert.equal(calls,0);
 });

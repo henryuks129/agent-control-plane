@@ -36,14 +36,14 @@ function ContextChips({ context }: { context: TurnContext }) {
   return <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>{items.map(item => <span className="chip" key={`${item.icon}${item.label}`}><Icon name={item.icon} />{item.label}</span>)}</div>;
 }
 
-function Turn({ n, request, context, events, agent, live, last, thread }: { n: number; request: string; context: TurnContext | null; events: RunEvent[]; agent: string; live: boolean; last: boolean; thread: ThreadDetail }) {
+function Turn({ n, request, context, events, agent, live, last, thread }: { n: number; request: string; context: TurnContext | null; events: RunEvent[]; agent: string | null; live: boolean; last: boolean; thread: ThreadDetail }) {
   const end = events.find(event => event.kind === 'status');
   const parts = blocks(events);
   return (
     <>
       <div className="msg user"><p style={{ whiteSpace: 'pre-wrap' }}>{request}</p>{context && <ContextChips context={context} />}</div>
       <div className="msg">
-        <div className="by"><Symbol size={20} /><strong>acp</strong>{agent} · turn {n}</div>
+        <div className="by"><Symbol size={20} /><strong>acp</strong>{agent ? `${agent} · ` : ''}turn {n}</div>
         {parts.map(part => part.kind === 'tools' ? (
           <details className="tools" key={part.seq} open={live && last && part === parts.at(-1)}>
             <summary>{part.items.length} {part.items.length === 1 ? 'step' : 'steps'}</summary>
@@ -216,7 +216,7 @@ export function ThreadPage({ id }: { id: string }) {
             <div className="convo">
               {!live && <Banner tone="warn" icon="wifi">Live updates paused. Reconnecting; what is shown is what arrived before.</Banner>}
               {thread.turnsList.map((turn, index) => (
-                <Turn key={turn.n} n={turn.n} request={turn.request} context={turn.context} events={byTurn.get(turn.n) ?? []} agent={turn.agentName ?? thread.agentName}
+                <Turn key={turn.n} n={turn.n} request={turn.request} context={turn.context} events={byTurn.get(turn.n) ?? []} agent={turn.agentName}
                   live={working} last={index === thread.turnsList.length - 1} thread={thread} />
               ))}
               {noEvents && thread.checkpoint?.lastMessage && (

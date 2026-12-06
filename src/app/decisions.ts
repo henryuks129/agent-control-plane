@@ -15,19 +15,22 @@
 // dropped, and otherwise it waits for the person. It is never applied twice.
 
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ReviewDecision } from './contracts.js';
 import type { Expected } from './changes.js';
 
-interface Row { verdict: string; revision: string; note: string | null; applied: string; at: string; state: string; result: string | null; before: string | null }
+interface Row { verdict: string; revision: string; note: string | null; applied: string; at: string; state: string; result: string | null; before: string | null; owner: number | null; generation: string | null }
 
 /** What settles an interrupted approval: each touched path before it and after it. */
 export interface Recovery { result: Expected[]; before: Expected[] }
 
 // Approvals this process is writing now, by data folder and thread. While
 // one is marked, a review reports it as in progress and never settles the
-// record underneath it, and follow-ups to that thread are refused.
+// record underneath it, and follow-ups to that thread are refused. Another
+// acp ui on the same data folder sees the owner's process ID in the row
+// instead (beingWritten).
 const applying = new Set<string>();
 
 /** Marks an approval as being written; call the returned function when it is done. */
@@ -42,7 +45,7 @@ export const isApplying = (dataDir: string, sessionId: string) => applying.has(`
 export class DecisionStore {
   private db: DatabaseSync;
 
-  constructor(dataDir: string) {
+  constructor(private dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
     try {
@@ -58,6 +61,8 @@ export class DecisionStore {
       if (!has('state')) this.db.exec("ALTER TABLE thread_decisions ADD COLUMN state TEXT NOT NULL DEFAULT 'done'");
       if (!has('result')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN result TEXT');
       if (!has('before')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN before TEXT');
+      if (!has('owner')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN owner INTEGER');
+      if (!has('generation')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN generation TEXT');
     } catch (error) {
       this.db.close();
       throw error;
@@ -98,10 +103,43 @@ export class DecisionStore {
     return row?.state === 'applying' && row.result && row.before ? { result: JSON.parse(row.result), before: JSON.parse(row.before) } : null;
   }
 
-  /** Records an approval before its files are written. Refused if the thread already has a decision. */
-  begin(sessionId: string, approval: { revision: string; note: string | null; applied: string[] } & Recovery) {
-    this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state,result,before) VALUES(?,'approved',?,?,?,?,'applying',?,?)")
-      .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before));
+  /**
+   * Whether a live process is writing this approval now, so it must not be
+   * settled underneath it: this process when it has marked it, or another
+   * process that recorded it and is still running.
+   */
+  beingWritten(sessionId: string): boolean {
+    const row = this.row(sessionId);
+    if (row?.state !== 'applying' || row.owner === null || row.owner === undefined) return false;
+    if (row.owner === process.pid) return isApplying(this.dataDir, sessionId);
+    try {
+      process.kill(row.owner, 0);
+      return true;
+    } catch (error) {
+      // EPERM: the process exists and belongs to someone else.
+      return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+  }
+
+  /** Records an approval before its files are written, owned by this process. Refused if the thread already has a decision. */
+  begin(sessionId: string, approval: { revision: string; note: string | null; applied: string[]; owner?: number } & Recovery) {
+    this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state,result,before,owner,generation) VALUES(?,'approved',?,?,?,?,'applying',?,?,?,?)")
+      .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before), approval.owner ?? process.pid, randomUUID());
+  }
+
+  pendingKey(sessionId: string): string | null { return this.row(sessionId)?.generation ?? null; }
+
+  /** A stale recovery may never finalize or delete a newer approval of the same thread. */
+  settle(sessionId: string, generation: string | null, action: 'finish' | 'drop'): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row=this.row(sessionId);
+      if (!row || row.state !== 'applying' || row.generation !== generation || this.beingWritten(sessionId)) {
+        this.db.exec('COMMIT'); return false;
+      }
+      if (action === 'finish') this.finish(sessionId); else this.drop(sessionId);
+      this.db.exec('COMMIT'); return true;
+    } catch(error) {this.db.exec('ROLLBACK');throw error;}
   }
 
   /** The files are written: the approval is final. */

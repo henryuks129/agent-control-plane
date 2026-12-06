@@ -195,6 +195,7 @@ export interface FollowUpRequest {
   context?: MessageContext;
   /** Moves the thread to this agent. It starts its own conversation, given the earlier requests; the worktree keeps the work so far. */
   agent?: string;
+  /** The model from this turn on. With the same agent the conversation carries on; with `agent`, it is that agent's model. */
   model?: string;
 }
 

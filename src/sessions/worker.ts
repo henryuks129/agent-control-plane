@@ -131,12 +131,12 @@ export interface TurnDeps {
   settle?: () => Promise<boolean>;
 }
 
-export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps): Promise<void> {
+export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps, expectedTurn?: number): Promise<void> {
   const store = new SessionStore(where.dataDir);
   try {
     const session = store.get(sessionId);
     // Stopped before the worker got going: the agent is not started at all.
-    if (!session || session.status !== 'working') return;
+    if (!session || session.status !== 'working' || (expectedTurn !== undefined && session.turns !== expectedTurn)) return;
     const turns = store.turns(sessionId);
     const turn = turns.at(-1)!;
     if (turn.endedAt) return;
