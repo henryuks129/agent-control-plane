@@ -22,9 +22,10 @@ License: [MIT](LICENSE)
    start named sessions with `acp new` that work in the background. Planned:
    star one or two agents as orchestrators that split a goal into tasks and
    hand each to the agent best suited to it.
-3. **Work runs in parallel.** Each task runs in its own Git worktree. If an
-   agent stops or its plan runs low, another picks up from the latest
-   checkpoint, not the whole chat.
+3. **Work runs in parallel.** Each task runs in its own Git worktree. If a
+   session stops or times out, it is marked as needing you and its worktree
+   is kept, so you can pick it up with `acp send`. Planned: another agent
+   takes over from the latest checkpoint, not the whole chat.
 4. **You approve every change.** Each change is tested and scanned and
    arrives with a report. Tool results are evidence; AI comments are marked
    as opinion.
