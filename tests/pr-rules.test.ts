@@ -110,7 +110,7 @@ function fakeGithub(pulls: { number: number; user: { login: string } }[]) {
   const github = {
     paginate: async () => pulls,
     rest: {
-      pulls: { list: () => undefined, update: write('close') },
+      pulls: { list: () => undefined, get: async ({ pull_number }: { pull_number: number }) => ({ data: { number: pull_number, state: 'open', labels: [] } }), update: write('close') },
       repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: 'read' } }) },
       issues: {
         createComment: write('comment'),
@@ -237,3 +237,13 @@ test('enforceOpenLimit does nothing for a pull request that is already closed', 
   await rules.enforceOpenLimit({ github: fake.github, context, core, dryRun: false, lists });
   assert.deepEqual(fake.writes, []);
 });
+
+ test('a queued limit job rechecks keep-open before closure', async () => {
+ const mine = [1,2,3,4].map(number => ({number,user:{login:'stranger'}}));
+ const fake = fakeGithub(mine);
+ fake.github.rest.pulls.get = async ({pull_number}) => ({data:{number:pull_number,state:'open',labels:[{name:'keep-open'}]}} as any);
+ const lists={team:new Set(['alice']),vouch:{vouched:new Set<string>(),denounced:new Set<string>()}};
+ const context={repo:{owner:'o',repo:'r'},payload:{pull_request:{number:4,state:'open',user:{login:'stranger'},labels:[]}}};
+ await rules.enforceOpenLimit({github:fake.github,context,core:{info:()=>{},warning:()=>{}},dryRun:false,lists});
+ assert.deepEqual(fake.writes,[]);
+ });
