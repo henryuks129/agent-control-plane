@@ -61,7 +61,7 @@ matters, each row says which.
 | Decision | Status | Evidence | Missing |
 |---|---|---|---|
 | acp runs as a local process | Built | Server binds `127.0.0.1` by default: `src/core/config.ts:86`. Data in a local SQLite file: `src/storage/db.ts:19`. Memory in project files: `src/memory/store.ts:3-6` | — |
-| Remote deployment is later | Built (as "later") | Only a configuration check exists: `src/deployment/oci.ts:30`; test "OCI deployment profile accepts only complete non-secret references" | Nothing, by design |
+| Remote deployment is later | Built (as "later") | Nothing: the Oracle Cloud configuration check was removed; acp is hosted on a plain virtual server | Nothing, by design |
 
 Conflicts: none. _Judgment:_ the Docker image binds `0.0.0.0` inside the
 container (`Dockerfile:16`, `compose.yaml:25`); that is normal for a
