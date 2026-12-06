@@ -8,6 +8,7 @@
 import { app, BrowserWindow, dialog, Menu, session, shell, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
@@ -59,7 +60,7 @@ function writeSettings(settings: Settings) {
 /** acp inside the app, or the repository itself while developing. */
 const acpRoot = () => (app.isPackaged ? path.join(process.resourcesPath, 'acp') : path.resolve(here, '..', '..'));
 
-let server: { process: UtilityProcess; origin: string; project: string; exit?: string } | undefined;
+let server: { process: UtilityProcess; origin: string; project: string; token: string; exit?: string } | undefined;
 let shellPath: Promise<string | undefined> | undefined;
 
 /** The login shell's PATH, asked once, never longer than five seconds. */
@@ -83,15 +84,19 @@ async function startServer(project: string) {
   const origin = `http://127.0.0.1:${port}`;
   const launch = serverLaunch({ acpRoot: acpRoot(), project });
   const env = serverEnvironment({ base: process.env, port, shellPath: await loginShellPath() });
+  const instance = randomBytes(32).toString('hex');
+  const token = randomBytes(32).toString('hex');
+  env.ACP_DESKTOP_INSTANCE = instance;
+  env.ACP_API_TOKEN = token;
   const log = serverLog();
   log.write(`\n--- ${new Date().toISOString()} starting acp in ${project} on ${origin}\n`);
   const child = utilityProcess.fork(launch.entry, launch.args, { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
-  const current: NonNullable<typeof server> = { process: child, origin, project };
+  const current: NonNullable<typeof server> = { process: child, origin, project, token };
   server = current;
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
   child.on('exit', code => { current.exit = `exited with code ${code}`; log.write(`--- acp ${current.exit}\n`); });
-  await waitForHealth(origin, { exited: () => current.exit });
+  await waitForHealth(origin, { exited: () => current.exit, instance });
   return current;
 }
 
@@ -147,7 +152,7 @@ function openWindow() {
   window = new BrowserWindow(windowOptions(process.platform, path.join(here, 'preload.cjs')));
   window.once('ready-to-show', () => { if (!SMOKE) window?.show(); });
   window.on('closed', () => { window = undefined; });
-  if (server) void window.loadURL(`${server.origin}/`);
+  if (server) void window.loadURL(`${server.origin}/#acp-token=${encodeURIComponent(server.token)}`);
   if (server && process.platform === 'darwin') window.setRepresentedFilename(server.project);
   return window;
 }
@@ -163,7 +168,7 @@ async function openProject(project: string) {
       const started = await startServer(project);
       if (!window) openWindow();
       else {
-        await window.loadURL(`${started.origin}/`);
+        await window.loadURL(`${started.origin}/#acp-token=${encodeURIComponent(started.token)}`);
         if (process.platform === 'darwin') window.setRepresentedFilename(project);
       }
       return;
@@ -250,10 +255,10 @@ async function smoke() {
   const hasNode = await shown.webContents.executeJavaScript("typeof require !== 'undefined' || typeof process !== 'undefined'");
   const desktop = await shown.webContents.executeJavaScript('JSON.stringify(window.acpDesktop)');
   // Which agents acp found with the PATH the app gave it.
-  const agents = await fetch(`${server?.origin}/api/app/agents`).then(response => response.json() as Promise<{ agents?: Array<{ id: string; installed: boolean }> }>).then(body => body.agents?.filter(agent => agent.installed).map(agent => agent.id) ?? null, () => null);
+  const agents = await fetch(`${server?.origin}/api/app/agents`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json() as Promise<{ agents?: Array<{ id: string; installed: boolean }> }>).then(body => body.agents?.filter(agent => agent.installed).map(agent => agent.id) ?? null, () => null);
   const shot = process.env.ACP_DESKTOP_SMOKE_SHOT;
   if (shot) fs.writeFileSync(shot, (await shown.webContents.capturePage()).toPNG());
-  console.log(`ACP_DESKTOP_SMOKE ${JSON.stringify({ url: shown.webContents.getURL(), title, text, cspBlocked: blocked, nodeInPage: hasNode, agentsFound: agents, acpDesktop: desktop, platform: process.platform, arch: process.arch })}`);
+  console.log(`ACP_DESKTOP_SMOKE ${JSON.stringify({ url: shown.webContents.getURL().split('#')[0], title, text, cspBlocked: blocked, nodeInPage: hasNode, agentsFound: agents, acpDesktop: desktop, platform: process.platform, arch: process.arch })}`);
   if (hasNode) throw new Error('The page can reach Node');
   if (blocked.length) throw new Error('The Content Security Policy blocked part of the page');
   if (!text) throw new Error('The web app drew nothing');

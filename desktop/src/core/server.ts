@@ -17,7 +17,7 @@ export function serverLaunch({ acpRoot, project }: { acpRoot: string; project: s
  * read, replaces the short one a program started from the Dock gets.
  */
 export function serverEnvironment({ base, port, shellPath }: { base: Env; port: number; shellPath?: string }): Env {
-  const env: Env = { ...base, ACP_UI_HOST: '127.0.0.1', ACP_UI_PORT: String(port) };
+  const env: Env = { ...base, ACP_UI_HOST: '127.0.0.1', ACP_UI_PORT: String(port), ACP_DESKTOP_DISCOVERY: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
   if (shellPath) env.PATH = shellPath;
   return env;
@@ -43,14 +43,14 @@ export async function freePort(): Promise<number> {
  * says the server has gone, so a crash is reported at once, not after the
  * time limit.
  */
-export async function waitForHealth(origin: string, { timeoutMs = 20_000, intervalMs = 150, exited }: { timeoutMs?: number; intervalMs?: number; exited?: () => string | undefined } = {}): Promise<void> {
+export async function waitForHealth(origin: string, { timeoutMs = 20_000, intervalMs = 150, exited, instance }: { timeoutMs?: number; intervalMs?: number; exited?: () => string | undefined; instance?: string } = {}): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const gone = exited?.();
     if (gone) throw new Error(`acp's server ${gone}`);
     try {
       const response = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(Math.max(100, Math.min(2000, deadline - Date.now()))) });
-      if (response.ok) return;
+      if (response.ok && (!instance || response.headers.get('x-acp-instance') === instance)) return;
     } catch { /* not listening yet */ }
     if (Date.now() >= deadline) throw new Error(`acp's server did not start within ${Math.round(timeoutMs / 1000)} seconds`);
     await new Promise(resolve => setTimeout(resolve, intervalMs));

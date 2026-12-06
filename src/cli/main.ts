@@ -14,8 +14,7 @@ import { runCommand, runInteractive } from '../providers/detect.js';
 import { resolveCommand, usage as commandList } from './command.js';
 import { prepareEnvironment } from '../core/search-path.js';
 
-// Before anything starts an agent: find agents installed where a program
-// started outside a terminal would not look (see search-path.ts).
+// Desktop launches opt into discovery; terminal and service PATHs stay curated.
 prepareEnvironment();
 const VERSION='0.3.1';
 function usage(){console.log(commandList(VERSION))}

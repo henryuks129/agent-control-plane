@@ -12,7 +12,7 @@ export function stageAcp(repo: string, out: string): { web: boolean } {
   // Every new thread reads the skill catalog (attachSkills), so an app
   // without it cannot start a thread.
   const skills = path.join(repo, 'design-library', 'skills');
-  if (!fs.existsSync(skills)) throw new Error(`design-library/skills is missing from ${repo}`);
+  if (!fs.existsSync(path.join(skills, 'skills.json'))) throw new Error(`design-library/skills/skills.json is missing from ${repo}`);
 
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });

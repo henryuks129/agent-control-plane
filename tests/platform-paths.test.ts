@@ -38,6 +38,41 @@ test('Windows finds the npm global folder in AppData', () => {
   assert.ok(!folders.some(folder => folder.startsWith('/')), 'no Unix folders on Windows');
 });
 
+// ---- Node version managers ----
+// A tool installed with npm lives in the bin folder of the Node version that
+// was active then, which may not be the version a new shell uses.
+
+const listing = (folders: Record<string, string[]>) => (folder: string) => folders[folder] ?? [];
+
+test('every installed nvm Node version is searched, newest first', () => {
+  const folders = agentFolders({ platform: 'darwin', home: '/Users/dev', env: {}, list: listing({ '/Users/dev/.nvm/versions/node': ['v22.21.1', 'v24.12.0', 'v24.22.3', 'v9.11.2', 'not-a-version'] }) });
+  const nvm = folders.filter(folder => folder.includes('/.nvm/'));
+  assert.deepEqual(nvm, ['/Users/dev/.nvm/versions/node/v24.22.3/bin', '/Users/dev/.nvm/versions/node/v24.12.0/bin', '/Users/dev/.nvm/versions/node/v22.21.1/bin', '/Users/dev/.nvm/versions/node/v9.11.2/bin']);
+});
+
+test('NVM_DIR is used when it is set', () => {
+  const folders = agentFolders({ platform: 'linux', home: '/home/dev', env: { NVM_DIR: '/opt/nvm' }, list: listing({ '/opt/nvm/versions/node': ['v22.1.0'] }) });
+  assert.ok(folders.includes('/opt/nvm/versions/node/v22.1.0/bin'));
+  assert.ok(!folders.some(folder => folder.startsWith('/home/dev/.nvm')));
+});
+
+test('fnm, asdf and mise installs are searched too', () => {
+  const mac = agentFolders({ platform: 'darwin', home: '/Users/dev', env: {}, list: listing({ '/Users/dev/Library/Application Support/fnm/node-versions': ['v22.3.0'] }) });
+  assert.ok(mac.includes('/Users/dev/Library/Application Support/fnm/node-versions/v22.3.0/installation/bin'));
+  const linux = agentFolders({ platform: 'linux', home: '/home/dev', env: {}, list: listing({ '/home/dev/.local/share/fnm/node-versions': ['v20.1.0'] }) });
+  assert.ok(linux.includes('/home/dev/.local/share/fnm/node-versions/v20.1.0/installation/bin'));
+  for (const folder of ['/home/dev/.asdf/shims', '/home/dev/.local/share/mise/shims']) assert.ok(linux.includes(folder), folder);
+});
+
+test('a tool under a Node version that is not nvm’s default is found, after the person’s own PATH', () => {
+  const env = { PATH: '/Users/dev/.nvm/versions/node/v24.22.3/bin:/usr/bin:/bin' };
+  const result = widenPath(env, { platform: 'darwin', home: '/Users/dev', exists: () => true, list: listing({ '/Users/dev/.nvm/versions/node': ['v24.12.0', 'v24.22.3'] }) });
+  const parts = result.split(':');
+  assert.deepEqual(parts.slice(0, 3), ['/Users/dev/.nvm/versions/node/v24.22.3/bin', '/usr/bin', '/bin'], 'the default Node stays first');
+  assert.ok(parts.includes('/Users/dev/.nvm/versions/node/v24.12.0/bin'));
+  assert.equal(parts.filter(part => part.endsWith('v24.22.3/bin')).length, 1);
+});
+
 // ---- Adding them to PATH ----
 
 test('missing folders that exist are added after the person’s own entries', () => {
@@ -68,7 +103,7 @@ test('Windows uses ; and matches folders without regard to case, whatever the va
 });
 
 test('prepareEnvironment widens PATH under the name the system uses and drops the Electron flag', () => {
-  const env: Record<string, string | undefined> = { Path: 'C:\\Windows', ELECTRON_RUN_AS_NODE: '1', APPDATA: 'C:\\Users\\dev\\AppData\\Roaming' };
+  const env: Record<string, string | undefined> = { Path: 'C:\\Windows', ACP_DESKTOP_DISCOVERY: '1', ELECTRON_RUN_AS_NODE: '1', APPDATA: 'C:\\Users\\dev\\AppData\\Roaming' };
   prepareEnvironment(env, { platform: 'win32', home: 'C:\\Users\\dev', exists: onDisk('C:\\Users\\dev\\AppData\\Roaming\\npm') });
   assert.equal(env.Path, 'C:\\Windows;C:\\Users\\dev\\AppData\\Roaming\\npm');
   assert.equal(env.PATH, undefined, 'no second PATH variable on Windows');
@@ -92,4 +127,10 @@ test('inside the desktop app a worker runs Electron’s binary as Node', () => {
 test('a loader such as tsx is kept for the worker', () => {
   const launch = workerLaunch('s2', { execPath: 'node', execArgv: ['--import', 'tsx'], entry: '/acp/src/cli/main.ts', env: {}, electron: false });
   assert.deepEqual(launch.args, ['--import', 'tsx', '/acp/src/cli/main.ts', 'sessions:work', 's2']);
+});
+
+test('CLI and service invocations preserve their curated executable PATH', () => {
+  const env = { PATH: '/trusted/bin', npm_config_prefix: '/untrusted', ELECTRON_RUN_AS_NODE: '1' };
+  prepareEnvironment(env, { platform: 'linux', home: '/home/dev', exists: () => true });
+  assert.equal(env.PATH, '/trusted/bin');
 });

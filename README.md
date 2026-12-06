@@ -14,8 +14,9 @@ License: [MIT](LICENSE)
 > **Status: in development.** Working today, from the command line: shared
 > memory, running Claude Code, Codex and OpenCode in their own worktrees,
 > built-in design skills, and an MCP server. The web app (`acp start`) runs
-> threads with live output, review and approval, agents, usage and memory, also
-> in Docker. The desktop and terminal apps come next. See
+> threads with live output, review and approval, agents, usage and memory.
+> Run agent threads from source with agents installed and signed in on the host;
+> the Docker image does not include agent executables or their sign-in state. The desktop and terminal apps come next. See
 > [Roadmap](#roadmap).
 
 ## How it works

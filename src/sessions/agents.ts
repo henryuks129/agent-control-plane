@@ -9,6 +9,7 @@
 // from the registry, so a session may do exactly what a run may do.
 
 import { randomUUID } from 'node:crypto';
+import { findSecrets } from '../memory/agents-file.js';
 import { agentById, checkModelName, type AgentId, type RunMode } from '../providers/registry.js';
 
 export interface TurnArgs {
@@ -54,7 +55,7 @@ export function sessionTurnArgs(agent: AgentId, turn: TurnArgs): string[] {
     return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
   }
   // OpenCode
-  return [...base, '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];
+  return [...base, '--print-logs', '--log-level', 'ERROR', '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];
 }
 
 export interface AgentLine {
@@ -177,4 +178,20 @@ export function readAgentLine(agent: AgentId, line: string): AgentLine {
     if (typeof message === 'string') return { ...result, text: `error: ${message}`, kind: 'error' };
   }
   return result;
+}
+
+/** Only a known model-selection diagnostic is useful to persist; other stderr stays private. */
+export function agentErrorDetail(agent: AgentId, stderr: string): string | undefined {
+  if (agent !== 'opencode') return undefined;
+  for (const line of stderr.split('\n')) {
+    if (!/\blevel=ERROR\b/.test(line)) continue;
+    const raw = line.match(/\berror="((?:\\.|[^"\\])*)"/)?.[1];
+    if (!raw) continue;
+    const type = raw.match(/^([A-Za-z][A-Za-z0-9]*Error):/)?.[1];
+    if (!type) return 'OpenCode error (details kept in its own log)';
+    const detail = raw.slice(type.length + 1).trim();
+    if (type === 'ProviderModelNotFoundError' && detail.startsWith('Model not found: ') && !findSecrets(detail).length && /^[A-Za-z0-9_ .,:/?-]+$/.test(detail)) return detail.slice(0, 500);
+    return type + ' (details kept in OpenCode’s own log)';
+  }
+  return undefined;
 }

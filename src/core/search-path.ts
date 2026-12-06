@@ -18,10 +18,11 @@ interface Host {
   platform: NodeJS.Platform;
   home: string;
   env: Env;
+  list?: (folder: string) => string[];
 }
 
 /** Usual install folders for command-line tools, most likely first. */
-export function agentFolders({ platform, home, env }: Host): string[] {
+export function agentFolders({ platform, home, env, list = folder => { try { return fs.readdirSync(folder); } catch { return []; } } }: Host): string[] {
   const join = platform === 'win32' ? path.win32.join : path.posix.join;
   const folders: string[] = [];
   const npmPrefix = env.npm_config_prefix;
@@ -42,6 +43,12 @@ export function agentFolders({ platform, home, env }: Host): string[] {
   if (platform === 'darwin') folders.push('/opt/homebrew/bin', '/opt/homebrew/sbin');
   folders.push('/usr/local/bin');
   if (platform === 'linux') folders.push('/home/linuxbrew/.linuxbrew/bin', join(home, '.linuxbrew', 'bin'), '/snap/bin');
+  const versions = (folder: string) => list(folder).filter(name => /^v?\d+\.\d+\.\d+$/.test(name)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const nvm = join(env.NVM_DIR ?? join(home, '.nvm'), 'versions', 'node');
+  folders.push(...versions(nvm).map(version => join(nvm, version, 'bin')));
+  const fnm = platform === 'darwin' ? join(home, 'Library', 'Application Support', 'fnm', 'node-versions') : join(home, '.local', 'share', 'fnm', 'node-versions');
+  folders.push(...versions(fnm).map(version => join(fnm, version, 'installation', 'bin')));
+  folders.push(join(home, '.asdf', 'shims'), join(home, '.local', 'share', 'mise', 'shims'));
   folders.push(join(home, '.npm-global', 'bin'), join(home, '.bun', 'bin'), join(home, '.volta', 'bin'), join(home, '.cargo', 'bin'));
   return folders;
 }
@@ -53,7 +60,7 @@ function pathKey(env: Env, platform: NodeJS.Platform): string {
 }
 
 /** PATH with every usual install folder that exists and is missing added at the end. */
-export function widenPath(env: Env, host: { platform: NodeJS.Platform; home: string; exists?: (folder: string) => boolean }): string {
+export function widenPath(env: Env, host: { platform: NodeJS.Platform; home: string; exists?: (folder: string) => boolean; list?: (folder: string) => string[] }): string {
   const { platform, home, exists = fs.existsSync } = host;
   const separator = platform === 'win32' ? ';' : ':';
   const current = (env[pathKey(env, platform)] ?? '').split(separator).filter(Boolean);
@@ -63,7 +70,7 @@ export function widenPath(env: Env, host: { platform: NodeJS.Platform; home: str
   };
   const seen = new Set(current.map(same));
   const added: string[] = [];
-  for (const folder of agentFolders({ platform, home, env })) {
+  for (const folder of agentFolders({ platform, home, env, list: host.list })) {
     if (seen.has(same(folder)) || !exists(folder)) continue;
     seen.add(same(folder));
     added.push(folder);
@@ -72,12 +79,14 @@ export function widenPath(env: Env, host: { platform: NodeJS.Platform; home: str
 }
 
 /**
- * Run once when acp starts. Widens PATH, and removes the flag the desktop
+ * Run once when acp starts. Only an explicit desktop launch widens PATH.
+ * Removes the flag the desktop
  * app uses to run its own binary as Node: its job is done once acp runs,
  * and an agent that is itself an Electron app must not inherit it.
  */
-export function prepareEnvironment(env: Env = process.env, host: { platform?: NodeJS.Platform; home?: string; exists?: (folder: string) => boolean } = {}) {
+export function prepareEnvironment(env: Env = process.env, host: { platform?: NodeJS.Platform; home?: string; exists?: (folder: string) => boolean; list?: (folder: string) => string[] } = {}) {
   const platform = host.platform ?? process.platform;
   delete env.ELECTRON_RUN_AS_NODE;
-  env[pathKey(env, platform)] = widenPath(env, { platform, home: host.home ?? os.homedir(), exists: host.exists });
+  if (env.ACP_DESKTOP_DISCOVERY === '1') env[pathKey(env, platform)] = widenPath(env, { platform, home: host.home ?? os.homedir(), exists: host.exists, list: host.list });
+  delete env.ACP_DESKTOP_DISCOVERY;
 }

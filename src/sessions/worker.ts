@@ -16,7 +16,7 @@ import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
-import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
+import { agentErrorDetail, newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
 import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
@@ -223,7 +223,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     reason = `${agent.name} ran out of time after ${minutes} minutes. Its work so far is kept in the worktree`;
   } else if (result.code !== 0) {
     status = 'needs you';
-    reason = SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
+    const detail = agentErrorDetail(session.agent, result.stderr);
+    if (detail) { append(log, `error: ${detail}\n`); emit('error', detail); }
+    reason = detail ? `${agent.name} stopped: ${detail}` : SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
       ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
       : `${agent.name} exited with code ${result.code}`;
   }

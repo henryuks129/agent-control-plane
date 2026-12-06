@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { resolveCommand } from '../src/cli/command.js';
 import { runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
-import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
+import { agentErrorDetail, newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { runSessionsCommand } from '../src/sessions/cli.js';
@@ -306,6 +306,50 @@ test('a failed turn, a refused sign-in and a timeout each leave the session need
     assert.match(after.reason!, reason);
     assert.match(after.checkpoint!.next, /follow-up/);
   }
+});
+
+// OpenCode's JSON output says only "Unexpected server error" when it fails;
+// the reason is in its own log, which --print-logs sends to standard error.
+const OPENCODE_FAILURE = [
+  'timestamp=2026-12-05T05:07:26.700Z level=INFO run=357aac0c message="creating instance"',
+  'timestamp=2026-12-05T05:07:26.764Z level=ERROR run=357aac0c message=failed ref=err_2f82c21d error="ProviderModelNotFoundError: Model not found: zai-coding-plan/glm-4.6. Did you mean: glm-5.3, glm-5.3-flash, glm-5.4?" cause="ProviderModelNotFoundError: Model not found: zai-coding-plan/glm-4.6.\n    at <anonymous> (/$bunfs/root/chunk.js:2:64699)"',
+].join('\n');
+
+test('OpenCode runs with its error log on standard error', () => {
+  for (const turn of [{ mode: 'ask' as const, cwd: '/w', firstTurn: true }, { mode: 'edit' as const, cwd: '/w', agentSessionId: 'ses_1', firstTurn: false }]) {
+    const args = sessionTurnArgs('opencode', turn);
+    const at = args.indexOf('--print-logs');
+    assert.ok(at > 0, 'logs are printed');
+    assert.deepEqual(args.slice(at + 1, at + 3), ['--log-level', 'ERROR'], 'errors only, so the output stays small');
+  }
+});
+
+test('OpenCode’s real error is read from its log', () => {
+  assert.equal(agentErrorDetail('opencode', OPENCODE_FAILURE), 'Model not found: zai-coding-plan/glm-4.6. Did you mean: glm-5.3, glm-5.3-flash, glm-5.4?');
+  assert.equal(agentErrorDetail('opencode', 'timestamp=x level=INFO message="ok"'), undefined);
+  assert.equal(agentErrorDetail('opencode', ''), undefined);
+  assert.equal(agentErrorDetail('codex', OPENCODE_FAILURE), undefined, 'only OpenCode writes this log format');
+});
+
+test('an OpenCode error that contains a secret is not shown', () => {
+  const leaked = 'timestamp=x level=ERROR message=failed error="AuthError: bad key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH for provider"';
+  const detail = agentErrorDetail('opencode', leaked)!;
+  assert.ok(!detail.includes('sk-ant-api03'), detail);
+  assert.match(detail, /AuthError/);
+});
+
+test('a failed OpenCode turn shows OpenCode’s reason, not only its generic error', async () => {
+  const project = tempProject();
+  const failed: CommandResult = { code: 1, stdout: '{"type":"error","sessionID":"ses_x","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details."}}}\n', stderr: OPENCODE_FAILURE, missing: false };
+  const { run } = fakeAgents({ reply: () => failed });
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'opencode', request: 'hi', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const after = new SessionStore(project.dataDir).get(session.id)!;
+  assert.equal(after.status, 'needs you');
+  assert.match(after.reason!, /OpenCode stopped: Model not found: zai-coding-plan\/glm-4\.6/);
+  const output = readOutput(project.dataDir, session.id, 0).text;
+  assert.match(output, /error: Model not found: zai-coding-plan\/glm-4\.6/);
 });
 
 test('a follow-up to a session that is still working is refused', async () => {

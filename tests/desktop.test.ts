@@ -221,10 +221,10 @@ test('staging copies acp’s build, the web app and the design skills, without m
   const out = path.join(repo, 'desktop', 'acp');
   const write = (file: string, text = 'x') => { fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true }); fs.writeFileSync(path.join(repo, file), text); };
   try {
-    for (const file of ['dist/src/cli/main.js', 'dist/src/cli/main.js.map', 'dist/src/cli/main.d.ts', 'dist/tests/x.test.js', 'web/dist/index.html', 'design-library/skills/catalog.json', 'design-library/skills/forms/SKILL.md', 'package.json', 'LICENSE']) write(file);
+    for (const file of ['dist/src/cli/main.js', 'dist/src/cli/main.js.map', 'dist/src/cli/main.d.ts', 'dist/tests/x.test.js', 'web/dist/index.html', 'design-library/skills/skills.json', 'design-library/skills/forms/SKILL.md', 'package.json', 'LICENSE']) write(file);
     const result = stageAcp(repo, out);
     const has = (file: string) => fs.existsSync(path.join(out, file));
-    for (const file of ['dist/src/cli/main.js', 'web/dist/index.html', 'design-library/skills/catalog.json', 'design-library/skills/forms/SKILL.md', 'package.json', 'LICENSE']) assert.ok(has(file), file);
+    for (const file of ['dist/src/cli/main.js', 'web/dist/index.html', 'design-library/skills/skills.json', 'design-library/skills/forms/SKILL.md', 'package.json', 'LICENSE']) assert.ok(has(file), file);
     for (const file of ['dist/src/cli/main.js.map', 'dist/src/cli/main.d.ts', 'dist/tests/x.test.js']) assert.ok(!has(file), file);
     assert.equal(result.web, true);
   } finally { fs.rmSync(repo, { recursive: true, force: true }); }
@@ -239,6 +239,18 @@ test('staging refuses an unbuilt acp and says when the web app is missing', () =
     fs.writeFileSync(path.join(repo, 'package.json'), '{}');
     assert.throws(() => stageAcp(repo, path.join(repo, 'out')), /design-library\/skills/);
     fs.mkdirSync(path.join(repo, 'design-library', 'skills'), { recursive: true });
+    assert.throws(() => stageAcp(repo, path.join(repo, 'out')), /skills.json/);
+    fs.writeFileSync(path.join(repo, 'design-library', 'skills', 'skills.json'), '{}');
     assert.equal(stageAcp(repo, path.join(repo, 'out')).web, false);
   } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('desktop readiness rejects a health response from another instance', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'x-acp-instance': 'someone-else' } });
+  try {
+    await assert.rejects(waitForHealth('http://127.0.0.1:12345', { instance: 'ours', timeoutMs: 5, intervalMs: 1 }), /did not start/);
+    globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'x-acp-instance': 'ours' } });
+    await waitForHealth('http://127.0.0.1:12345', { instance: 'ours' });
+  } finally { globalThis.fetch = original; }
 });
