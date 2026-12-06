@@ -75,3 +75,5 @@ settings are for running ACP without Docker.
 ### Removing legacy sign-in data
 
 The new server does not use the old GitHub sign-in tables. Opening ACP preserves them so an ordinary command does not silently destroy rollback data. Stop all older ACP servers and workers before upgrading. Once you have decided to remove those credentials permanently, run `docker compose run --rm --no-deps acp node dist/src/cli/main.js purge-legacy-auth --confirm-stopped` using the same Compose project and data volume. Cleanup enables SQLite secure deletion before dropping the old tables. Existing backups, SQLite WAL files from older runs, and filesystem snapshots can still contain previous copies; manage those separately.
+
+Cleanup also verifies that SQLite can finish a truncating WAL checkpoint. If another reader holds an older snapshot, cleanup reports failure even though the old tables may already be removed. Stop those readers and rerun the same command; it is safe to retry.

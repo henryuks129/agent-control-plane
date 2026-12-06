@@ -70,3 +70,11 @@ test('opening the store preserves legacy rows until explicit cleanup', async () 
  const store=new Store(dir);const check=new DatabaseSync(file);
  try { assert.equal((check.prepare('SELECT count(*) AS n FROM user_sessions').get() as any).n,1);check.close();store.purgeLegacyAuth();store.close();assert.equal(fs.readFileSync(file).includes(Buffer.from('legacy-cipher-marker-xyz')),false); } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('legacy cleanup refuses success while a WAL reader prevents checkpointing', async () => {
+ const {DatabaseSync}=await import('node:sqlite');const {Store}=await import('../src/storage/db.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-purge-wal-'));const file=path.join(dir,'acp.sqlite');
+ const seed=new DatabaseSync(file);seed.exec("PRAGMA journal_mode=WAL; PRAGMA secure_delete=OFF; CREATE TABLE user_sessions(id TEXT,access_token_ciphertext TEXT);INSERT INTO user_sessions VALUES('s','wal-legacy-marker');");seed.close();
+ const store=new Store(dir);const reader=new DatabaseSync(file);reader.exec('BEGIN');reader.prepare('SELECT * FROM user_sessions').all();
+ try {assert.throws(()=>store.purgeLegacyAuth(),/checkpoint|reader/i);reader.exec('ROLLBACK');store.purgeLegacyAuth();store.close();assert.equal(fs.readFileSync(file).includes(Buffer.from('wal-legacy-marker')),false);}finally{reader.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
