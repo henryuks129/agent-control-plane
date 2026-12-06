@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveCommand } from '../src/cli/command.js';
 import { capacityFrom, claudeStatusLineReadings, codexLogReadings, codexReadings, windowName, type UsageReading } from '../src/usage/readings.js';
-import { UsageLedger } from '../src/usage/ledger.js';
+import { UsageLedger, openExisting, urlPathSupported } from '../src/usage/ledger.js';
 import { probeCodex, readCodexLog, type RpcSession } from '../src/usage/probes.js';
 import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/service.js';
 import { runUsageCommand } from '../src/usage/cli.js';
@@ -374,4 +374,260 @@ test('routing gets the stored readings as a share from 0 to 1, or nothing when u
   assert.equal(usage.remainingCapacity('opencode'), undefined);
   // A data folder that cannot be opened is "not known", never a crash in the middle of routing.
   assert.equal(storedUsage(path.join(dataDir, 'acp.sqlite', 'no'), () => NOW).remainingCapacity('codex'), undefined);
+});
+
+// ---- Review follow-ups ----
+
+test('a Codex log line with a date that cannot be read gives no reading instead of failing', () => {
+  const line = (timestamp: unknown, resetsAt: unknown) => JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 5, window_minutes: 300, resets_at: resetsAt } } } });
+  assert.deepEqual(codexLogReadings(line('not a date', FIVE_HOURS_RESET)), []);
+  // A reset time too far out for a date keeps the reading, without the reset time.
+  const [far] = codexLogReadings(line('2026-12-02T08:45:34.444Z', 1e15));
+  assert.equal(far.used, 5);
+  assert.equal(far.resetsAt, undefined);
+});
+
+test('a bad line at the end of the newest Codex log does not hide the good readings before it', async () => {
+  const codexHome = tempDir();
+  const day = path.join(codexHome, 'sessions', '2026', '12', '02');
+  fs.mkdirSync(day, { recursive: true });
+  const bad = JSON.stringify({ timestamp: 'not a date', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 1, window_minutes: 300, resets_at: FIVE_HOURS_RESET } } } });
+  fs.writeFileSync(path.join(day, 'rollout-x.jsonl'), `${CODEX_LOG_LINE}\n${bad}\n`);
+  const readings = await refreshUsage({ dataDir: tempDir(), codexHome }, { rpc: fakeAppServer(new Error('no app server')).rpc, now: () => NOW });
+  assert.ok(readings.length > 0);
+});
+
+test('reading the usage report writes nothing to the database', () => {
+  const dataDir = tempDir();
+  const old = new Date(NOW.getTime() - 31 * 86_400_000).toISOString();
+  const ledger = new UsageLedger(dataDir, () => new Date(old));
+  ledger.save([reading({ checkedAt: old })]);
+  ledger.close();
+  usageReport({ dataDir, now: NOW });
+  remainingCapacity('codex', { dataDir, now: NOW });
+  // The old row is past the kept month but still on disk: only a save prunes.
+  const rows = new UsageLedger(dataDir, () => new Date(old)).history('codex', '5h');
+  assert.equal(rows.length, 1);
+});
+
+test('the usage ledger waits for a lock held by another connection instead of failing at once', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).close();
+  const other = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  const timeout = (ledger as unknown as { db: InstanceType<typeof DatabaseSync> }).db.prepare('PRAGMA busy_timeout').get() as Record<string, number>;
+  assert.ok(Object.values(timeout)[0] >= 1000);
+  ledger.close();
+  other.close();
+});
+
+test('the refresh route sits behind the same write guard as every other POST', async () => {
+  const { startUi } = await import('../src/cli/ui.js');
+  const dataDir = tempDir();
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
+  if (!started) return;
+  try {
+    const { port } = server.address() as { port: number };
+    // A cross-site form cannot ask for a refresh.
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/usage/refresh`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status, 415);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/usage/refresh`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{}' })).status, 403);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async () => {
+  const { startUi } = await import('../src/cli/ui.js');
+  const dataDir = tempDir();
+  // A Codex log the old refresh would have read and saved. No codex on PATH,
+  // so the old code would fall back to this log rather than start a real tool.
+  const codexHome = tempDir();
+  const day = path.join(codexHome, 'sessions', '2026', '12', '02');
+  fs.mkdirSync(day, { recursive: true });
+  // Written now, so the old refresh (which uses the real clock) would keep it
+  // inside the retention month whatever day this runs.
+  const fresh = JSON.stringify({ ...JSON.parse(CODEX_LOG_LINE), timestamp: new Date().toISOString() });
+  fs.writeFileSync(path.join(day, 'rollout-x.jsonl'), `${fresh}\n`);
+  const saved = { CODEX_HOME: process.env.CODEX_HOME, PATH: process.env.PATH };
+  process.env.CODEX_HOME = codexHome;
+  process.env.PATH = tempDir();
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
+  try {
+    if (!started) return;
+    const { port } = server.address() as { port: number };
+    const response = await fetch(`http://127.0.0.1:${port}/api/usage?refresh=1`);
+    assert.equal(response.status, 200);
+    const report = await response.json() as { agents: Array<{ id: string; readings: unknown[] }> };
+    assert.deepEqual(report.agents.find(agent => agent.id === 'codex')?.readings, []);
+    assert.deepEqual(new UsageLedger(dataDir, () => new Date()).latest('codex'), []);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.CODEX_HOME === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = saved.CODEX_HOME;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('a usage report on a new data folder creates no database and no table', () => {
+  const dataDir = tempDir();
+  const report = usageReport({ dataDir, now: NOW });
+  assert.ok(report.agents.every(agent => agent.readings.length === 0));
+  assert.equal(remainingCapacity('codex', { dataDir, now: NOW }).remainingPercent, null);
+  assert.equal(fs.existsSync(path.join(dataDir, 'acp.sqlite')), false);
+});
+
+test('a usage report on a database without the usage table leaves it without one', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  const file = path.join(dataDir, 'acp.sqlite');
+  new DatabaseSync(file).exec('CREATE TABLE tasks (id TEXT)');
+  assert.ok(usageReport({ dataDir, now: NOW }).agents.every(agent => agent.readings.length === 0));
+  const check = new DatabaseSync(file);
+  assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name='agent_usage'").get(), undefined);
+  check.close();
+});
+
+test('a read-only ledger gives up on a held lock quickly instead of holding up the server', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).save([reading({})]);
+  const reader = new UsageLedger(dataDir, () => NOW, { mode: 'read' });
+  const db = (reader as unknown as { db: InstanceType<typeof DatabaseSync> }).db;
+  const timeout = Object.values(db.prepare('PRAGMA busy_timeout').get() as Record<string, number>)[0];
+  assert.equal(timeout, 0, `read timeout ${timeout}`);
+  assert.equal(reader.latest('codex').length, 1);
+  assert.throws(() => db.exec('DELETE FROM agent_usage'), /readonly|read-only/i);
+  reader.close();
+});
+
+test('the task store, which serves UI requests on one thread, gives up on a held lock quickly', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { Store } = await import('../src/storage/db.js');
+  const dataDir = tempDir();
+  const store = new Store(dataDir);
+  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  try {
+    const started = Date.now();
+    assert.throws(() => store.modelHealth(), /locked|busy/i);
+    const waited = Date.now() - started;
+    // It waits a little for the lock, then fails: never seconds on the request thread.
+    assert.ok(waited < 150, `waited ${waited} ms`);
+  } finally {
+    holder.exec('ROLLBACK');
+    holder.close();
+    store.close();
+  }
+});
+
+test('a refresh run from the UI server gives up on a held lock quickly', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).close();
+  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  try {
+    const started = Date.now();
+    await assert.rejects(refreshUsage({ dataDir, codexHome: tempDir(), lockWaitMs: 250 }, { rpc: fakeAppServer(CODEX_APP_SERVER).rpc, now: () => NOW }), /locked|busy/i);
+    assert.ok(Date.now() - started < 2000, 'well under the 5 s writer wait');
+  } finally {
+    holder.exec('ROLLBACK');
+    holder.close();
+  }
+});
+// Routing asks before every run and for every --why, so its lookup must leave
+// the store exactly as it found it.
+
+test('routing reads usage without creating the data folder or the database', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const dataDir = path.join(tempDir(), 'not-yet');
+  assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  assert.equal(fs.existsSync(dataDir), false);
+  const empty = tempDir();
+  assert.equal(storedUsage(empty, () => NOW).remainingCapacity('codex'), undefined);
+  assert.deepEqual(fs.readdirSync(empty), []);
+});
+
+test('routing reads usage without deleting readings or adding the usage table', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  const then = new Date(NOW.getTime() - 40 * 86_400_000);
+  const ledger = new UsageLedger(dataDir, () => then);
+  ledger.save([reading({ checkedAt: then.toISOString() })]);
+  ledger.close();
+  // Past the kept month, so not used for routing, but only `acp usage` may remove it.
+  assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  const db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM agent_usage').get() as { n: number }).n, 1);
+  db.close();
+
+  const other = tempDir();
+  const store = new DatabaseSync(path.join(other, 'acp.sqlite'));
+  store.exec('CREATE TABLE tasks (id TEXT)');
+  store.close();
+  assert.equal(storedUsage(other, () => NOW).remainingCapacity('codex'), undefined);
+  const check = new DatabaseSync(path.join(other, 'acp.sqlite'));
+  assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name = 'agent_usage'").get(), undefined);
+  check.close();
+});
+
+test('routing still reads a store that an interrupted write left with a journal to roll back', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const writing = tempDir();
+  const ledger = new UsageLedger(writing, () => NOW);
+  ledger.save([reading({ used: 40 })]);
+  ledger.close();
+  // A write that never finished: copy the files while it is still open, as a
+  // crash would leave them. A tiny cache makes SQLite write the journal.
+  const db = new DatabaseSync(path.join(writing, 'acp.sqlite'));
+  db.exec('PRAGMA cache_size=1; BEGIN');
+  for (let i = 0; i < 12; i++) db.exec('INSERT INTO agent_usage(agent_id,window_name,window_minutes,used,limit_value,unit,resets_at,source,origin,plan,checked_at) SELECT agent_id,window_name,window_minutes,99,limit_value,unit,resets_at,source,origin,plan,checked_at FROM agent_usage');
+  const crashed = tempDir();
+  for (const name of ['acp.sqlite', 'acp.sqlite-journal']) fs.copyFileSync(path.join(writing, name), path.join(crashed, name));
+  db.exec('ROLLBACK');
+  db.close();
+  assert.equal(storedUsage(crashed, () => NOW).remainingCapacity('codex'), 0.6);
+});
+
+test('routing creates no store even if the file goes away while it is being opened', async () => {
+  const { storedUsage } = await import('../src/usage/service.js');
+  const dataDir = tempDir();
+  // Stands in for a file removed between a check and the open: whatever is
+  // checked first, the open itself must not create the file.
+  const realExists = fs.existsSync;
+  fs.existsSync = () => true;
+  try {
+    assert.equal(storedUsage(dataDir, () => NOW).remainingCapacity('codex'), undefined);
+  } finally {
+    fs.existsSync = realExists;
+  }
+  assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
+test('the store is opened by URL only on Node versions whose SQLite module takes one', () => {
+  // node:sqlite accepts a URL path from Node 22.15.0 and 23.10.0.
+  for (const version of ['22.5.0', '22.14.1', '23.9.0']) assert.equal(urlPathSupported(version), false, version);
+  for (const version of ['22.15.0', '22.21.1', '23.10.0', '24.0.0', '26.1.0']) assert.equal(urlPathSupported(version), true, version);
+});
+
+test('unsupported SQLite versions refuse to open rather than risk creating a store', () => {
+  const dataDir = tempDir();
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  ledger.save([reading({ used: 40 })]);
+  ledger.close();
+  assert.throws(() => openExisting(path.join(dataDir, 'acp.sqlite'), false), /Node.*22\.15/);
+  const empty = tempDir();
+  const realExists = fs.existsSync;
+  fs.existsSync = () => true;
+  try {
+    assert.throws(() => openExisting(path.join(empty, 'acp.sqlite'), false), /Node.*22\.15/);
+  } finally {
+    fs.existsSync = realExists;
+  }
+  assert.deepEqual(fs.readdirSync(empty), []);
+
 });
