@@ -1,0 +1,101 @@
+// How an MCP server from another agent's config is made safe to keep in ACP.
+//
+// Every value in `env` and `headers` is dropped, not only the ones that look
+// secret: a key that matches no pattern is still a key, and a pattern list
+// can never be complete. The names stay, so the person can see what to fill in
+// again. Arguments and addresses are kept, because without them the server
+// cannot start, but anything in them that looks like a secret is removed.
+
+import { findSecrets } from '../memory/agents-file.js';
+
+/** A server as the three agents describe it, after their formats are read. */
+export interface RawServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, unknown>;
+  url?: string;
+  headers?: Record<string, unknown>;
+  /** Codex: the name of the variable that holds the bearer token. */
+  tokenEnv?: string;
+  /** Names of variables the agent passes through from its own environment. */
+  envNames?: string[];
+}
+
+/** What ACP keeps in `.acp/mcp.json`. */
+export interface CleanServer {
+  from: string;
+  transport: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  url?: string;
+  /** Names only. The person sets the values in their own environment. */
+  env?: string[];
+  headers?: string[];
+  tokenEnv?: string;
+}
+
+const REMOVED = '<removed>';
+// A flag whose next argument is a secret: `--token abc`, `-k abc`.
+const SECRET_FLAG = /^-{1,2}(?:api[-_]?key|token|access[-_]?token|auth|password|passwd|secret|key|bearer)$/i;
+// A name that holds a secret, in `--api-key=...` or `API_KEY=...`.
+const SECRET_NAME = /(?:api[-_]?key|token|password|passwd|secret|auth|bearer|credential)/i;
+
+function cleanArgs(args: string[], removed: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = String(args[i]);
+    const assigned = /^(-{0,2}[A-Za-z_][\w-]*)=(.+)$/.exec(arg);
+    if (assigned && SECRET_NAME.test(assigned[1])) {
+      out.push(`${assigned[1]}=${REMOVED}`);
+      removed.push(`argument ${assigned[1]}`);
+    } else if (findSecrets(arg).length || /^Bearer\s/i.test(arg)) {
+      out.push(REMOVED);
+      removed.push(`argument ${i + 1}`);
+    } else {
+      out.push(arg);
+      if (SECRET_FLAG.test(arg) && i + 1 < args.length) {
+        out.push(REMOVED);
+        removed.push(`argument after ${arg}`);
+        i++;
+      }
+    }
+  }
+  return out;
+}
+
+function cleanUrl(url: string, removed: string[]): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password) removed.push('user name and password in the address');
+    if (parsed.search) removed.push('query string in the address');
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    // Not an address ACP can read, so nothing in it can be trusted to keep.
+    removed.push('address (could not be read)');
+    return REMOVED;
+  }
+}
+
+export function cleanServer(raw: RawServer, from = ''): { server: CleanServer; removed: string[] } {
+  const removed: string[] = [];
+  const server: CleanServer = { from, transport: raw.url ? 'http' : 'stdio' };
+  if (raw.command) server.command = raw.command;
+  if (raw.args?.length) server.args = cleanArgs(raw.args, removed);
+  if (raw.url) server.url = cleanUrl(raw.url, removed);
+  const env = [...Object.keys(raw.env ?? {}), ...(raw.envNames ?? [])];
+  if (env.length) {
+    server.env = [...new Set(env)];
+    for (const name of Object.keys(raw.env ?? {})) removed.push(`value of ${name}`);
+  }
+  const headers = Object.keys(raw.headers ?? {});
+  if (headers.length) {
+    server.headers = headers;
+    removed.push(`values of headers ${headers.join(', ')}`);
+  }
+  if (raw.tokenEnv) server.tokenEnv = raw.tokenEnv;
+  return { server, removed };
+}

@@ -1,3 +1,13 @@
+<!-- Title: start with the kind of change, e.g. "fix: …" or "feat: …".
+     From outside the team, only bug fixes are accepted; propose features in an
+     issue first. CONTRIBUTING.md, "What we accept from outside the team". -->
+
+## Kind of change
+
+- [ ] Bug fix: ACP does not do what its docs, help or tests say (`fix:`)
+- [ ] Feature: something new, or an intended change in behaviour (`feat:`; team only)
+- [ ] Docs, tests, CI or chore
+
 ## Problem
 
 <!-- What is wrong or missing, and who it affects. Link the issue: Fixes #123 -->

@@ -58,11 +58,12 @@ write their patch reports in the same shape.
 Needs the maintainer: create the repository, push, then protect `main`.
 
 1. Create the repository and push this branch.
-2. Add `.github/CODEOWNERS` with `* @<maintainer>`, so every change needs
-   the maintainer's review.
-3. Add rulesets on `dev` and `main`: require a pull request, require the
-   **CI** checks, require code-owner approval, block force pushes and
-   deletion. Changes go to `dev` first; `main` only accepts pull requests
+2. Add `.github/CODEOWNERS` with `* @<maintainer>`, so every change
+   requests the maintainer's review (a request, not a requirement).
+3. Add rulesets on `dev` and `main`: require a pull request (0 approvals),
+   require the **CI** checks, block force pushes and deletion. The checks
+   are the gate; anyone with write access merges (CONTRIBUTING.md, "Who
+   merges"). Changes go to `dev` first; `main` only accepts pull requests
    from `dev` (ADR-0008 §1).
 4. Add a `LICENSE` (the project is open source but has none yet).
 

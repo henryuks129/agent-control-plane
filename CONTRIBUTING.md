@@ -26,6 +26,33 @@ To run the dashboard: `acp start`, then open
 <http://127.0.0.1:4317>. To run it in Docker, follow
 [docs/guides/docker.md](docs/guides/docker.md).
 
+## What we accept from outside the team
+
+**ACP does not accept feature pull requests from people outside the team.**
+Bug fixes are welcome from anyone. If you have an idea for a feature, open an
+issue and describe the problem it solves; the team decides whether and how to
+build it. The team is everyone with write access, listed in
+[.github/TRIAGE_EXEMPTIONS.td](.github/TRIAGE_EXEMPTIONS.td). Being on the
+vouch list does not change this.
+
+- **A bug fix** makes ACP do what it already claims to do: the README, the
+  docs, the CLI help, or a test describe the behaviour, and ACP does
+  something else. It adds no new command, option, setting, screen or
+  integration. Title it `fix: …`, and include a test that fails without
+  your fix.
+- **A feature** adds something ACP does not do yet, or changes what it is
+  meant to do: a new command, option, setting, screen, provider, agent or
+  integration, or a change to how an existing one behaves on purpose. Title
+  it `feat: …`.
+- **Not sure?** Open an issue first and ask. Documentation fixes, typo fixes
+  and test-only changes are welcome from anyone and are not features.
+
+A pull request from outside the team whose title starts with `feat` is
+labelled `outside-feature` (see [How pull requests are triaged](#how-pull-requests-are-triaged)).
+A team member may close it with a pointer to an issue. Do not retitle a
+feature as a fix to get past the label; the team reads the change, not only
+the title.
+
 ## How a change reaches users
 
 ```text
@@ -36,14 +63,66 @@ your branch → pull request → dev → pull request → main
    does: `fix/…`, `feat/…`, `docs/…`, `chore/…`.
 2. Open a pull request into `dev`. It is the default, so you do not have to
    choose it.
-3. CI must pass and the maintainer must approve. Nobody pushes to `dev` or
-   `main` directly.
+3. The required checks must pass. They are the gate: no approval is
+   required. Then someone on the team (see [Who merges](#who-merges))
+   merges it. Nobody pushes to `dev` or `main` directly.
 4. Pull requests into `dev` are squashed into one commit.
 5. When `dev` is known to be free of bugs, the maintainer opens a pull
-   request from `dev` into `main`. `main` accepts changes from nowhere else,
+   request from `dev` into `main` and decides when it merges. `main` accepts changes from nowhere else,
    and the website is published from it.
 6. Your branch is deleted automatically when its pull request is merged or
    closed. It can be restored from the pull request page.
+
+## Who merges
+
+The checks decide whether a pull request *can* merge; the team decides
+whether it *should*.
+
+- **The required checks** are "Typecheck, build and test" and "Docker image
+  starts and is healthy", plus "Only dev merges into main" for `main`. A pull
+  request with a failing or missing check cannot merge, whoever you are.
+- **The team** is everyone with write access, listed in
+  [.github/TRIAGE_EXEMPTIONS.td](.github/TRIAGE_EXEMPTIONS.td). Anyone on the
+  team may merge a pull request into `dev` once its checks pass. Reviews are
+  welcome and encouraged, but none is required. The maintainer is asked for
+  a review automatically ([.github/CODEOWNERS](.github/CODEOWNERS)); that is
+  a request, not a gate.
+- **Automated reviewers.** CodeRabbit ([.coderabbit.yaml](.coderabbit.yaml))
+  and GitHub Copilot review pull requests into `dev` and `main`. Their
+  comments are advice: they never approve or request changes, and neither
+  is a required check. They are asked to label each finding as evidence or
+  opinion; treat opinion as optional.
+- `dev` and `main` cannot be deleted or force-pushed. `dev` takes squash
+  merges only and `main` takes merge commits only.
+
+## How pull requests are triaged
+
+Bots label every pull request so reviewers can see at a glance what it is.
+The labels do not block a merge.
+
+- **Who opened it.** `vouch:trusted` for the team, bots, and people listed in
+  [.github/VOUCHED.td](.github/VOUCHED.td); `vouch:unvouched` for everyone
+  else; `vouch:denounced` for accounts the vouch list denounces. A team
+  member vouches for someone by adding them to `VOUCHED.td` in a pull
+  request. Comment `/recheck-vouch` on a pull request to relabel it.
+- **Features from outside the team.** A pull request whose title starts
+  with `feat` (`feat:`, `feat(scope):`, `feat!:`) from anyone not on the
+  team, vouched or not, gets `outside-feature`. Renaming the pull request
+  updates the label. Nothing is closed automatically yet; the workflow only
+  logs that it would close it.
+- **How big it is.** `size:XS` (under 10 changed lines) through `size:XXL`
+  (1,000 or more). Test files are not counted unless the pull request only
+  changes tests, so adding tests never makes a change look bigger.
+- **Limits for people outside the team and the vouch list.** At most 3 open
+  pull requests at a time; a 4th is closed with a note and can be reopened
+  later. A pull request that conflicts with its base branch gets
+  `needs-rebase`, and is closed if it still conflicts after 7 days with no
+  activity. A team member can add `keep-open` to stop that. These limits
+  only log what they would do until the maintainer turns them on with the
+  repository variable `PR_LIMITS_ENFORCE`.
+
+The rules live in [.github/scripts/pr-rules.cjs](.github/scripts/pr-rules.cjs)
+and are tested in `tests/pr-rules.test.ts`.
 
 ## Pull requests
 

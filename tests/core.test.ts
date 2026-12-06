@@ -18,7 +18,6 @@ import { ReviewEngine } from '../src/reviews/engine.js';
 import { startUi } from '../src/cli/ui.js';
 import { ProjectRegistry } from '../src/projects/profiles.js';
 import { validateProjectSettings } from '../src/projects/settings.js';
-import { checkOciDeployment } from '../src/deployment/oci.js';
 import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
 import { GithubAuth, githubAuthConfig } from '../src/auth/github.js';
 
@@ -27,10 +26,10 @@ const exec=promisify(execFile);
 test('GitHub auth is configuration-gated and encrypts credentials locally', async () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-github-auth-'));
   const encryptionKey=Buffer.alloc(32,7).toString('base64');
+  const { Store }=await import('../src/storage/db.js'); const store=new Store(root);
   try {
     assert.equal(githubAuthConfig({}),undefined);
     assert.equal(decryptSecret(encryptSecret('token-value',encryptionKey),encryptionKey),'token-value');
-    const { Store }=await import('../src/storage/db.js'); const store=new Store(root);
     const auth=new GithubAuth(store,{clientId:'client-id',clientSecret:'client-secret',callbackUrl:'https://acp.example/auth/github/callback',encryptionKey});
     const authorization=auth.begin('/app'); const target=new URL(authorization);
     assert.equal(target.origin,'https://github.com'); assert.equal(target.searchParams.get('scope'),'read:user user:email');
@@ -40,7 +39,7 @@ test('GitHub auth is configuration-gated and encrypts credentials locally', asyn
     store.saveWorkspaceLibrary({id:'library-1',sessionId:'session-1',name:'Design system',kind:'design',sourceUrl:'https://www.figma.com/file/example'});
     assert.equal(store.githubProjects('session-1')[0]?.full_name,'owner/project');
     assert.equal(store.workspaceLibraries('session-1')[0]?.kind,'design');
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 const profiles=[
@@ -90,11 +89,11 @@ test('model cooldown survives a new router and expires safely', () => {
 test('model health cooldown is stored locally for the next CLI run', async () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-model-health-'));
   const { Store }=await import('../src/storage/db.js');
+  const store=new Store(root);
   try {
-    const store=new Store(root);
     store.saveModelHealth({id:'image',health:'degraded',reason:'request timed out',checkedAt:'2026-09-12T00:00:00.000Z',cooldownUntil:'2026-09-12T00:05:00.000Z'});
     assert.deepEqual(store.modelHealth(),[{id:'image',health:'degraded',reason:'request timed out',checkedAt:'2026-09-12T00:00:00.000Z',cooldownUntil:'2026-09-12T00:05:00.000Z'}]);
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('media routing can target a named image profile', () => {
@@ -161,48 +160,50 @@ test('patch validation requires a cleanly applicable patch within task scope', a
 test('patch lifecycle persists validation and approval records', async () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-patch-state-'));
   const { Store }=await import('../src/storage/db.js');
+  const store=new Store(root);
   try {
-    const store=new Store(root);
     store.savePatchLifecycle({artifactId:'TASK:patch',taskId:'TASK',worktree:'/tmp/task',status:'validated',validation:{valid:true,files:['src/example.ts']}});
     const validated=store.patchLifecycle('TASK:patch');
     assert.equal(validated?.status,'validated');
     store.savePatchLifecycle({...validated!,status:'approved',approvedAt:'2026-09-12T00:00:00.000Z'});
     assert.equal(store.patchLifecycle('TASK:patch')?.status,'approved');
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('project onboarding registers an existing Git checkout without changing remotes', async () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-project-'));
   const git=(args:string[])=>exec('git',args,{cwd:root});
   const { Store }=await import('../src/storage/db.js');
+  const store=new Store(path.join(root,'acp-state'));
   try {
     await git(['init','-b','main']); await git(['config','user.email','tests@example.test']); await git(['config','user.name','ACP tests']);
     fs.writeFileSync(path.join(root,'README.md'),'project'); await git(['add','.']); await git(['commit','-m','initial']);
     const before=(await git(['remote'])).stdout;
-    const registry=new ProjectRegistry(new Store(path.join(root,'acp-state')));
+    const registry=new ProjectRegistry(store);
     const first=await registry.onboard(root); const second=await registry.onboard(path.join(root,'.'));
     assert.equal(first.root,fs.realpathSync(root)); assert.equal(first.defaultBranch,'main'); assert.equal(first.id,second.id); assert.equal(registry.list().length,1);
     assert.equal((await git(['remote'])).stdout,before); assert.equal(JSON.stringify(first).includes('API_KEY'),false);
     await assert.rejects(registry.onboard(path.join(root,'missing')),/does not exist/);
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('project settings persist non-secret model preferences and reject credentials', async () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-settings-'));
   const { Store }=await import('../src/storage/db.js');
+  const store=new Store(root);
   try {
-    const store=new Store(root); const settings=validateProjectSettings({version:1,profiles:{builder:{priority:5}},timeouts:{requestTimeoutMs:60000}},['builder']);
+    const settings=validateProjectSettings({version:1,profiles:{builder:{priority:5}},timeouts:{requestTimeoutMs:60000}},['builder']);
     store.saveProjectSettings('PROJECT-1',settings); assert.deepEqual(store.projectSettings('PROJECT-1'),settings);
     assert.throws(()=>validateProjectSettings({version:1,apiKey:'never-store-this'},['builder']),/must not contain secrets/);
     assert.throws(()=>validateProjectSettings({version:1,profiles:{unknown:{enabled:true}}},['builder']),/Unknown model profile/);
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('tenancy contracts scope projects, artifacts, audit records, usage, and queue jobs', async () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-tenancy-'));
   const { Store }=await import('../src/storage/db.js');
+  const store=new Store(root);
   try {
-    const store=new Store(root);
     store.saveOrganization({id:'ORG-1',name:'Example organization',createdAt:'2026-09-13T00:00:00.000Z'});
     store.saveMembership({organizationId:'ORG-1',actorId:'ACTOR-1',role:'administrator',createdAt:'2026-09-13T00:00:00.000Z'});
     store.saveProject({id:'PROJECT-1',organizationId:'ORG-1',name:'Example',root:'/example',defaultBranch:'main',dataDir:'/example/.data',artifactsDir:'/example/.data/artifacts',createdAt:'2026-09-13T00:00:00.000Z',updatedAt:'2026-09-13T00:00:00.000Z'});
@@ -215,15 +216,7 @@ test('tenancy contracts scope projects, artifacts, audit records, usage, and que
     store.saveQueueJob({id:'JOB-1',organizationId:'ORG-1',projectId:'PROJECT-1',taskId:'TASK-1',nodeId:'TASK-1-build',status:'queued',attempts:0,maxAttempts:3,createdAt:'2026-09-13T00:01:00.000Z',updatedAt:'2026-09-13T00:01:00.000Z'});
     assert.equal(store.memberships('ORG-1')[0].role,'administrator'); assert.equal(store.auditEvents('ORG-1','PROJECT-1').length,1); assert.equal(store.usage('ORG-1','PROJECT-1')[0].quantity,1); assert.equal(store.queueJob('JOB-1')?.status,'queued');
     assert.throws(()=>store.addUsage({id:'USAGE-2',organizationId:'ORG-1',projectId:'PROJECT-NOT-OWNED',kind:'worker_time',quantity:1,unit:'second',occurredAt:'2026-09-13T00:01:00.000Z'}),/Unknown project/);
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
-});
-
-test('OCI deployment profile accepts only complete non-secret references', () => {
-  const incomplete=checkOciDeployment({});
-  assert.equal(incomplete.ready,false); assert.ok(incomplete.missing.includes('OCI_REGION'));
-  const valid={OCI_REGION:'eu-frankfurt-1',OCI_COMPARTMENT_ID:'ocid1.compartment.oc1..test',ACP_PUBLIC_BASE_URL:'https://acp.example.test',OCI_OBJECT_STORAGE_NAMESPACE:'namespace',ACP_ARTIFACT_BUCKET:'artifacts',ACP_DATABASE_SECRET_REF:'oci-vault://ocid1.vaultsecret.oc1..test',ACP_API_IMAGE:'registry.example.test/acp:0.6.2',ACP_UI_HOST:'0.0.0.0'};
-  assert.equal(checkOciDeployment(valid).ready,true);
-  assert.deepEqual(checkOciDeployment({...valid,ACP_DATABASE_SECRET_REF:'postgres://secret'}).errors,['ACP_DATABASE_SECRET_REF must be an oci-vault:// reference, not a database URL or password.']);
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('NVIDIA transport failures are retryable so the runtime can fail over', async () => {
@@ -271,7 +264,7 @@ test('media service stores generated images as local artifacts', async () => {
     const result=await media.image('a test image');
     assert.equal(fs.readFileSync(result.path,'utf8'),'image-bytes');
     assert.equal(store.artifacts(result.jobId)[0].type,'media');
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('media service falls back to the next compatible image profile', async () => {
@@ -287,7 +280,7 @@ test('media service falls back to the next compatible image profile', async () =
     const result=await media.image('a test image');
     assert.equal(result.profile,'fallback');
     assert.equal(router.get('primary')?.health,'degraded');
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('reviewer parsing accepts JSON wrapped in model prose or a code fence', () => {
@@ -323,6 +316,7 @@ test('runtime stops before a model call when request or duration budget is exhau
   assert.equal(durationResult.ok,false);
   assert.match(durationResult.summary,/Duration budget exhausted/);
   assert.equal(calls,0);
+  store.close();
   fs.rmSync(root,{recursive:true,force:true});
 });
 
@@ -354,7 +348,8 @@ test('custom task graphs reject unknown dependencies and cycles',()=>{
 test('external review adapter is opt-in and records command evidence', async () => {
   const disabled=await new ReviewEngine('').external(process.cwd());
   assert.equal(disabled.passed,true); assert.equal(disabled.evidence[0].tool,'coderabbit (disabled)');
-  const enabled=await new ReviewEngine('',true,`${process.execPath} -e "process.exit(0)"`).external(process.cwd());
+  // Quoted: on Windows the path is C:\Program Files\nodejs\node.exe.
+  const enabled=await new ReviewEngine('',true,`"${process.execPath}" -e "process.exit(0)"`).external(process.cwd());
   assert.equal(enabled.passed,true); assert.equal(enabled.evidence[0].ok,true);
 });
 
@@ -381,7 +376,7 @@ test('local dashboard exposes patch approval endpoints when local binding is per
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches`)).json() as any[])[0].id,'PATCH-1');
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/graph`)).json() as any).nodes[0].status,'ready');
     assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/history`)).json() as any).artifacts.length,0);
-    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches/PATCH-1/validate`,{method:'POST'})).json() as any).valid,true);
+    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches/PATCH-1/validate`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json() as any).valid,true);
     assert.deepEqual(calls,['validate']);
   } finally { await new Promise<void>(resolve=>server.close(()=>resolve())); }
 });
@@ -405,5 +400,6 @@ test('learning and upgrade lifecycle rejects invalid transitions', async () => {
   assert.equal(loop.upgrades('applied')[0].status, 'applied');
   loop.rollbackUpgrade(id);
   assert.equal(loop.upgrades('rolled_back')[0].status, 'rolled_back');
+  store.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });

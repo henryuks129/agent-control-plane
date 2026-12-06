@@ -18,17 +18,25 @@ export interface Word {
 }
 
 export const WORDS: readonly Word[] = [
-  { word: 'run', name: 'agents:run', hint: '<agent> [--edit] [--files a,b] [--model name] [--timeout minutes] "<request>"', about: 'Run a request with one agent in its own worktree' },
-  { word: 'agents', name: 'agents:list', hint: '', about: 'Agents on this computer and whether each is signed in' },
+  { word: 'run', name: 'agents:run', hint: '[agent] [--edit] [--files a,b] [--model name] [--size S|M|L] [--why] [--timeout minutes] "<request>"', about: 'Run a request in its own worktree, on a model sized to it' },
+  { word: 'agents', name: 'agents:list', hint: '', about: 'Each agent: installed, signed in, models, what to fix' },
+  { word: 'connect', name: 'agents:connect', hint: '<agent> [--again]', about: "Open an agent's own sign-in, then check it again" },
+  { word: 'usage', name: 'usage:show', hint: '[--json] [--cached] [--statusline]', about: 'How much of each agent\'s plan is used and left' },
   { word: 'runs', name: 'runs:list', hint: '', about: 'Agent runs still on this computer and what each holds' },
   { word: 'clean', name: 'runs:clean', hint: '', about: 'Remove runs that changed nothing' },
   { word: 'remove', name: 'runs:remove', hint: '<run> [--force]', about: 'Remove one run (--force when it holds work)' },
+  { word: 'new', name: 'sessions:new', hint: '<agent> [--name n] [--edit] [--model name] [--files a,b] [--timeout minutes] "<request>"', about: 'Start a session: an agent works in the background' },
+  { word: 'sessions', name: 'sessions:list', hint: '[<session>] [--all]', about: 'Sessions in this project, or one with its checkpoint' },
+  { word: 'send', name: 'sessions:send', hint: '<session> "<message>"', about: 'A follow-up in the same agent conversation' },
+  { word: 'follow', name: 'sessions:follow', hint: '<session>', about: "Print a session's output as the agent works" },
+  { word: 'stop', name: 'sessions:stop', hint: '<session>', about: 'Stop a session; its worktree and branch are kept' },
   { word: 'memory', name: 'memory:show', hint: '[--request "<text>"] <files...>', about: 'What an agent working on these files would be told' },
   { word: 'init', name: 'memory:init', hint: '', about: 'Start project memory in .acp/' },
   { word: 'sync', name: 'memory:sync', hint: '[--check]', about: 'Copy the memory summary into AGENTS.md and CLAUDE.md' },
   { word: 'proposals', name: 'memory:proposals', hint: '', about: 'Rules agents have proposed, waiting for you' },
   { word: 'accept', name: 'memory:accept', hint: '<name>', about: 'Accept a proposed rule' },
   { word: 'skills', name: 'skills:list', hint: '["<request>"]', about: 'Design skills, or which ones a request would get' },
+  { word: 'import', name: 'import:scan', hint: '[<name or id>...] [--link] [--yes]', about: 'Bring in skills and MCP servers from your other agents' },
   { word: 'check', name: 'design:check', hint: '<files...>', about: 'Look for design mistakes in these files' },
   { word: 'start', name: 'ui', hint: '', about: 'Start ACP and open it in the browser' },
   { word: 'mcp', name: 'mcp', hint: '', about: 'Run ACP as an MCP server for another agent' },
@@ -39,7 +47,6 @@ export const WORDS: readonly Word[] = [
 // The older task engine. Its commands stay reachable as two words
 // (`acp task show <id>`) but are kept out of the everyday list.
 const ENGINE: ReadonlyArray<readonly [name: string, hint: string]> = [
-  ['deployment:oci:check', ''],
   ['project:onboard', '<local-repository-path>'], ['project:list', ''], ['project:show', '<PROJECT-ID>'],
   ['project:settings', '<PROJECT-ID>'], ['project:settings:set', '<PROJECT-ID> <settings.json>'],
   ['task:create', '<file.json>'], ['task:show', '<TASK-ID>'], ['task:plan', '<TASK-ID>'], ['task:run', '<TASK-ID>'],

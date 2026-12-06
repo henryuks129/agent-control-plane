@@ -21,6 +21,10 @@ this. The non-negotiable rules are in AGENTS.md and are not repeated here.
 - Node built-ins first. Ask before adding a dependency.
 - Write the test first and watch it fail before writing the code.
 - Comment the reason for a decision, not what the code already says.
+- After opening or updating a pull request, read every CodeRabbit comment
+  and act on it straight away: fix what needs work, or reply with the
+  reason when a comment is wrong. Then resolve the thread. A pull request
+  is not ready while a CodeRabbit thread is open.
 
 ## Decisions
 
