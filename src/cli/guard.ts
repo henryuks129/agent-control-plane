@@ -33,7 +33,7 @@ function hostnameOf(value: string): string | undefined {
 export function allowedHostNames(env: NodeJS.ProcessEnv, bindHost: string): Set<string> {
   const names = new Set(ALWAYS);
   if (!ANY_ADDRESS.has(bindHost)) names.add(bindHost.replace(/^\[|\]$/g, '').toLowerCase());
-  for (const url of [env.ACP_PUBLIC_BASE_URL, env.GITHUB_OAUTH_CALLBACK_URL]) {
+  for (const url of [env.ACP_PUBLIC_BASE_URL]) {
     if (!url?.trim()) continue;
     try { names.add(new URL(url.trim()).hostname.replace(/^\[|\]$/g, '').toLowerCase()); } catch { /* checked where it is used */ }
   }
@@ -62,7 +62,7 @@ export function hostRefusal(host: string | undefined, allowed: Set<string>): str
  */
 export function trustedOrigins(env: NodeJS.ProcessEnv): Set<string> {
   const origins = new Set<string>();
-  for (const url of [env.ACP_PUBLIC_BASE_URL, env.GITHUB_OAUTH_CALLBACK_URL]) {
+  for (const url of [env.ACP_PUBLIC_BASE_URL]) {
     if (!url?.trim()) continue;
     try { origins.add(new URL(url.trim()).origin); } catch { /* checked where it is used */ }
   }

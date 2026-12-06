@@ -110,7 +110,7 @@ function fakeGithub(pulls: { number: number; user: { login: string } }[]) {
   const github = {
     paginate: async () => pulls,
     rest: {
-      pulls: { list: () => undefined, update: write('close') },
+      pulls: { list: () => undefined, get: async ({ pull_number }: { pull_number: number }) => ({ data: { number: pull_number, state: 'open', labels: [] } }), update: write('close') },
       repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: 'read' } }) },
       issues: {
         createComment: write('comment'),
@@ -205,4 +205,60 @@ test('labelVouch adds outside-feature to an outsider feature and only logs the c
   // Retitled from feat to fix: the label comes off.
   assert.deepEqual(await run('stranger', 'fix: crash', ['vouch:unvouched', 'outside-feature']), ['unlabel outside-feature']);
   assert.deepEqual(await run('alice', 'feat: new page'), ['label vouch:trusted']);
+});
+
+test('enforceOpenLimit leaves a pull request labelled keep-open alone', async () => {
+  const mine = [1, 2, 3, 4].map((number) => ({ number, user: { login: 'stranger' } }));
+  const lists = { team: new Set(['alice']), vouch: { vouched: new Set<string>(), denounced: new Set<string>() } };
+  const core = { info: () => undefined, warning: () => undefined };
+  const context = (labels: string[]) => ({
+    repo: { owner: 'o', repo: 'r' },
+    payload: { pull_request: { number: 4, user: { login: 'stranger' }, labels: labels.map((name) => ({ name })) } },
+  });
+
+  const kept = fakeGithub(mine);
+  await rules.enforceOpenLimit({ github: kept.github, context: context(['keep-open']), core, dryRun: false, lists });
+  assert.deepEqual(kept.writes, []);
+
+  const other = fakeGithub(mine);
+  await rules.enforceOpenLimit({ github: other.github, context: context(['bug']), core, dryRun: false, lists });
+  assert.deepEqual(other.writes, ['comment #4', 'close #4']);
+});
+
+test('enforceOpenLimit does nothing for a pull request that is already closed', async () => {
+  const mine = [1, 2, 3].map((number) => ({ number, user: { login: 'stranger' } }));
+  const lists = { team: new Set(['alice']), vouch: { vouched: new Set<string>(), denounced: new Set<string>() } };
+  const core = { info: () => undefined, warning: () => undefined };
+  const context = {
+    repo: { owner: 'o', repo: 'r' },
+    payload: { pull_request: { number: 4, state: 'closed', user: { login: 'stranger' }, labels: [] } },
+  };
+  const fake = fakeGithub(mine);
+  await rules.enforceOpenLimit({ github: fake.github, context, core, dryRun: false, lists });
+  assert.deepEqual(fake.writes, []);
+});
+
+ test('a queued limit job rechecks keep-open before closure', async () => {
+ const mine = [1,2,3,4].map(number => ({number,user:{login:'stranger'}}));
+ const fake = fakeGithub(mine);
+ fake.github.rest.pulls.get = async ({pull_number}) => ({data:{number:pull_number,state:'open',labels:[{name:'keep-open'}]}} as any);
+ const lists={team:new Set(['alice']),vouch:{vouched:new Set<string>(),denounced:new Set<string>()}};
+ const context={repo:{owner:'o',repo:'r'},payload:{pull_request:{number:4,state:'open',user:{login:'stranger'},labels:[]}}};
+ await rules.enforceOpenLimit({github:fake.github,context,core:{info:()=>{},warning:()=>{}},dryRun:false,lists});
+ assert.deepEqual(fake.writes,[]);
+ });
+
+test('a notice remains truthful when keep-open arrives during posting', async()=>{
+ const mine=[1,2,3,4].map(number=>({number,user:{login:'stranger'}}));const fake=fakeGithub(mine);let restored=false;let notice='';
+ fake.github.rest.issues.createComment=async (args:any)=>{notice=args.body;restored=true;return {data:{}}};
+ fake.github.rest.pulls.get=async ({pull_number})=>({data:{number:pull_number,state:'open',labels:restored?[{name:'keep-open'}]:[]}} as any);
+ await rules.enforceOpenLimit({github:fake.github,context:{repo:{owner:'o',repo:'r'},payload:{pull_request:{number:4,user:{login:'stranger'}}}},core:{info:()=>{},warning:()=>{}},dryRun:false,lists:{team:new Set(['alice']),vouch:{vouched:new Set(),denounced:new Set()}}});
+ assert.deepEqual(fake.writes,[]);assert.doesNotMatch(notice,/This one is closed/);assert.match(notice,/will close/);
+});
+
+test('a closure rechecks the author cap after another request closes',async()=>{
+ const mine=[1,2,3,4].map(number=>({number,user:{login:'stranger'}}));const fake=fakeGithub(mine);let posted=false;
+ fake.github.paginate=async()=>posted?mine.slice(1):mine;
+ fake.github.rest.issues.createComment=async()=>{posted=true;return {data:{}}};
+ await rules.enforceOpenLimit({github:fake.github,context:{repo:{owner:'o',repo:'r'},payload:{pull_request:{number:4,user:{login:'stranger'}}}},core:{info:()=>{},warning:()=>{}},dryRun:false,lists:{team:new Set(['alice']),vouch:{vouched:new Set(),denounced:new Set()}}});assert.deepEqual(fake.writes,[]);
 });

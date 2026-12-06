@@ -34,7 +34,7 @@ Review findings feed a recursive learning loop. The loop creates evidence-backed
 
 ## Storage
 
-SQLite stores state and metadata locally. Artifacts live under `.data/artifacts` and are accessed through an abstraction so storage can later move to Oracle, Wasabi, DigitalOcean Spaces or another S3-compatible service without changing orchestration logic.
+SQLite stores state and metadata locally. Artifacts live under `.data/artifacts` and are accessed through an abstraction so storage can later move to an S3-compatible service without changing orchestration logic.
 
 ## Model lifecycle and routing
 
