@@ -1190,9 +1190,9 @@ test('a failed preparation does not undo a newer turn', async () => {
   assert.equal(turns.length, 3);
 });
 
-test('a session left working without a worker, as a stop during preparation leaves it, is reported after a while', async () => {
+test('a session with an unrecorded worker stays occupied even after preparation ages', async () => {
   const { SessionStore } = await import('../src/sessions/store.js');
-  const { showSession } = await import('../src/sessions/service.js');
+  const { showSession, sendFollowUp } = await import('../src/sessions/service.js');
   const { where, deps, id } = await finishedThread();
   const store = new SessionStore(where.dataDir);
   store.openTurn(id, 'Turn two', 3);
@@ -1200,7 +1200,9 @@ test('a session left working without a worker, as a stop during preparation leav
   (store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): void } } }).db.prepare('UPDATE sessions SET updated_at=? WHERE id=?').run(new Date(Date.now() - 60 * 60_000).toISOString(), id);
   store.close();
   const { session } = await showSession(where, id, deps);
-  assert.equal(session.status, 'needs you');
+  assert.equal(session.status, 'working');
+  assert.equal(session.pid, undefined);
+  await assert.rejects(() => sendFollowUp(where, id, 'Do not overlap an unrecorded worker', deps), /still working/);
 });
 
 test('files of a follow-up whose preparation failed are taken out of the worktree again', async () => {

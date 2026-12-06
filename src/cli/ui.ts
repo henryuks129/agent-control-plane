@@ -4,7 +4,7 @@
 //
 //   /api/app/*      the web app's API (src/app/api.ts)
 //   /api/sessions/* sessions as JSON (src/sessions/api.ts)
-//   /api/usage      stored plan readings; ?refresh=1 asks the agents first
+//   /api/usage      stored plan readings; POST /api/usage/refresh asks agents
 //   /healthz        for container health checks
 //   anything else   the web app's page, so its own addresses work on reload
 

@@ -99,13 +99,10 @@ export async function projectOf(root: string): Promise<string> {
   }
 }
 
-/** How long a turn may be prepared (files copied in) before it has a worker. */
-const PREPARE_LIMIT_MS = 10 * 60_000;
-
 /**
  * A session still marked working whose worker is gone will never finish: say
- * so. One that never got a worker (acp stopped while the turn was being
- * prepared) is said so once preparing could not still be going on.
+ * so. An unrecorded worker stays occupied: elapsed time cannot establish
+ * that a detached process never started.
  */
 function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
   for (const session of store.working()) {
