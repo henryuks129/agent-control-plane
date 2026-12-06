@@ -1,57 +1,50 @@
+// acp's local server: the web app (web/dist) and the APIs it and other
+// local clients use. Every request passes the Host check and every write the
+// same-origin JSON rule first (./guard.ts).
+//
+//   /api/app/*      the web app's API (src/app/api.ts)
+//   /api/sessions/* sessions as JSON (src/sessions/api.ts)
+//   /api/usage      stored plan readings; POST /api/usage/refresh asks agents
+//   /healthz        for container health checks
+//   anything else   the web app's page, so its own addresses work on reload
+
+import fs from 'node:fs';
 import http from 'node:http';
-import { Orchestrator } from '../agents/orchestrator.js';
-import { refreshUsage, usageReport } from '../usage/service.js';
-import { rpcSession } from '../usage/probes.js';
-import { createSessionsApi } from '../sessions/api.js';
+import { fileURLToPath } from 'node:url';
+import type { Orchestrator } from '../agents/orchestrator.js';
+import { createAppApi } from '../app/api.js';
+import { serveWeb } from '../app/static.js';
+import { apiToken, createSessionsApi } from '../sessions/api.js';
+import { accessGate } from '../app/access.js';
+
 import { realSessionDeps } from '../sessions/process.js';
+import { rpcSession } from '../usage/probes.js';
+import { refreshUsage, usageReport } from '../usage/service.js';
 import { allowedHostNames, hostRefusal, trustedOrigins, writeRefusal } from './guard.js';
+
+/** acp's version, from its package.json, whether it runs from the sources or the build. */
+function version(): string {
+  for (const up of ['../../package.json', '../../../package.json']) {
+    try { return JSON.parse(fs.readFileSync(fileURLToPath(new URL(up, import.meta.url)), 'utf8')).version; } catch { /* try the next */ }
+  }
+  return 'unknown';
+}
 
 function json(response: http.ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(body));
 }
 
-
-const baseStyles = `
-  :root{color-scheme:dark;--canvas:#080d17;--panel:#0e1624;--panel-strong:#111d2e;--line:#26364d;--line-bright:#415875;--text:#edf3ff;--muted:#94a6c0;--dim:#64748b;--mint:#68e0b6;--mint-deep:#173f3d;--blue:#91bbff;--amber:#f2bf62;--red:#ff8f98}*{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:inherit}button,input,select{font:inherit}button{cursor:pointer}.shell{min-height:100vh;max-width:1480px;margin:0 auto;padding:16px 24px 36px}.topbar{display:flex;justify-content:space-between;align-items:center;gap:18px;padding:12px 0 28px}.brand{display:flex;align-items:center;gap:11px;font-size:15px;font-weight:800;letter-spacing:.08em;text-decoration:none}.mark{display:grid;place-items:center;width:28px;height:28px;color:#07120f;background:var(--mint);border-radius:7px;font-size:12px}.eyebrow{margin:0 0 8px;color:var(--mint);font-weight:800;font-size:11px;letter-spacing:.13em;text-transform:uppercase}.muted{color:var(--muted)}.quiet{color:var(--dim)}.status{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}.status::before{content:"";width:7px;height:7px;border-radius:999px;background:var(--mint);box-shadow:0 0 0 4px #173e39}.nav-links{display:flex;align-items:center;gap:8px}.nav-links a,.ghost{border:1px solid transparent;padding:8px 10px;border-radius:7px;color:var(--muted);text-decoration:none}.nav-links a:hover,.nav-links a[aria-current="page"],.ghost:hover{border-color:var(--line);background:#0b1320;color:var(--text)}.button{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--line-bright);border-radius:8px;background:#15233a;color:var(--text);padding:10px 13px;font-weight:700;text-decoration:none}.button:hover{background:#1c3150}.button.primary{background:var(--mint);border-color:var(--mint);color:#061a15}.button.primary:hover{background:#8bf0cb}.button.danger{border-color:#75404a;color:#ffb2ba;background:#29191f}.panel{border:1px solid var(--line);background:var(--panel);border-radius:12px}.panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;padding:18px 20px;border-bottom:1px solid var(--line)}.panel-head h1,.panel-head h2,.panel-head h3{margin:0;line-height:1.2}.panel-head h2{font-size:16px}.panel-body{padding:18px 20px}.empty{padding:22px 0;color:var(--muted)}.notice{border:1px solid var(--mint);padding:10px 12px;background:#0d2023;color:#b8cfcb;font-size:13px}.app-nav{display:flex;gap:4px;margin-top:5px}.app-nav a{padding:7px 9px;border-radius:6px;color:var(--muted);font-size:13px;text-decoration:none}.app-nav a:hover,.app-nav a[aria-current="page"]{background:#132137;color:var(--text)}@media(max-width:760px){.shell{padding:12px 14px 28px}.topbar{align-items:flex-start;flex-wrap:wrap;padding-bottom:18px}.nav-links{width:100%;overflow:auto}.hide-mobile{display:none!important}}`;
-
-function appShell(active: 'app', body: string, title = 'ACP — Agent Control Plane') {
-  const nav = `<header class="topbar"><a class="brand" href="/"><span class="mark">A</span><span>ACP</span></a><nav class="nav-links"><a href="/app" ${active==='app'?'aria-current="page"':''}>Control room</a></nav><span class="status hide-mobile">Local workspace</span></header>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${baseStyles}</style></head><body><main class="shell">${nav}${body}</main></body></html>`;
-}
-
-function dashboardPage() {
-  return appShell('app', `<section class="dashboard-intro"><div><p class="eyebrow">Human-in-the-loop engineering</p><h1>Control room</h1><p class="muted">Track bounded work, inspect evidence, and decide what moves forward.</p></div></section><div class="dashboard-grid"><aside class="task-panel panel"><div class="panel-head"><div><p class="eyebrow">Task queue</p><h2>Work in view</h2></div><span id="task-count" class="quiet"></span></div><div id="tasks" class="task-list"><p class="empty">Loading tasks…</p></div></aside><section class="workspace-column"><section class="panel"><div class="panel-head"><div><p class="eyebrow">Execution path</p><h2>Task graph</h2></div><span class="quiet">Read-only flow</span></div><div class="panel-body"><div id="graph" class="empty">Choose a task to inspect its flow.</div></div></section><section class="panel summary-panel"><div class="panel-head"><div><p class="eyebrow">Selected task</p><h2>Decision brief</h2></div><span id="selected-task" class="quiet">Nothing selected</span></div><div class="panel-body"><div id="summary" class="empty">Choose a task from the queue.</div><div id="actions"></div></div></section><section class="panel"><div class="panel-head"><div><p class="eyebrow">Evidence record</p><h2>Task history</h2></div><span class="quiet">Local audit trail</span></div><div id="history" class="panel-body empty">Choose a task to see its evidence.</div><pre id="preview" class="preview" hidden></pre></section></section></div><style>
-  .dashboard-intro{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;padding:12px 0 26px}.dashboard-intro h1{font-size:34px;letter-spacing:-.04em;margin:0 0 7px}.dashboard-intro p{margin:0}.dashboard-grid{display:grid;grid-template-columns:292px minmax(0,1fr);gap:16px}.workspace-column{display:grid;gap:16px;min-width:0}.task-panel{align-self:start;position:sticky;top:12px}.task-list{padding:8px}.task{display:block;width:100%;text-align:left;border:1px solid transparent;background:transparent;color:var(--text);border-radius:8px;padding:12px;margin:0 0 3px}.task:hover,.task[aria-current="true"]{background:#142139;border-color:#2e4666}.task-id{display:block;font-size:11px;letter-spacing:.09em;color:var(--muted);margin-bottom:3px}.task-title{font-weight:700}.task-meta{font-size:12px;color:var(--muted);margin-top:3px}.flow{display:grid;gap:7px;max-width:850px}.node{position:relative;border:1px solid var(--line);border-radius:8px;background:#0b1320;padding:11px 13px}.node.completed{border-color:var(--mint);background:#0b171a}.node.ready,.node.running{border-color:var(--blue);background:#0c1728}.node.pending,.node.checkpointed{border-color:var(--amber);background:#1a150d}.node.failed,.node.blocked{border-color:var(--red);background:#1d1016}.node-role{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted)}.node-title{font-weight:700;margin:2px 0}.node-meta{font-size:12px;color:var(--muted)}.flow-arrow{height:16px;margin-left:18px;border-left:1px dashed var(--line-bright)}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}.metric{border:1px solid var(--line);background:#0b1320;border-radius:8px;padding:12px}.metric small{display:block;color:var(--muted);margin-bottom:4px}.metric b{font-size:20px}.badge{display:inline-flex;align-items:center;border-radius:999px;background:#213653;color:#bed7ff;padding:3px 8px;font-size:12px;text-transform:capitalize}.list{display:grid;gap:8px}.row{border:1px solid var(--line);background:#0b1320;border-radius:8px;padding:12px}.row.completed{border-color:var(--mint);background:#0b171a}.row.ready,.row.running{border-color:var(--blue);background:#0c1728}.row.pending,.row.checkpointed{border-color:var(--amber);background:#1a150d}.row.failed,.row.blocked{border-color:var(--red);background:#1d1016}.row-title{font-weight:700}.row-detail{font-size:13px;color:var(--muted);margin-top:2px}.action-gate{margin-top:16px;border:1px solid #415875;background:#101c2e;border-radius:9px;padding:14px}.action-gate p{margin:0 0 10px}.action-row{display:flex;gap:8px;flex-wrap:wrap}.action-row button,.preview-button{border:1px solid var(--line-bright);border-radius:7px;background:#15233a;color:var(--text);padding:8px 11px;font-weight:700}.action-row button:hover,.preview-button:hover{background:#1c3150}.section{margin-top:23px}.section:first-child{margin-top:0}.section h3{font-size:14px;margin:0 0 8px}.preview{white-space:pre-wrap;max-height:360px;overflow:auto;margin:0 20px 20px;padding:14px;border:1px solid var(--line);border-radius:8px;background:#070b12;color:#dce9fb;font-size:12px}@media(max-width:900px){.dashboard-grid{grid-template-columns:1fr}.task-panel{position:static}.task-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:5px}.task{margin:0}.dashboard-intro{align-items:flex-start;flex-direction:column}.connection-card{min-width:0;width:100%}}@media(max-width:540px){.metrics{grid-template-columns:1fr}.dashboard-intro h1{font-size:30px}}
-</style><script>
-  const get=(url)=>fetch(url).then(async response=>{const body=await response.json();if(!response.ok)throw new Error(body.error||response.statusText);return body});
-  const escape=(text)=>String(text??'').replace(/[&<>\'\"]/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
-  const label=(value)=>String(value??'').replace(/[_-]/g,' ');
-  const titleCase=(value)=>label(value).replace(/\b\w/g,letter=>letter.toUpperCase());
-  function row(title,detail,kind=''){return '<div class="row '+escape(kind)+'"><div class="row-title">'+escape(title)+'</div>'+(detail?'<div class="row-detail">'+escape(detail)+'</div>':'')+'</div>'}
-  async function act(taskId,patchId,action){if(action==='apply'&&!confirm('Apply this approved patch to the task worktree?'))return;try{const response=await fetch('/api/tasks/'+encodeURIComponent(taskId)+'/patches/'+encodeURIComponent(patchId)+'/'+action,{method:'POST',headers:{'content-type':'application/json'},body:'{}'});const body=await response.json();if(!response.ok)throw new Error(body.error||response.statusText);await choose(taskId)}catch(error){alert(error.message)}}
-  async function preview(taskId,artifactId){const target=document.querySelector('#preview');target.hidden=false;target.textContent='Loading preview…';try{const artifact=await get('/api/tasks/'+encodeURIComponent(taskId)+'/artifacts/'+encodeURIComponent(artifactId));target.textContent=artifact.missing?'This artifact is no longer available locally.':artifact.previewType==='media'?'Media is stored locally at: '+artifact.path:artifact.text}catch(error){target.textContent=error.message}}
-  function renderGraph(graph){const target=document.querySelector('#graph');if(!graph.nodes.length){target.textContent='No graph nodes are available.';return}target.innerHTML='<div class="flow">'+graph.nodes.map((node,index)=>'<div class="node '+escape(node.status)+'"><div class="node-role">'+escape(node.role)+'</div><div class="node-title">'+escape(node.title)+'</div><div class="node-meta">'+escape(titleCase(node.status))+(node.dependsOn.length?' · waits for '+escape(node.dependsOn.join(', ')):'')+'</div></div>'+(index<graph.nodes.length-1?'<div class="flow-arrow" aria-hidden="true"></div>':'')).join('')+'</div>'}
-  function renderSummary(progress){const nodes=progress.nodes||[];const complete=(progress.completed||[]).length;const ready=(progress.ready||[]);document.querySelector('#summary').innerHTML='<div class="metrics"><div class="metric"><small>Current state</small><span class="badge">'+escape(label(progress.status))+'</span></div><div class="metric"><small>Completed steps</small><b>'+complete+' <span class="quiet">/ '+nodes.length+'</span></b></div><div class="metric"><small>Ready now</small><b>'+ready.length+'</b></div></div><div class="list">'+nodes.map(node=>row(node.title,node.role+' · '+titleCase(node.status),node.status)).join('')+'</div>'}
-  function renderHistory(history,taskId){const target=document.querySelector('#history');const section=(name,content)=>'<section class="section"><h3>'+name+'</h3>'+content+'</section>';const artifacts=history.artifacts?.length?'<div class="list">'+history.artifacts.map(artifact=>'<div class="row"><div class="row-title">'+escape(artifact.type)+' <span class="quiet">· '+escape(artifact.id)+'</span></div><div class="row-detail">'+escape(artifact.created_at||'Local artifact')+'</div><button class="preview-button" data-artifact="'+escape(artifact.id)+'">Preview</button></div>').join('')+'</div>':'<p class="muted">No artifacts recorded.</p>';const findings=history.findings?.length?'<div class="list">'+history.findings.map(finding=>row(finding.id,finding.severity+' · '+(finding.recommendation||finding.rationale||finding.evidence),finding.severity)).join('')+'</div>':'<p class="muted">No review findings recorded.</p>';const learning=history.learning?.length?'<div class="list">'+history.learning.map(item=>row(item.source,item.summary+(item.approved?' · approved':' · candidate'))).join('')+'</div>':'<p class="muted">No learning entries recorded.</p>';const upgrades=history.upgrades?.length?'<div class="list">'+history.upgrades.map(item=>row(item.target,item.change_text+' · '+item.status,item.status)).join('')+'</div>':'<p class="muted">No upgrades proposed.</p>';target.innerHTML=section('Artifacts',artifacts)+section('Review findings',findings)+section('Learning',learning)+section('Upgrades',upgrades);target.querySelectorAll('[data-artifact]').forEach(button=>button.onclick=()=>preview(taskId,button.dataset.artifact))}
-  async function choose(taskId){try{const [progress,patches,graph,history]=await Promise.all([get('/api/tasks/'+encodeURIComponent(taskId)+'/progress'),get('/api/tasks/'+encodeURIComponent(taskId)+'/patches'),get('/api/tasks/'+encodeURIComponent(taskId)+'/graph'),get('/api/tasks/'+encodeURIComponent(taskId)+'/history')]);document.querySelector('#selected-task').textContent=taskId;document.querySelectorAll('[data-task]').forEach(button=>button.setAttribute('aria-current',String(button.dataset.task===taskId)));renderGraph(graph);renderSummary(progress);renderHistory(history,taskId);document.querySelector('#preview').hidden=true;const actions=document.querySelector('#actions');actions.textContent='';if(!patches.length){actions.innerHTML='<div class="notice">No patch artifact is waiting for a human decision.</div>';return}patches.forEach(patch=>{const gate=document.createElement('section');gate.className='action-gate';gate.innerHTML='<p><strong>Human approval gate</strong><br><span class="muted">Patch '+escape(patch.id)+' is not applied automatically.</span></p>';const actionRow=document.createElement('div');actionRow.className='action-row';['validate','approve','apply'].forEach(action=>{const button=document.createElement('button');button.textContent=titleCase(action);button.onclick=()=>act(taskId,patch.id,action);actionRow.append(button)});gate.append(actionRow);actions.append(gate)})}catch(error){document.querySelector('#summary').textContent=error.message}}
-  get('/api/dashboard').then(data=>{const tasks=document.querySelector('#tasks');document.querySelector('#task-count').textContent=data.tasks.length+' total';tasks.textContent='';data.tasks.forEach(task=>{const button=document.createElement('button');button.className='task';button.dataset.task=task.id;button.innerHTML='<span class="task-id">'+escape(task.id)+'</span><span class="task-title">'+escape(titleCase(task.status))+'</span><span class="task-meta">Updated '+escape(task.updatedAt||'locally')+'</span>';button.onclick=()=>choose(task.id);tasks.append(button)})}).catch(error=>document.querySelector('#tasks').textContent=error.message);
-</script>`);
-}
-
-
-
-function landingPage() {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ACP — Controlled AI engineering</title><style>${baseStyles}
-  .landing{max-width:1240px;margin:0 auto;padding:16px 24px 52px}.landing .topbar{padding-bottom:70px}.hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(330px,.95fr);gap:56px;align-items:center;padding:18px 0 96px}.hero h1{font-size:clamp(48px,6.4vw,82px);line-height:.98;letter-spacing:-.04em;margin:0 0 22px;max-width:760px}.hero-copy{font-size:19px;max-width:610px;color:var(--muted);margin:0}.hero-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:30px}.system-card{border:1px solid var(--line-bright);border-radius:12px;background:var(--panel);overflow:hidden}.system-header{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}.system-grid{padding:14px}.system-node{border:1px solid var(--line);border-radius:8px;background:#0a1220;padding:12px;margin-bottom:8px}.system-node:last-child{margin:0}.system-node strong{display:block;font-size:14px}.system-node span{font-size:12px;color:var(--muted)}.system-link{height:14px;border-left:1px dashed var(--line-bright);margin-left:18px}.safe-node{border-color:var(--mint);background:#0b171a}.approval-node{border-color:var(--amber);background:#1a150d}.principles{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.principle{padding:24px;border-right:1px solid var(--line)}.principle:last-child{border:0}.principle-number{display:block;color:var(--mint);font-size:12px;font-weight:800;letter-spacing:.1em;margin-bottom:26px}.principle h2{font-size:19px;line-height:1.2;margin:0 0 8px}.principle p{color:var(--muted);margin:0}.how{padding:88px 0}.how-header{display:flex;justify-content:space-between;align-items:flex-end;gap:24px;margin-bottom:30px}.how-header h2{font-size:36px;letter-spacing:-.04em;margin:0}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.step{padding:20px 0;border-top:1px solid var(--line)}.step-index{color:var(--mint);font-weight:800;font-size:12px}.step h3{font-size:18px;margin:36px 0 9px}.step p{color:var(--muted);margin:0}.landing-footer{display:flex;justify-content:space-between;gap:24px;padding-top:28px;color:var(--muted);font-size:13px}@media(max-width:860px){.hero{grid-template-columns:1fr;padding-bottom:70px;gap:36px}.system-card{max-width:620px}.principles,.steps{grid-template-columns:1fr}.principle{border-right:0;border-bottom:1px solid var(--line)}.principle:last-child{border-bottom:0}.how{padding:64px 0}.landing .topbar{padding-bottom:40px}}@media(max-width:540px){.landing{padding:12px 16px 36px}.hero h1{font-size:46px}.how-header{align-items:flex-start;flex-direction:column}.how-header h2{font-size:31px}.landing-footer{flex-direction:column}}
-</style></head><body><main class="landing"><header class="topbar"><a class="brand" href="/"><span class="mark">A</span><span>ACP</span></a><nav class="nav-links"><a href="#how">How it works</a><a href="/app">Control room</a></nav></header><section class="hero"><div><p class="eyebrow">Controlled AI engineering</p><h1>AI can move fast. Your codebase should stay deliberate.</h1><p class="hero-copy">ACP turns the project on this computer, your agents, and your design references into a bounded engineering workspace—with a visible task flow and a human decision at every code-changing gate.</p><div class="hero-actions"><a class="button primary" href="/app">Open the control room</a></div></div><aside class="system-card" aria-label="ACP control flow"><div class="system-header"><span>ACP / local workspace</span><span class="status">Guarded</span></div><div class="system-grid"><div class="system-node safe-node"><strong>Project context</strong><span>This repository + reference libraries</span></div><div class="system-link"></div><div class="system-node"><strong>Bounded task flow</strong><span>Research, build, test, review</span></div><div class="system-link"></div><div class="system-node approval-node"><strong>Human approval gate</strong><span>Inspect before anything is applied</span></div></div></aside></section><section class="principles"><article class="principle"><span class="principle-number">01 / Context</span><h2>Bring the right inputs.</h2><p>Work in the repository on this computer, with the design or frontend references that define the work.</p></article><article class="principle"><span class="principle-number">02 / Evidence</span><h2>See how a task moved.</h2><p>Read the graph, artifact history, review findings, and proposed learning without digging through raw JSON.</p></article><article class="principle"><span class="principle-number">03 / Control</span><h2>You make the change real.</h2><p>ACP does not silently commit, push, merge, or apply code. Validation and approval remain explicit.</p></article></section><section id="how" class="how"><div class="how-header"><div><p class="eyebrow">The operating loop</p><h2>From project context to an informed decision.</h2></div></div><div class="steps"><article class="step"><span class="step-index">01</span><h3>Start in a project</h3><p>Run acp in the repository it should understand. ACP has no sign-in of its own; each agent signs in through its own tool.</p></article><article class="step"><span class="step-index">02</span><h3>Choose your model access</h3><p>Set NVIDIA_API_KEY in your .env, or sign in to an agent you already use. Keys are kept out of task history and logs.</p></article><article class="step"><span class="step-index">03</span><h3>Review the task record</h3><p>Inspect evidence and use the visible patch controls only when you are ready to validate, approve, or apply.</p></article></div></section><footer class="landing-footer"><span>ACP · Agent Control Plane</span><span>Local-first today. Remote operations require a separate production deployment.</span></footer></main></body></html>`;
-}
-
-export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1', env: NodeJS.ProcessEnv = process.env) {
+export function startUi(acp: Pick<Orchestrator, 'config'>, port: number, host = '127.0.0.1', env: NodeJS.ProcessEnv = process.env) {
   const origins=trustedOrigins(env);
+  const token = apiToken(acp.config.dataDir, env);
+  const authorize = accessGate(token);
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),origins);}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token,trusted:origins});}return sessions(request,response,url);};
+  let app:ReturnType<typeof createAppApi>|undefined;
+  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where),origins);}return app(request,response,url);};
+
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
     try {
@@ -59,48 +52,21 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1', env
       if (wrongHost) return json(response,403,{error:wrongHost});
       if (request.method==='POST') { const refusal=writeRefusal(request,origins); if (refusal) return json(response,refusal[0],{error:refusal[1]}); }
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-      const taskId = parts[2];
-      const patchId = parts[4];
-      const action = parts[5];
+      if (authorize(request, response, url)) return;
       if (await sessionsApi(request, response, url)) return;
-
-
-      if (url.pathname === '/api/dashboard') {
-        const tasks = acp.listTasks().map(task => ({ id: task.id, status: task.status, updatedAt: task.updated_at }));
-        return json(response, 200, { tasks });
+      if (await appApi(request, response, url)) return;
+      if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: acp.config.dataDir}));
+      if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: acp.config.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:acp.config.dataDir})); }
+      if (url.pathname === '/healthz') {
+        if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
+        return json(response, 200, { status: 'ok' });
       }
-      if (parts[0] === 'api' && parts[1] === 'tasks' && request.method === 'GET') {
-        if (parts[3] === 'progress') return json(response, 200, acp.taskProgress(taskId));
-        if (parts[3] === 'graph') return json(response, 200, acp.taskGraph(taskId));
-        if (parts[3] === 'patches') return json(response, 200, acp.patches(taskId));
-        if (parts[3] === 'history') return json(response, 200, acp.taskHistory(taskId));
-        if (parts[3] === 'artifacts' && parts[4]) return json(response, 200, acp.artifactPreview(taskId, parts[4]));
-      }
-      if (parts[0] === 'api' && parts[1] === 'tasks' && parts[3] === 'patches' && request.method === 'POST') {
-        if (action === 'validate') return json(response, 200, await acp.validatePatch(taskId, patchId));
-        if (action === 'approve') return json(response, 200, acp.approvePatch(taskId, patchId));
-        if (action === 'apply') return json(response, 200, await acp.applyPatch(taskId, patchId));
-      }
-      // GET reads stored readings only, so a page can poll it. Asking the
-      // agents starts Codex and writes, so it is a POST and passes the write guard above.
-      // Its write waits only briefly for a lock: this thread serves every other request too.
-      if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({ dataDir: acp.config.dataDir }));
-      if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({ dataDir: acp.config.dataDir, lockWaitMs: 0 }, { rpc: rpcSession, now: () => new Date() }); return json(response, 200, usageReport({ dataDir: acp.config.dataDir })); }
-      if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
-      if (url.pathname === '/app') {
-        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return response.end(dashboardPage());
-      }
-      if (url.pathname === '/') {
-        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return response.end(landingPage());
-      }
+      if (serveWeb(request, response, url)) return;
       return json(response, 404, { error: 'Not found' });
     } catch (error) {
       return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
   });
-  server.listen(port, host, () => console.log(`ACP UI: http://${host}:${port}`));
+  server.listen(port, host, () => console.log(`acp: http://${host}:${port}`));
   return server;
 }
