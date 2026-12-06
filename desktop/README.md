@@ -8,7 +8,7 @@ the app. Why it is built this way: `docs/decisions/ADR-0010-desktop-app.md`.
 From the repository root:
 
 ```bash
-npm ci && npm run build && npm run web:build
+npm ci && npm run build
 cd desktop && npm ci && npm start
 ```
 
