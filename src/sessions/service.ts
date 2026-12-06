@@ -113,9 +113,6 @@ function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
       // A stop is waiting on this worker: it ended because it was asked to.
       if (session.stopping === session.turns) store.stop(session.id, session.turns, session.pid);
       else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns, session.pid);
-    } else if (session.pid === undefined && Date.now() - Date.parse(session.updatedAt) > PREPARE_LIMIT_MS) {
-      store.needsYou(session.id, 'ACP stopped before this turn started. Send a follow-up to try again', session.turns);
-
     }
   }
 }
