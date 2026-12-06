@@ -39,10 +39,14 @@ test('the preview controls stay hidden unless asked for', () => {
   assert.match(read('app.js'), /if \(!CONTROLS\) return '';/);
 });
 
-test('a message draft survives a re-render', () => {
+test('a message draft lives in app state, so it survives pages and samples without the composer', () => {
   const js = read('app.js');
-  assert.match(js, /const draft = \$\('#ask'\)\?\.value/);
-  assert.match(js, /if \(draft && \$\('#ask'\)\) \$\('#ask'\)\.value = draft;/);
+  // Typing updates the state; every new message box is filled from it.
+  assert.match(js, /let draft = '';/);
+  assert.match(js, /e\.target\.id === 'ask'\) draft = e\.target\.value/);
+  assert.match(js, /if \(\$\('#ask'\)\) \$\('#ask'\)\.value = draft;/);
+  // The old approach read the draft back from the page, which loses it once the box is gone.
+  assert.doesNotMatch(js, /const draft = \$\('#ask'\)/);
 });
 
 test('labels hidden on narrow screens keep their accessible names', () => {

@@ -47,7 +47,6 @@ export const WORDS: readonly Word[] = [
 // The older task engine. Its commands stay reachable as two words
 // (`acp task show <id>`) but are kept out of the everyday list.
 const ENGINE: ReadonlyArray<readonly [name: string, hint: string]> = [
-  ['deployment:oci:check', ''],
   ['project:onboard', '<local-repository-path>'], ['project:list', ''], ['project:show', '<PROJECT-ID>'],
   ['project:settings', '<PROJECT-ID>'], ['project:settings:set', '<PROJECT-ID> <settings.json>'],
   ['task:create', '<file.json>'], ['task:show', '<TASK-ID>'], ['task:plan', '<TASK-ID>'], ['task:run', '<TASK-ID>'],
