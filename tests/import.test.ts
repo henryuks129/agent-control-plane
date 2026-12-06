@@ -731,3 +731,19 @@ test('a skill attached earlier and not chosen now is removed from a reused workt
   assert.ok(fs.existsSync(path.join(worktree, '.claude/skills/own/SKILL.md')));
   assert.equal(fs.existsSync(path.join(worktree, '.claude/skills/standup')), false);
 });
+
+test('project ownership removes stale ACP siblings and attachment exclusions', async () => {
+ const {worktree,pick}=await attachFixture();await attachSkills(worktree,[pick('review-helper')]);
+ const project=path.join(worktree,'.claude/skills/review-helper');fs.rmSync(project,{recursive:true,force:true});write(path.join(project,'SKILL.md'),'mine');
+ await attachSkills(worktree,[pick('review-helper')]);
+ assert.equal(fs.existsSync(path.join(worktree,'.agents/skills/review-helper')),false);
+ assert.doesNotMatch(fs.readFileSync(path.join(worktree,'.git/info/exclude'),'utf8'), /review-helper/);
+ assert.equal(fs.readFileSync(path.join(project,'SKILL.md'),'utf8'),'mine');
+});
+test('detaching removes owned exclusions and retains exclusions already present',async()=>{
+ const {worktree,pick}=await attachFixture();const exclude=path.join(worktree,'.git/info/exclude');
+ fs.appendFileSync(exclude,'/.claude/skills/review-helper/\n');
+ await attachSkills(worktree,[pick('review-helper')]);await attachSkills(worktree,[]);
+ assert.match(fs.readFileSync(exclude,'utf8'),/^\/\.claude\/skills\/review-helper\/$/m);
+ assert.doesNotMatch(fs.readFileSync(exclude,'utf8'),/\.agents\/skills\/review-helper/);
+});

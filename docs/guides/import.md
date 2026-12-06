@@ -62,3 +62,10 @@ Sources: each agent's own documentation on skills, commands, MCP and plugins
 prompts, MCP and the config reference; OpenCode: opencode.ai/docs), checked
 against real installs. OpenCode also reads the Claude Code and `.agents`
 skill folders; ACP lists those under their own agent so each appears once.
+
+### Linked skills imported by older builds
+
+Older link imports did not record their approved target. They are ignored by
+the current loader until you run `acp import <agent>:skill:<name> --link --yes`
+again and review the target. ACP does not trust an unrecorded or retargeted link
+just because it has an existing manifest.
