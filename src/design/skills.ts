@@ -144,69 +144,67 @@ export function loadDesignSetting(root: string): DesignSetting {
  * end up in a commit or a pull request.
  */
 export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir()): Promise<{ attached: string[]; skipped: string[] }> {
-  const attached: string[] = [];
-  const skipped: string[] = [];
-  const ignore: string[] = [];
-
+  const attached: string[] = [], skipped: string[] = [];
+  const safe = () => {
+    for (const folder of ['.claude', '.claude/skills', '.agents', '.agents/skills']) {
+      const full = path.join(worktree, folder);
+      try { if (fs.lstatSync(full).isSymbolicLink()) throw new Error('A symbolic link in an agent skill folder is not safe to write through.'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+  };
+  const owned = (target: string) => {
+    try { return !fs.lstatSync(target).isSymbolicLink() && fs.lstatSync(path.join(target, MARKER)).isFile(); } catch { return false; }
+  };
+  const exists = (target: string) => { try { fs.lstatSync(target); return true; } catch { return false; } };
+  const literal = (name: string) => name.replace(/[\\*?\[\]#! ]/g, character => '\\' + character);
+  const rules = (name: string) => SKILL_FOLDERS.map(folder => `/${folder}/${literal(name)}/`);
+  safe();
+  const plans: Array<{skill: DesignSkill; targets: string[]; source: string; files?: ReturnType<typeof readLinkedSkill>}> = [];
   for (const skill of skills) {
+    if (!skill.name || skill.name === '.' || skill.name === '..' || /[\/\\\r\n]/.test(skill.name)) throw new Error('Invalid skill name.');
     const targets = SKILL_FOLDERS.map(folder => path.join(worktree, folder, skill.name));
-    // The project's own skill of the same name wins, in every folder, so
-    // agents never see two different skills under one name.
-    if (targets.some(target => fs.existsSync(target) && !fs.existsSync(path.join(target, MARKER)))) {
-      skipped.push(skill.name);
-      continue;
-    }
+    if (targets.some(target => exists(target) && !owned(target))) { skipped.push(skill.name); continue; }
     const source = skill.dir ?? path.join(dir, skill.name);
-    // A skill linked by `acp import --link` points into the person's home
-    // folder. Copying the link itself would let the marker below be written
-    // there and hand the worktree the credential files import leaves out, so
-    // only the files a copy-mode import would keep are copied, as files.
-    const linked = fs.lstatSync(source).isSymbolicLink() ? fs.realpathSync(source) : undefined;
-    const files = linked ? readLinkedSkill(linked) : undefined;
-    // Refused now (a secret, or no SKILL.md that is a plain file): any copy
-    // ACP made before goes too, so agents do not read a skill the report
-    // calls skipped. The guard above means every existing target is ACP's.
-    if (linked && !files?.has('SKILL.md')) {
-      for (const target of targets) fs.rmSync(target, { recursive: true, force: true });
-      skipped.push(skill.name);
-      continue;
-    }
-    const marker = `${skill.repository}${skill.commit ? `@${skill.commit}` : ''}\n`;
-    for (const target of targets) {
-      fs.rmSync(target, { recursive: true, force: true });
-      if (linked) {
-        // The marker goes first, so a copy cut short is still ACP's and the
-        // next attach replaces it instead of taking it for the project's own.
-        fs.mkdirSync(target, { recursive: true });
-        fs.writeFileSync(path.join(target, MARKER), marker);
-        for (const [file, contents] of files!) {
-          fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
-          writeSkillFile(path.join(target, file), contents);
-        }
-      } else {
-        fs.cpSync(source, target, { recursive: true });
-        fs.writeFileSync(path.join(target, MARKER), marker);
+    const linked = fs.lstatSync(source).isSymbolicLink();
+    const files = linked ? readLinkedSkill(fs.realpathSync(source)) : undefined;
+    if (linked && !files?.has('SKILL.md')) { for (const target of targets) if (owned(target)) fs.rmSync(target, { recursive: true, force: true }); skipped.push(skill.name); continue; }
+    plans.push({skill, targets, source, files});
+  }
+  if (!plans.length) return {attached, skipped};
+  const {stdout} = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], {cwd: worktree});
+  safe();
+  const exclude = path.resolve(worktree, stdout.trim());
+  const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+  const added = plans.flatMap(plan => rules(plan.skill.name)).filter(line => !existing.split('\n').includes(line));
+  const removeRules = (lines: string[]) => {
+    if (!lines.length) return;
+    fs.writeFileSync(exclude, fs.readFileSync(exclude, 'utf8').split('\n').filter(line => !lines.includes(line)).join('\n'));
+  };
+  if (added.length) { fs.mkdirSync(path.dirname(exclude), {recursive: true}); fs.writeFileSync(exclude, existing + (existing && !existing.endsWith('\n') ? '\n' : '') + added.join('\n') + '\n'); }
+  const created: string[] = [];
+  try {
+    for (const {skill, targets, source, files} of plans) {
+      safe();
+      if (targets.some(target => exists(target) && !owned(target))) { skipped.push(skill.name); removeRules(rules(skill.name).filter(line => added.includes(line))); continue; }
+      for (const target of targets) {
+        fs.rmSync(target, {recursive: true, force: true});
+        fs.mkdirSync(target, {recursive: true});
+        fs.writeFileSync(path.join(target, MARKER), skill.repository + '\n');
+        created.push(target);
+        if (files) { for (const [file, contents] of files) { fs.mkdirSync(path.dirname(path.join(target,file)), {recursive:true}); writeSkillFile(path.join(target,file),contents); } }
+        else fs.cpSync(source,target,{recursive:true});
+        fs.writeFileSync(path.join(target, MARKER), skill.repository + '\n');
       }
+      attached.push(skill.name);
     }
-    ignore.push(...SKILL_FOLDERS.map(folder => `/${folder}/${skill.name}/`));
-    attached.push(skill.name);
+  } catch (error) {
+    safe();
+    for (const target of created) if (owned(target)) fs.rmSync(target,{recursive:true,force:true});
+    removeRules(added);
+    throw error;
   }
-
-  if (ignore.length) {
-    // `info/exclude` is Git's ignore list that is itself never committed, so
-    // nothing in the user's repository changes.
-    const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
-    const file = path.resolve(worktree, stdout.trim());
-    const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const missing = ignore.filter(line => !existing.split('\n').includes(line));
-    if (missing.length) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
-    }
-  }
-  return { attached, skipped };
+  return {attached, skipped};
 }
-
 /**
  * What the agent is told. This is what makes the skills work without the
  * user calling them: the agent is asked to follow them before it starts.

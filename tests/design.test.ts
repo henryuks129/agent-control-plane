@@ -410,3 +410,24 @@ test('design:check prints findings as evidence and fails, or says the files are 
   assert.match(bad.output, /pattern matches in the files, not opinions/);
   assert.deepEqual(runDesignCommand('design:check', ['good.html'], { root }), { output: 'Design check: no findings in 1 file.', exitCode: 0 });
 });
+
+ test('attachment refuses symlinked agent parent folders without touching their target', async () => {
+ const repo=tempRepo();const outside=fs.mkdtempSync(path.join(os.tmpdir(),'acp-outside-'));
+ fs.symlinkSync(outside,path.join(repo,'.claude'),'junction');
+ await assert.rejects(attachSkills(repo,[CATALOG[0]],tempCatalog()), /symbolic|link|outside/i);
+ assert.deepEqual(fs.readdirSync(outside),[]);
+ });
+ test('attachment writes exclusions before copies and removes every copy on a later failure',async(t)=>{
+ const repo=tempRepo();const catalog=tempCatalog();const copy=fs.cpSync;let seen=false;
+ t.mock.method(fs,'cpSync',(from:string,to:string,options:fs.CopySyncOptions)=>{
+ assert.match(fs.readFileSync(path.join(repo,'.git/info/exclude'),'utf8'),/impeccable/);
+ if(String(to).includes('.agents'))throw new Error('copy failed');seen=true;return copy(from,to,options);
+ });
+ await assert.rejects(attachSkills(repo,[CATALOG[0]],catalog),/copy failed/);assert.equal(seen,true);
+ for(const folder of ['.claude/skills','.agents/skills'])assert.equal(fs.existsSync(path.join(repo,folder,'impeccable')),false);
+ });
+ test('attachment escapes literal Git pattern characters in project skill names',async()=>{
+ const repo=tempRepo();const catalog=tempCatalog();fs.renameSync(path.join(catalog,'impeccable'),path.join(catalog,'skill[one]'));
+ await attachSkills(repo,[{...CATALOG[0],name:'skill[one]'}],catalog);
+ assert.equal(execFileSync('git',['status','--porcelain','-uall'],{cwd:repo,encoding:'utf8'}),'');
+ });
