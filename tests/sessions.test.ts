@@ -14,7 +14,7 @@ import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { runSessionsCommand } from '../src/sessions/cli.js';
 import { followSession, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
-import { runTurn } from '../src/sessions/worker.js';
+import { gitState, runTurn } from '../src/sessions/worker.js';
 
 // ---- A project, and agents that stand in for the real tools ----
 
@@ -295,6 +295,7 @@ test('a failed turn, a refused sign-in and a timeout each leave the session need
     [ok('', 1), /exited with code 1/],
     [{ code: 1, stdout: '', stderr: 'API Error: 401 token has been revoked', missing: false }, /sign-in was refused.*acp connect codex --again/],
     [{ code: null, stdout: '', stderr: '', missing: false, timedOut: true }, /ran out of time after 15 minutes/],
+    [{ code: null, stdout: '', stderr: 'The argument "C:\\work!" cannot be passed safely.', missing: false, refused: 'The argument "C:\\work!" cannot be passed safely.' }, /Codex was not started: The argument .*cannot be passed safely/],
   ] as const) {
     const project = tempProject();
     const { run } = fakeAgents({ reply: () => result });
@@ -325,6 +326,60 @@ test('stopping ends the worker and its agent, and a late finish does not undo th
   assert.deepEqual(stopped, [session.pid]);
   await runTurn({ dataDir: project.dataDir }, session.id, { run });
   assert.equal(new SessionStore(project.dataDir).get(session.id)!.status, 'stopped');
+});
+
+test('a finish from a turn that no longer owns the session changes nothing of the newer turn', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const store = new SessionStore(project.dataDir);
+  store.stop(session.id);
+  store.openTurn(session.id, 'more', 5);
+  store.setPid(session.id, 4242);
+  const stale = { session: session.id, name: session.name, agent: 'codex' as const, turn: 1, status: 'needs you' as const, goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, changed: [], commits: 0, lastMessage: '', next: 'n', at: new Date().toISOString() };
+  store.finishTurn(session.id, 1, { exitCode: null, status: 'needs you', reason: 'Codex was not started: unsafe', checkpoint: stale });
+  const after = store.get(session.id)!;
+  assert.equal(after.status, 'working');
+  assert.equal(after.pid, 4242);
+  assert.equal(after.reason, undefined);
+  assert.equal(after.checkpoint, undefined);
+});
+
+test('a finish that lands after a stop keeps the stop, and its checkpoint says stopped', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const store = new SessionStore(project.dataDir);
+  store.stop(session.id);
+  const late = { session: session.id, name: session.name, agent: 'codex' as const, turn: 1, status: 'needs you' as const, goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, changed: [], commits: 0, lastMessage: '', next: 'n', at: new Date().toISOString() };
+  store.finishTurn(session.id, 1, { exitCode: null, status: 'needs you', reason: 'Codex was not started: unsafe', checkpoint: late });
+  const after = store.get(session.id)!;
+  assert.equal(after.status, 'stopped');
+  assert.equal(after.checkpoint?.status, 'stopped');
+  assert.notEqual(after.checkpoint?.next, 'n');
+});
+
+test('the log names the turn each outcome belongs to, and says when a late outcome was not kept', async () => {
+  const project = tempProject();
+  let store: SessionStore | undefined;
+  let id = '';
+  // While turn 1 is starting, the user stops it and sends a follow-up.
+  const { run } = fakeAgents({ reply: () => {
+    store!.stop(id);
+    store!.openTurn(id, 'more', 5);
+    return { code: null, stdout: '', stderr: 'unsafe', missing: false, refused: 'unsafe' };
+  } });
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  store = new SessionStore(project.dataDir);
+  id = session.id;
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const log = readOutput(project.dataDir, session.id, 0).text;
+  assert.match(log, /· turn 1 ended after a newer turn started; its outcome was not kept/);
+  assert.doesNotMatch(log, /needs you/);
+  assert.equal(store.get(session.id)!.status, 'working');
 });
 
 test('the checkpoint is short and names everything another agent needs to pick the work up', () => {
@@ -467,4 +522,38 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
     /Sessions work with claude, codex, opencode for now\. Use acp run gemini/,
   );
   assert.equal(calls.length, 0);
+});
+
+test('failure from an older or completed worker cannot change the current session', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const store = new SessionStore(project.dataDir);
+  store.stop(session.id);
+  store.openTurn(session.id, 'more', 5);
+  store.setPid(session.id, 4242);
+  assert.equal(store.needsYou(session.id, 'late failure', 1), false);
+  assert.equal(store.get(session.id)!.status, 'working');
+  assert.equal(store.get(session.id)!.pid, 4242);
+  assert.equal(store.turns(session.id)[1].endedAt, undefined);
+  store.needsYou(session.id, 'current failure', 2);
+  assert.equal(store.get(session.id)!.reason, 'current failure');
+  assert.equal(store.needsYou(session.id, 'log failure after completion', 2), false);
+  assert.equal(store.get(session.id)!.reason, 'current failure');
+  store.close();
+});
+
+test('Git inspection preserves successful measurements and reports unavailable ones', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const state = await gitState(session, async args => {
+    if (args[0] === 'status') return ' M changed.ts\n';
+    throw new Error('timed out');
+  });
+  assert.deepEqual(state.changed, ['changed.ts']);
+  assert.deepEqual(state.gitInspection, { changed: true, commits: false });
+  const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
+  assert.match(text, /changed   changed.ts/);
+  assert.match(text, /commits   unavailable/);
 });

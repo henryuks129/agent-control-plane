@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AgentId, RunMode } from '../providers/registry.js';
-import type { SessionCheckpoint } from './checkpoint.js';
+import { nextStep, type SessionCheckpoint } from './checkpoint.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -181,19 +181,39 @@ export class SessionStore {
    * still working: a session the person stopped stays stopped even when its
    * agent finishes a moment later.
    */
-  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }) {
+  /**
+   * Ends turn n. Returns the outcome the session now records, or undefined
+   * when a newer turn owns the session and this outcome was not kept.
+   */
+  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }): Exclude<SessionStatus, 'working'> | undefined {
     const now = new Date().toISOString();
-    this.locked(() => {
+    return this.locked(() => {
       this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, end.exitCode, end.status, id, n);
+      // A stopped worker can finish after a follow-up has opened a newer
+      // turn. The session then belongs to that turn: its status, worker and
+      // checkpoint are left alone.
+      const latest = (this.db.prepare('SELECT MAX(n) AS n FROM session_turns WHERE session_id=?').get(id) as { n: number | null }).n;
+      if (latest !== n) return undefined;
       this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(end.status, end.reason ?? null, now, id);
-      this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(end.checkpoint), now, id);
+      // A stop that landed while the worker was finishing stands, and the
+      // checkpoint must say so rather than the worker's own outcome.
+      const stopped = this.get(id)?.status === 'stopped' && end.status !== 'stopped';
+      const checkpoint = stopped ? { ...end.checkpoint, status: 'stopped' as const, next: nextStep('stopped') } : end.checkpoint;
+      this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(checkpoint), now, id);
+      return checkpoint.status as Exclude<SessionStatus, 'working'>;
     });
   }
 
   /** Marks a working session as needing the person, for example when its worker died. */
-  needsYou(id: string, reason: string) {
-    this.db.prepare("UPDATE sessions SET status='needs you',reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(reason, new Date().toISOString(), id);
-    this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='needs you' WHERE session_id=? AND ended_at IS NULL").run(new Date().toISOString(), id);
+  needsYou(id: string, reason: string, turn?: number): boolean {
+    return this.locked(() => {
+      const latest = this.turns(id).at(-1);
+      if (!latest || latest.endedAt || (turn !== undefined && latest.n !== turn) || this.get(id)?.status !== 'working') return false;
+      const now = new Date().toISOString();
+      this.db.prepare("UPDATE sessions SET status='needs you',reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(reason, now, id);
+      this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='needs you' WHERE session_id=? AND n=? AND ended_at IS NULL").run(now, id, latest.n);
+      return true;
+    });
   }
 
   stop(id: string) {
