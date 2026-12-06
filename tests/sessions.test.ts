@@ -512,3 +512,13 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
   );
   assert.equal(calls.length, 0);
 });
+
+test('revoked OpenCode credentials retain the sign-in recovery command', async () => {
+ const project=tempProject();const {run}=fakeAgents({reply:()=>({code:1,stdout:'',stderr:'level=ERROR error="AuthError: token has been revoked"',missing:false})});const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'opencode',request:'x',mode:'ask'},deps);await runTurn({dataDir:project.dataDir},session.id,{run});
+ const after=new SessionStore(project.dataDir).get(session.id)!;assert.match(after.reason!,/acp connect opencode --again/);
+});
+test('model selection diagnostics cannot persist a synthetic API key',()=>{
+ const detail=agentErrorDetail('opencode','level=ERROR error="ProviderModelNotFoundError: Model not found: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"');
+ assert.ok(!detail?.includes('sk-ant-api03'));
+});

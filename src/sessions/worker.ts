@@ -225,9 +225,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     status = 'needs you';
     const detail = agentErrorDetail(session.agent, result.stderr);
     if (detail) { append(log, `error: ${detail}\n`); emit('error', detail); }
-    reason = detail ? `${agent.name} stopped: ${detail}` : SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
+    reason = SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
       ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
-      : `${agent.name} exited with code ${result.code}`;
+      : detail ? `${agent.name} stopped: ${detail}` : `${agent.name} exited with code ${result.code}`;
   }
   // Claude Code's conversation exists once a turn has gone through.
   if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId) store.setAgentSessionId(session.id, chosenId);

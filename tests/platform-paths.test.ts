@@ -134,3 +134,10 @@ test('CLI and service invocations preserve their curated executable PATH', () =>
   prepareEnvironment(env, { platform: 'linux', home: '/home/dev', exists: () => true });
   assert.equal(env.PATH, '/trusted/bin');
 });
+
+test('workers cannot enable desktop discovery from project configuration', () => {
+ const env={PATH:'/trusted/bin',ACP_DESKTOP_DISCOVERY:'1',acp_desktop_discovery:'1'};
+ const launch=workerLaunch('s',{execPath:'node',execArgv:[],entry:'/acp/main.js',env,electron:false});
+ assert.equal(launch.env.ACP_DESKTOP_DISCOVERY,undefined);assert.equal(launch.env.acp_desktop_discovery,undefined);assert.equal(launch.env.PATH,'/trusted/bin');
+ assert.equal(env.ACP_DESKTOP_DISCOVERY,'1','input is not changed');
+});

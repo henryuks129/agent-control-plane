@@ -23,10 +23,13 @@ type Env = Record<string, string | undefined>;
  * (`prepareEnvironment`), so the agents never inherit it.
  */
 export function workerLaunch(sessionId: string, host: { execPath: string; execArgv: string[]; entry: string; env: Env; electron: boolean }): { file: string; args: string[]; env: Env } {
+  const env = { ...host.env };
+  // Discovery is decided once by the launcher, before project configuration is loaded.
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'ACP_DESKTOP_DISCOVERY') delete env[key];
   return {
     file: host.execPath,
     args: [...host.execArgv, host.entry, 'sessions:work', sessionId],
-    env: host.electron ? { ...host.env, ELECTRON_RUN_AS_NODE: '1' } : host.env,
+    env: host.electron ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env,
   };
 }
 
