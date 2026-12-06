@@ -62,10 +62,12 @@ settings are for running ACP without Docker.
 
 - **Only your computer can reach it.** The port is bound to `127.0.0.1`. Do
   not change this unless you put something with sign-in in front of ACP.
-- **Web pages cannot use it.** ACP answers only requests sent to
-  `localhost`, a numeric address or a name in `ACP_ALLOWED_HOSTS`, and takes
-  changes only as JSON from its own pages, so a site open in your browser
-  cannot start an agent or approve a patch.
+- **Browser request checks.** ACP answers only requests sent to
+  `localhost`, a numeric address or a name in `ACP_ALLOWED_HOSTS`. Changes
+  require JSON and a supplied foreign `Origin` is refused. Requests without
+  an `Origin` can pass these checks: they are not caller authentication.
+  Keep the listener private; newer authenticated app builds additionally
+  require the instance access token for API reads and writes.
 - **Runs as a normal user**, not root, with every Linux capability dropped
   and no way to gain new privileges.
 - **Read-only file system.** ACP can write only to its data volume
