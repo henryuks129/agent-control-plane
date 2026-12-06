@@ -1,8 +1,8 @@
 import type { Artifact, AuditEvent, Membership, Organization, QueueJob, UsageRecord } from '../core/types.js';
 
 /**
- * v0.6 provider boundaries. The local Store implements these contracts today;
- * OCI adapters will implement the same contracts without changing orchestration.
+ * Storage boundaries. The local Store implements these contracts; another
+ * store could implement them without changing orchestration.
  */
 export interface ArtifactStore {
   addArtifact(artifact: Artifact): void;
