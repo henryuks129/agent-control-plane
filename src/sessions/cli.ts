@@ -154,7 +154,9 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   // Started by `new` and `send`, never typed by a person.
   if (command === 'sessions:work') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
-    await runTurn(where, args[0], deps);
+    const turn = args[1] === undefined ? undefined : Number(args[1]);
+    if (turn !== undefined && (!Number.isInteger(turn) || turn < 1)) throw new Error('A worker turn must be a positive integer');
+    await runTurn(where, args[0], deps, turn);
     return { output: '', exitCode: 0 };
   }
 

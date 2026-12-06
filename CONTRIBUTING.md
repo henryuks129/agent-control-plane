@@ -11,7 +11,8 @@ each decision are in [docs/decisions](docs/decisions).
 
 ## Set up
 
-You need Node.js 22.5 or newer and Git. Docker is optional.
+You need Node.js 22.15 or newer on the 22.x line, or 23.10 and newer and Git. Docker is optional.
+
 
 ```bash
 git clone https://github.com/henryuks129/agent-control-plane.git
@@ -19,11 +20,13 @@ cd agent-control-plane
 npm install
 npm run typecheck
 npm run build
+npm run web:build
 npm test
 ```
 
-To run the dashboard: `acp start`, then open
-<http://127.0.0.1:4317>. To run it in Docker, follow
+To run the app: `acp start`, then open
+<http://127.0.0.1:4317>. While working on the app itself, `npm run web:dev`
+serves it with live reload and passes `/api` to that server. To run it in Docker, follow
 [docs/guides/docker.md](docs/guides/docker.md).
 
 ## What we accept from outside the team
@@ -186,3 +189,7 @@ repository's Security tab.
 
 ACP is [MIT licensed](LICENSE). By contributing, you agree your contribution
 is released under the same licence.
+
+If a limit job has already sent a close request when you restore `keep-open`, wait for that job to finish, then reopen the pull request with `keep-open` still attached. The reopened event preserves the exemption.
+
+If an open-limit run fails while reading current state, it leaves the request open rather than guessing. A maintainer must rerun that failed workflow after the API recovers, or enforce the limit manually. The scheduled conflict sweep does not retry open-limit enforcement.

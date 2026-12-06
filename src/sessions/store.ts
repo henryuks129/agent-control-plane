@@ -51,6 +51,8 @@ export interface Turn {
   endedAt?: string;
   exitCode?: number | null;
   outcome?: SessionStatus;
+  /** The agent that ran this turn; a thread can move to another agent between turns. Unknown for turns recorded before that. */
+  agent?: AgentId;
 }
 
 /** How a turn was ended, as written. */
@@ -79,6 +81,13 @@ export class SessionStore {
         PRIMARY KEY(session_id, n)
       );
     `);
+    // Added later; older rows leave it empty.
+    const turnColumns = this.db.prepare('PRAGMA table_info(session_turns)').all() as Array<{ name: string }>;
+    if (!turnColumns.some(column => column.name === 'agent')) {
+      // The worker and the server open this file at the same time; the other one may have added it first.
+      try { this.db.exec('ALTER TABLE session_turns ADD COLUMN agent TEXT'); } catch (error) { if (!/duplicate column/i.test(String(error))) throw error; }
+    }
+
     // Keep ownership apart from status: an older worker can clear the old
     // PID column before its descendants have released the worktree.
     this.db.exec(`
@@ -93,6 +102,7 @@ export class SessionStore {
     // do not both add it.
     const hasStopping = () => (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).some(column => column.name === 'stopping');
     if (!hasStopping()) this.locked(() => { if (!hasStopping()) this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'); });
+
   }
 
   close() { this.db.close(); }
@@ -124,27 +134,70 @@ export class SessionStore {
     const now = new Date().toISOString();
     return this.locked(() => {
       this.checkRoom(limit);
-      if (this.find(session.project, session.name)) throw new Error(`A session called "${session.name}" already exists in this project.`);
+      if (this.nameTaken(session.project, session.name)) throw new Error(`A session called "${session.name}" already exists in this project.`);
       this.db.prepare(`INSERT INTO sessions(id,name,project,agent,model,mode,files,timeout_minutes,worktree,branch,base,agent_session_id,status,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'working',?,?)`).run(
         session.id, session.name, session.project, session.agent, session.model ?? null, session.mode, JSON.stringify(session.files),
         session.timeoutMinutes ?? null, session.worktree, session.branch, session.base, session.agentSessionId ?? null, now, now);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at) VALUES(?,1,?,?)').run(session.id, request, now);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,1,?,?,?)').run(session.id, request, now, session.agent);
       return this.get(session.id)!;
     });
   }
 
-  /** Records a follow-up and marks the session working. */
-  openTurn(id: string, request: string, limit: number): Session {
+  /**
+   * Records a follow-up and marks the session working. With `agent`, the
+   * session moves to that agent, which starts a conversation of its own:
+   * the other agent's conversation ID means nothing to it.
+   */
+  openTurn(id: string, request: string, limit: number, change: { agent?: AgentId; model?: string } = {}): Session {
     const now = new Date().toISOString();
     return this.locked(() => {
       const session = this.get(id);
       if (!session) throw new Error(`No session "${id}".`);
       if (session.status === 'working') throw new Error(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
       this.checkRoom(limit, id);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at) VALUES(?,?,?,?)').run(id, session.turns + 1, request, now);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent);
       this.db.prepare("UPDATE sessions SET status='working',reason=NULL,pid=NULL,updated_at=? WHERE id=?").run(now, id);
+      if (change.agent) this.db.prepare('UPDATE sessions SET agent=?,model=?,agent_session_id=NULL WHERE id=?').run(change.agent, change.model ?? null, id);
+      // Another model of the same agent carries on the same conversation.
+      else if (change.model) this.db.prepare('UPDATE sessions SET model=? WHERE id=?').run(change.model, id);
       return this.get(id)!;
+    });
+  }
+
+  /**
+   * True while turn `n` is still the session's open turn with no worker yet:
+   * nothing stopped it and no later turn took its place.
+   */
+  private ownsTurn(id: string, n: number): boolean {
+    const session = this.get(id);
+    const turn = this.db.prepare('SELECT ended_at FROM session_turns WHERE session_id=? AND n=?').get(id, n) as { ended_at: string | null } | undefined;
+    return Boolean(session && session.turns === n && session.status === 'working' && session.stopping !== n && session.pid === undefined && turn && !turn.ended_at);
+  }
+
+  /**
+   * Whether turn `n` still owns the session: nothing stopped it and no later
+   * turn took its place. With `pid`, records it as that turn's worker.
+   */
+  claimTurn(id: string, n: number, pid?: number): boolean {
+    return this.locked(() => {
+      if (!this.ownsTurn(id, n)) return false;
+      if (pid !== undefined) this.db.prepare('UPDATE sessions SET pid=? WHERE id=?').run(pid, id);
+      return true;
+    });
+  }
+
+  /**
+   * Takes back a turn opened by `openTurn` that never started, leaving the
+   * session as `before`. Does nothing once the turn was stopped or a later
+   * turn took over: that state belongs to someone else now.
+   */
+  cancelTurn(before: Session) {
+    this.locked(() => {
+      if (!this.ownsTurn(before.id, before.turns + 1)) return;
+      this.db.prepare('DELETE FROM session_turns WHERE session_id=? AND n=?').run(before.id, before.turns + 1);
+      this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,agent_session_id=?,updated_at=? WHERE id=?')
+        .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? null, before.updatedAt, before.id);
     });
   }
 
@@ -155,7 +208,8 @@ export class SessionStore {
 
   /** A session of this project, by its id or its name. */
   find(project: string, ref: string): Session | undefined {
-    const row = this.db.prepare('SELECT id FROM sessions WHERE project=? AND (id=? OR name=?)').get(project, ref, ref) as { id: string } | undefined;
+    const [native, git] = spellings(project);
+    const row = this.db.prepare('SELECT id FROM sessions WHERE project IN (?,?) AND (id=? OR name=?)').get(native, git, ref, ref) as { id: string } | undefined;
     return row ? this.get(row.id) : undefined;
   }
 
@@ -163,7 +217,7 @@ export class SessionStore {
   list(project?: string): Session[] {
     const rows = (project === undefined
       ? this.db.prepare('SELECT id FROM sessions ORDER BY rowid').all()
-      : this.db.prepare('SELECT id FROM sessions WHERE project=? ORDER BY rowid').all(project)) as Array<{ id: string }>;
+      : this.db.prepare('SELECT id FROM sessions WHERE project IN (?,?) ORDER BY rowid').all(...spellings(project))) as Array<{ id: string }>;
     return rows.map(row => this.get(row.id)!);
   }
 
@@ -173,7 +227,7 @@ export class SessionStore {
   }
 
   nameTaken(project: string, name: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE project=? AND name=?').get(project, name));
+    return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE project IN (?,?) AND name=?').get(...spellings(project), name));
   }
 
   turns(id: string): Turn[] {
@@ -184,6 +238,7 @@ export class SessionStore {
       endedAt: row.ended_at ?? undefined,
       exitCode: row.ended_at ? row.exit_code : undefined,
       outcome: row.outcome ?? undefined,
+      agent: row.agent ?? undefined,
     }));
   }
 
@@ -284,4 +339,13 @@ function toSession(row: any): Session {
     turns: Number(row.turns),
     checkpoint: row.checkpoint ? JSON.parse(row.checkpoint) : undefined,
   };
+}
+
+/**
+ * A project's path as this version stores it, and as Git spells it. Sessions
+ * saved before paths were stored in the system's own spelling hold Git's
+ * (forward slashes on Windows), so both are looked up.
+ */
+function spellings(project: string): [string, string] {
+  return [project, project.replace(/\\/g, '/')];
 }
