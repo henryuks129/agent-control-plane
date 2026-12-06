@@ -80,3 +80,11 @@ test('legacy cleanup refuses success while a WAL reader prevents checkpointing',
  const store=new Store(dir);const reader=new DatabaseSync(file);reader.exec('BEGIN');reader.prepare('SELECT * FROM user_sessions').all();
  try {assert.throws(()=>store.purgeLegacyAuth(),/checkpoint|reader/i);reader.exec('ROLLBACK');store.purgeLegacyAuth();store.close();assert.equal(fs.readFileSync(file).includes(Buffer.from('wal-legacy-marker')),false);}finally{reader.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('legacy cleanup sanitizes pages freed before cleanup was enabled', async()=>{
+ const {DatabaseSync}=await import('node:sqlite');const {Store}=await import('../src/storage/db.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-retired-secret-'));const file=path.join(dir,'acp.sqlite');const marker='retired-legacy-credential-'+ 'q'.repeat(400);
+ const db=new DatabaseSync(file);db.exec('PRAGMA secure_delete=OFF;CREATE TABLE user_sessions(id INTEGER,access_token_ciphertext TEXT);CREATE TABLE retained(value TEXT);BEGIN');
+ db.prepare('INSERT INTO retained VALUES(?)').run('keep');const add=db.prepare('INSERT INTO user_sessions VALUES(?,?)');for(let n=0;n<1000;n++)add.run(n,marker);db.exec('COMMIT;DELETE FROM user_sessions');db.close();assert.equal(fs.readFileSync(file).includes(Buffer.from(marker)),true);
+ const store=new Store(dir);try{store.purgeLegacyAuth();store.close();assert.equal(fs.readFileSync(file).includes(Buffer.from(marker)),false);const after=new DatabaseSync(file);try{assert.equal((after.prepare('SELECT value FROM retained').get() as any).value,'keep')}finally{after.close()}}finally{fs.rmSync(dir,{recursive:true,force:true})}
+});

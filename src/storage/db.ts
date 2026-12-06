@@ -55,9 +55,14 @@ export class Store implements ArtifactStore, TenancyStore, UsageStore, QueueStor
   purgeLegacyAuth() {
     this.db.exec('PRAGMA secure_delete = ON;');
     this.db.exec('DROP TABLE IF EXISTS oauth_states; DROP TABLE IF EXISTS user_credentials; DROP TABLE IF EXISTS github_projects; DROP TABLE IF EXISTS workspace_libraries; DROP TABLE IF EXISTS user_sessions;');
-    // A live WAL reader can keep the old credential pages in the database file.
-    const checkpoint = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number; log: number; checkpointed: number };
-    if (checkpoint.busy !== 0 || checkpoint.log !== checkpoint.checkpointed) throw new Error('Legacy cleanup needs an exclusive WAL checkpoint. Stop database readers and retry.');
+    // Older deletions may have left ciphertext on pages already on the freelist.
+    const checkpoint = () => {
+      const result = this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number; log: number; checkpointed: number };
+      if (result.busy !== 0 || result.log !== result.checkpointed) throw new Error('Legacy cleanup needs an exclusive WAL checkpoint. Stop database readers and retry.');
+    };
+    checkpoint();
+    this.db.exec('VACUUM');
+    checkpoint();
   }
   private ensureColumn(table:string,column:string,definition:string) { try { this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`); } catch(error) { if(!String(error).includes('duplicate column name')) throw error; } }
   upsertTask(task: Task, status = 'queued') { const now = new Date().toISOString(); this.db.prepare(`INSERT INTO tasks(id,status,payload,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,payload=excluded.payload,updated_at=excluded.updated_at`).run(task.id,status,JSON.stringify(task),now,now); }
