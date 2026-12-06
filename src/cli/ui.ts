@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 import type { Orchestrator } from '../agents/orchestrator.js';
 import { createAppApi } from '../app/api.js';
 import { serveWeb } from '../app/static.js';
-import { createSessionsApi } from '../sessions/api.js';
+import { apiToken, createSessionsApi } from '../sessions/api.js';
+
 import { realSessionDeps } from '../sessions/process.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
@@ -37,9 +38,10 @@ export function startUi(acp: Pick<Orchestrator, 'config'>, port: number, host = 
   const origins=trustedOrigins(env);
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),origins);}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token:apiToken(where.dataDir,env),trusted:origins});}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
   const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where),origins);}return app(request,response,url);};
+
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
     try {

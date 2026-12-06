@@ -20,9 +20,16 @@ export interface SessionDeps {
   run: CommandRunner;
   /** Starts the background worker for the session's current turn and returns its process ID. */
   startWorker(sessionId: string): number | undefined;
-  /** Ends a worker and the agent it started. */
-  stopProcess(pid: number): void;
+  /** Ends a worker and the agent it started; `force` when asking politely did not work. */
+  stopProcess(pid: number, force?: boolean): void;
+  /** True while the worker or anything it started is still running. */
   isAlive(pid: number): boolean;
+  /** Used by the worker: true once its agent and whatever that started have exited. */
+  settle?: () => Promise<boolean>;
+  /** How often to check on a worker, in ms. */
+  pollMs?: number;
+  /** How long a worker gets to end after each request to stop, in ms. */
+  stopGraceMs?: number;
 }
 
 export interface Where {
@@ -95,7 +102,9 @@ export async function projectOf(root: string): Promise<string> {
 function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
   for (const session of store.working()) {
     if (session.pid !== undefined && !deps.isAlive(session.pid)) {
-      store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again");
+      // A stop is waiting on this worker: it ended because it was asked to.
+      if (session.stopping === session.turns) store.stop(session.id, session.turns, session.pid);
+      else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns, session.pid);
     }
   }
 }
@@ -117,8 +126,16 @@ function find(store: SessionStore, project: string, ref: string): Session {
 }
 
 function launch(store: SessionStore, session: Session, deps: SessionDeps): Session {
-  const pid = deps.startWorker(session.id);
-  if (pid === undefined) store.needsYou(session.id, 'ACP could not start its background worker');
+  // A worker that fails to start must not leave the session marked working
+  // with nothing behind it; the worktree is kept for a follow-up.
+  let pid: number | undefined;
+  let why = '';
+  try {
+    pid = deps.startWorker(session.id);
+  } catch (error) {
+    why = `: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (pid === undefined) store.needsYou(session.id, `ACP could not start its background worker${why}`);
   else store.setPid(session.id, pid);
   return store.get(session.id)!;
 }
@@ -207,6 +224,8 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     reconcile(store, deps);
     const session = find(store, project, ref);
     checkOpen(where.dataDir, session);
+    const owner = store.workerPid(session.id);
+    if (owner !== undefined && deps.isAlive(owner)) throw new Error(`The previous worker for ${session.name} is still working and running; its worktree cannot start another turn yet.`);
     return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), moving ? { agent: moving.id, model: options.model } : undefined) };
   });
   try {
@@ -218,17 +237,60 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   return withStore(where.dataDir, store => launch(store, store.get(opened.id)!, deps));
 }
 
-export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<Session> {
+async function gone(pid: number, deps: SessionDeps): Promise<boolean> {
+  const grace = deps.stopGraceMs ?? 5000;
+  const poll = deps.pollMs ?? 100;
+  for (let waited = 0; deps.isAlive(pid); waited += poll) {
+    if (waited >= grace) return false;
+    await new Promise(resolve => setTimeout(resolve, poll));
+  }
+  return true;
+}
+
+/**
+ * Stops the session's worker and its agent. The session is marked stopped
+ * only once they are confirmed gone: until then the agent may still be
+ * changing the worktree, so no follow-up may start there.
+ */
+/** The session after a stop, with the turn the stop was for and how that turn ended. */
+export type StoppedSession = Session & { stop: { turn: number; outcome?: Turn['outcome'] } };
+
+export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<StoppedSession> {
   const project = await projectOf(where.root);
-  return withStore(where.dataDir, store => {
+  const session = withStore(where.dataDir, store => {
     reconcile(store, deps);
-    const session = find(store, project, ref);
-    if (session.status !== 'working') throw new Error(`${session.name} is not working (${session.status}), so there is nothing to stop.`);
-    // Marked first, so whatever the worker writes while it ends cannot
-    // change the status back.
-    store.stop(session.id);
-    if (session.pid !== undefined) deps.stopProcess(session.pid);
-    return store.get(session.id)!;
+    const found = find(store, project, ref);
+    if (found.status !== 'working') throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);
+    // Recorded before the wait: a check that finds the worker gone meanwhile,
+    // or the worker finishing on its own, ends this turn as stopped.
+    store.requestStop(found.id, found.turns);
+    return found;
+  });
+  if (session.pid === undefined) {
+    // Its worker is being started and not yet recorded, so there is nothing
+    // to signal and no way to see it end. The stop is recorded: the worker
+    // checks for it before starting the agent, and a stop repeated once the
+    // worker is recorded can confirm it. A worker that was never recorded
+    // within a minute was never started, so nothing can still be running.
+    const started = withStore(where.dataDir, store => store.turns(session.id).find(turn => turn.n === session.turns)?.startedAt);
+    if (started && Date.now() - Date.parse(started) < 60_000) {
+      throw new Error(`${session.name} is still starting, so its stop is not confirmed yet. Its worker will not start the agent; run acp stop ${session.name} again to confirm.`);
+    }
+  } else {
+    deps.stopProcess(session.pid);
+    if (!(await gone(session.pid, deps))) {
+      deps.stopProcess(session.pid, true);
+      if (!(await gone(session.pid, deps))) {
+        throw new Error(`ACP could not confirm that ${session.name}'s agent stopped (process ${session.pid}). It is still marked working; try acp stop ${session.name} again.`);
+      }
+    }
+  }
+  return withStore(where.dataDir, store => {
+    // Only the turn that was asked to stop: a turn that finished meanwhile
+    // keeps its own outcome.
+    store.stop(session.id, session.turns);
+    const turn = store.turns(session.id).find(candidate => candidate.n === session.turns);
+    return { ...store.get(session.id)!, stop: { turn: session.turns, outcome: turn?.outcome } };
   });
 }
 
