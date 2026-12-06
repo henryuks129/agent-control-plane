@@ -65,11 +65,6 @@ function checkToken(token: string, where: string): string {
  * otherwise made once and kept in `api-token` in the data folder, readable
  * only by the person who owns it.
  */
-/** Waits without yielding: apiToken is synchronous, and the wait is short. */
-function pause(ms: number) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 /**
  * Runs `work` while holding a lock folder beside `file` (making a folder is
  * atomic everywhere). A slow publisher may still hold the lock, so timeout refuses rather than
@@ -77,15 +72,9 @@ function pause(ms: number) {
  */
 function withFileLock<T>(file: string, work: () => T): T {
   const lock = `${file}.lock`;
-  for (let waited = 0; ; waited += 20) {
-    try {
-      fs.mkdirSync(lock);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (waited >= 3000) throw new Error('Another ACP holds the API token publication lock. Retry after it finishes; if it crashed, remove api-token.lock only after all ACP servers have stopped.');
-      pause(20);
-    }
+  try { fs.mkdirSync(lock); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Another ACP holds the API token publication lock. Retry after it finishes; remove a stale lock only after all ACP servers have stopped.');
+    throw error;
   }
   try {
     return work();

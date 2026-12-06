@@ -293,12 +293,8 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     // Its worker is being started and not yet recorded, so there is nothing
     // to signal and no way to see it end. The stop is recorded: the worker
     // checks for it before starting the agent, and a stop repeated once the
-    // worker is recorded can confirm it. A worker that was never recorded
-    // within a minute was never started, so nothing can still be running.
-    const started = withStore(where.dataDir, store => store.turns(session.id).find(turn => turn.n === session.turns)?.startedAt);
-    if (started && Date.now() - Date.parse(started) < 60_000) {
-      throw new Error(`${session.name} is still starting, so its stop is not confirmed yet. Its worker will not start the agent; run acp stop ${session.name} again to confirm.`);
-    }
+    // worker is recorded can confirm it. Elapsed time proves nothing about a detached worker.
+    throw new Error(`${session.name} is still starting, so its stop is not confirmed yet. Run acp stop ${session.name} again once worker ownership is recorded.`);
   } else {
     deps.stopProcess(session.pid);
     if (!(await gone(session.pid, deps))) {
