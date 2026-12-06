@@ -55,7 +55,8 @@ export function startUi(acp: Pick<Orchestrator, 'config'>, port: number, host = 
       if (authorize(request, response, url)) return;
       if (await sessionsApi(request, response, url)) return;
       if (await appApi(request, response, url)) return;
-      if (url.pathname === '/api/usage' && request.method === 'GET') { if (url.searchParams.get('refresh') === '1') await refreshUsage({ dataDir: acp.config.dataDir }, { rpc: rpcSession, now: () => new Date() }); return json(response, 200, usageReport({ dataDir: acp.config.dataDir })); }
+      if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: acp.config.dataDir}));
+      if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: acp.config.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:acp.config.dataDir})); }
       if (url.pathname === '/healthz') {
         if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
         return json(response, 200, { status: 'ok' });
