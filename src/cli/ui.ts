@@ -80,13 +80,21 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1', env
       if (await sessionsApi(request, response, url)) return;
 
       if (url.pathname === '/auth/github/start' && request.method === 'GET') {
+        // Each sign-in has its own cookie. Ones whose sign-in is finished or
+        // expired are cleared here, and a few pending at once is enough, so
+        // abandoned attempts cannot pile up until the browser drops cookies.
+        const sent=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(github.cookiePrefix()));
+        const bindings=sent.map(value=>{const name=value.split('=')[0];return {name,live:github.bindingLive(name)};});
+        if(bindings.filter(binding=>binding.live).length>=5) throw new Error('Too many GitHub sign-ins are in progress in this browser. Finish one, or wait 10 minutes and try again.');
         const target=github.begin(url.searchParams.get('returnTo') ?? '/app');
-        response.writeHead(302,{location:target,'cache-control':'no-store'}); return response.end();
+        const state=new URL(target).searchParams.get('state') ?? '';
+        const stale=bindings.filter(binding=>!binding.live).map(binding=>`${binding.name}=; ${github.cookieAttributes()}; Max-Age=0`);
+        response.writeHead(302,{location:target,'set-cookie':[`${github.cookieName(state)}=${github.browserProof(state)}; ${github.cookieAttributes()}; Max-Age=600`,...stale],'cache-control':'no-store'}); return response.end();
       }
       if (url.pathname === '/auth/github/callback' && request.method === 'GET') {
-        const session=await github.complete(url.searchParams.get('code') ?? '',url.searchParams.get('state') ?? '');
+        const state=url.searchParams.get('state') ?? ''; const session=await github.complete(url.searchParams.get('code') ?? '',state,cookie(request,github.cookieName(state)));
         const secure=process.env.NODE_ENV==='production'?'; Secure':'';
-        response.writeHead(302,{location:session.returnTo,'set-cookie':`acp_session=${session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800${secure}`,'cache-control':'no-store'}); return response.end();
+        response.writeHead(302,{location:session.returnTo,'set-cookie':[`acp_session=${session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800${secure}`,`${github.cookieName(state)}=; ${github.cookieAttributes()}; Max-Age=0`],'cache-control':'no-store'}); return response.end();
       }
       if (url.pathname === '/auth/logout' && request.method === 'POST') {
         github.logout(cookie(request,'acp_session')); response.writeHead(204,{'set-cookie':'acp_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0','cache-control':'no-store'}); return response.end();
@@ -94,7 +102,7 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1', env
       if (url.pathname === '/api/me' && request.method === 'GET') { const sessionId=cookie(request,'acp_session'); return json(response,200,{...github.publicSession(sessionId),nvidiaConfigured:credentials.nvidiaConfigured(sessionId)}); }
       if (url.pathname === '/api/github/repos' && request.method === 'GET') return json(response,200,{repositories:await github.repositories(cookie(request,'acp_session'))});
       if (url.pathname === '/api/projects/github' && request.method === 'GET') { const sessionId=cookie(request,'acp_session'); if(!sessionId||!acp.store.userSession(sessionId)) throw new Error('Sign in with GitHub first'); return json(response,200,{projects:acp.store.githubProjects(sessionId)}); }
-      if (url.pathname === '/api/projects/github' && request.method === 'POST') { const sessionId=cookie(request,'acp_session'); if(!sessionId||!acp.store.userSession(sessionId)) throw new Error('Sign in with GitHub first'); const body=await requestJson(request) as {id?:unknown;fullName?:unknown;htmlUrl?:unknown;defaultBranch?:unknown}; if([body.id,body.fullName,body.htmlUrl,body.defaultBranch].some(value=>typeof value!=='string')) throw new Error('Repository details are invalid'); acp.store.saveGithubProject({sessionId,repositoryId:body.id as string,fullName:body.fullName as string,htmlUrl:body.htmlUrl as string,defaultBranch:body.defaultBranch as string}); return json(response,201,{linked:true}); }
+      if (url.pathname === '/api/projects/github' && request.method === 'POST') { const sessionId=cookie(request,'acp_session'); if(!sessionId||!acp.store.userSession(sessionId)) throw new Error('Sign in with GitHub first'); const body=await requestJson(request) as {id?:unknown;fullName?:unknown;htmlUrl?:unknown;defaultBranch?:unknown}; if([body.id,body.fullName,body.htmlUrl,body.defaultBranch].some(value=>typeof value!=='string')) throw new Error('Repository details are invalid'); if(!/^https:\/\/github\.com\/[^\s"'<>]+$/.test(body.htmlUrl as string)) throw new Error('Repository address must be on https://github.com'); acp.store.saveGithubProject({sessionId,repositoryId:body.id as string,fullName:body.fullName as string,htmlUrl:body.htmlUrl as string,defaultBranch:body.defaultBranch as string}); return json(response,201,{linked:true}); }
       if (url.pathname === '/api/libraries' && request.method === 'GET') { const sessionId=cookie(request,'acp_session'); if(!sessionId||!acp.store.userSession(sessionId)) throw new Error('Sign in with GitHub first'); return json(response,200,{libraries:acp.store.workspaceLibraries(sessionId)}); }
       if (url.pathname === '/api/libraries' && request.method === 'POST') { const sessionId=cookie(request,'acp_session'); if(!sessionId||!acp.store.userSession(sessionId)) throw new Error('Sign in with GitHub first'); const body=await requestJson(request) as {name?:unknown;kind?:unknown;sourceUrl?:unknown}; if(typeof body.name!=='string'||(body.kind!=='frontend'&&body.kind!=='design')||typeof body.sourceUrl!=='string') throw new Error('Library details are invalid'); let sourceUrl:URL; try { sourceUrl=new URL(body.sourceUrl); } catch { throw new Error('Library URL must be valid'); } if(!['https:','http:'].includes(sourceUrl.protocol)) throw new Error('Library URL must use HTTP or HTTPS'); acp.store.saveWorkspaceLibrary({id:randomUUID(),sessionId,name:body.name.trim(),kind:body.kind,sourceUrl:sourceUrl.toString()}); return json(response,201,{saved:true}); }
       if (url.pathname === '/api/credentials/nvidia' && request.method === 'POST') { const body=await requestJson(request) as {apiKey?:unknown}; if(typeof body.apiKey!=='string') throw new Error('apiKey must be a string'); credentials.saveNvidiaKey(cookie(request,'acp_session'),body.apiKey); return json(response,201,{connected:true}); }
