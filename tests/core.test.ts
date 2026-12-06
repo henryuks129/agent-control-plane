@@ -19,29 +19,8 @@ import { startUi } from '../src/cli/ui.js';
 import { ProjectRegistry } from '../src/projects/profiles.js';
 import { validateProjectSettings } from '../src/projects/settings.js';
 import { checkOciDeployment } from '../src/deployment/oci.js';
-import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
-import { GithubAuth, githubAuthConfig } from '../src/auth/github.js';
 
 const exec=promisify(execFile);
-
-test('GitHub auth is configuration-gated and encrypts credentials locally', async () => {
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-github-auth-'));
-  const encryptionKey=Buffer.alloc(32,7).toString('base64');
-  const { Store }=await import('../src/storage/db.js'); const store=new Store(root);
-  try {
-    assert.equal(githubAuthConfig({}),undefined);
-    assert.equal(decryptSecret(encryptSecret('token-value',encryptionKey),encryptionKey),'token-value');
-    const auth=new GithubAuth(store,{clientId:'client-id',clientSecret:'client-secret',callbackUrl:'https://acp.example/auth/github/callback',encryptionKey});
-    const authorization=auth.begin('/app'); const target=new URL(authorization);
-    assert.equal(target.origin,'https://github.com'); assert.equal(target.searchParams.get('scope'),'read:user user:email');
-    assert.ok(target.searchParams.get('state'));
-    assert.throws(()=>auth.begin('https://untrusted.example'));
-    store.saveGithubProject({sessionId:'session-1',repositoryId:'123',fullName:'owner/project',htmlUrl:'https://github.com/owner/project',defaultBranch:'main'});
-    store.saveWorkspaceLibrary({id:'library-1',sessionId:'session-1',name:'Design system',kind:'design',sourceUrl:'https://www.figma.com/file/example'});
-    assert.equal(store.githubProjects('session-1')[0]?.full_name,'owner/project');
-    assert.equal(store.workspaceLibraries('session-1')[0]?.kind,'design');
-  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
-});
 
 const profiles=[
   {id:'fast',provider:'nvidia',model:'fast',capabilities:['coding','reasoning'],maxConcurrent:2,enabled:true,priority:20},

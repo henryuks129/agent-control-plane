@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startUi } from '../src/cli/ui.js';
+import { allowedHostNames, trustedOrigins } from '../src/cli/guard.js';
+import { loadConfig } from '../src/core/config.js';
+
+// acp has no sign-in of its own: each agent signs in through its maker's own
+// tool. These are the routes and settings the old GitHub sign-in used.
+
+test('the old sign-in routes and the pages that needed them are gone', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-no-sign-in-'));
+  const acp = { listTasks: () => [], config: { dataDir, worktreeDir: path.join(dataDir, 'worktrees') } };
+  const server = startUi(acp as any, 0);
+  await new Promise<void>(resolve => server.once('listening', () => resolve()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    for (const gone of ['/auth/github/start', '/auth/github/callback?code=c&state=s', '/api/me', '/api/github/repos', '/api/projects/github', '/api/libraries', '/connect', '/workspace'])
+      assert.equal((await fetch(`${base}${gone}`, { redirect: 'manual' })).status, 404, gone);
+    for (const gone of ['/auth/logout', '/api/credentials/nvidia', '/api/projects/github', '/api/libraries'])
+      assert.equal((await fetch(`${base}${gone}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404, gone);
+    for (const page of ['/', '/app']) assert.doesNotMatch(await (await fetch(`${base}${page}`)).text(), /auth\/github|Connect GitHub|Sign in with GitHub/, page);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('the sign-in callback address no longer widens which hosts and origins acp trusts', () => {
+  const env = { GITHUB_OAUTH_CALLBACK_URL: 'https://login.example.org/auth/github/callback' };
+  assert.equal(allowedHostNames(env, '127.0.0.1').has('login.example.org'), false);
+  assert.equal(trustedOrigins(env).has('https://login.example.org'), false);
+});
+
+test('the NVIDIA key still comes from NVIDIA_API_KEY', () => {
+  const before = process.env.NVIDIA_API_KEY;
+  process.env.NVIDIA_API_KEY = 'nvapi-test-value';
+  try { assert.equal(loadConfig().nvidia.apiKey, 'nvapi-test-value'); }
+  finally { if (before === undefined) delete process.env.NVIDIA_API_KEY; else process.env.NVIDIA_API_KEY = before; }
+});
+
+test('opening the store removes what the old sign-in saved, saved GitHub tokens included', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { Store } = await import('../src/storage/db.js');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-no-sign-in-db-'));
+  const old = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  old.exec(`CREATE TABLE oauth_states (state TEXT PRIMARY KEY);
+    CREATE TABLE user_sessions (id TEXT PRIMARY KEY, access_token_ciphertext TEXT NOT NULL);
+    INSERT INTO user_sessions VALUES ('s-1', 'ciphertext');
+    CREATE TABLE user_credentials (session_id TEXT NOT NULL, secret_ciphertext TEXT NOT NULL);
+    CREATE TABLE github_projects (session_id TEXT NOT NULL);
+    CREATE TABLE workspace_libraries (id TEXT PRIMARY KEY);`);
+  old.close();
+  new Store(dataDir).close();
+  const after = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  try {
+    const left = (after.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('oauth_states','user_sessions','user_credentials','github_projects','workspace_libraries')`).all() as Array<{ name: string }>).map(row => row.name);
+    assert.deepEqual(left, []);
+  } finally { after.close(); fs.rmSync(dataDir, { recursive: true, force: true }); }
+});

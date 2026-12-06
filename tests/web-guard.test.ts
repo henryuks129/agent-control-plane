@@ -67,8 +67,8 @@ test('names the operator configured are served', async () => {
 });
 
 test('allowed names come from the bind address and the configured addresses', () => {
-  const names = allowedHostNames({ GITHUB_OAUTH_CALLBACK_URL: 'https://login.example.org/auth/github/callback' }, 'acp-box');
-  assert.ok(names.has('login.example.org'));
+  const names = allowedHostNames({ ACP_PUBLIC_BASE_URL: 'https://acp.example.org/' }, 'acp-box');
+  assert.ok(names.has('acp.example.org'));
   assert.ok(names.has('acp-box'));
   assert.ok(names.has('localhost'));
   assert.equal(hostRefusal('LOCALHOST:4317', names), undefined);
@@ -87,13 +87,6 @@ test('patch decisions are refused from other websites and from form posts', asyn
     const ok = await send(port, { method: 'POST', path, headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` }, body: '{}' });
     assert.equal(ok.status, 200);
     assert.deepEqual(calls, ['approve']);
-  });
-});
-
-test('signing out and saving keys are refused from other websites', async () => {
-  await withUi({}, async port => {
-    assert.equal((await send(port, { method: 'POST', path: '/auth/logout' })).status, 415);
-    assert.equal((await send(port, { method: 'POST', path: '/api/credentials/nvidia', headers: { 'content-type': 'text/plain' }, body: '{"apiKey":"x"}' })).status, 415);
   });
 });
 
