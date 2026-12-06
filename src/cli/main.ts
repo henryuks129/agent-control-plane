@@ -12,7 +12,11 @@ import { runRunsCommand } from '../providers/runs-cli.js';
 import { runAgentsCommand } from '../providers/cli.js';
 import { runCommand, runInteractive } from '../providers/detect.js';
 import { resolveCommand, usage as commandList } from './command.js';
+import { prepareEnvironment } from '../core/search-path.js';
 
+// Before anything starts an agent: find agents installed where a program
+// started outside a terminal would not look (see search-path.ts).
+prepareEnvironment();
 const VERSION='0.3.1';
 function usage(){console.log(commandList(VERSION))}
 // The typed form (`/memory show`) becomes ACP's own name for the command here,

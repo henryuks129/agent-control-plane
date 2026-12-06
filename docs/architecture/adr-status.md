@@ -33,7 +33,7 @@ How to read this page:
 The biggest finding is structural, not per-ADR: **there are two engines in
 the code, and they do not share a path.**
 
-1. **The task engine** (`acp task …`, `acp start`). It plans a fixed graph
+1. **The task engine** (`acp task …`). It plans a fixed graph
    (research → build → test → review), calls API models through
    `NvidiaClient`, keeps tasks, checkpoints, findings and patches in SQLite,
    runs deterministic checks before an LLM reviewer, and has a
@@ -189,8 +189,8 @@ is working in this area.
   orchestrators; the direction leads with "use every plan you have". The
   wording agrees; the ADR's ordering of the work (§2 before §3) does not say
   which comes first. No question needed.
-- "Supersedes for now" (lines 397-400) defers GitHub OAuth and tenancy, but
-  both are still live code. Q5, Q6.
+- "Supersedes for now" (lines 397-400) defers GitHub OAuth and tenancy.
+  The OAuth code is now removed; tenancy is still live code. Q6.
 
 ## ADR-0008 — Repository, CI, previews and distribution
 
@@ -210,7 +210,7 @@ is working in this area.
 | §7 Issue forms, labels, report form | Not built | No `.github/ISSUE_TEMPLATE/`; no `SECURITY.md` | All; report form is **(UI)** |
 | §8 Git host view | Not built **(UI)** | — | All |
 | §9 Plan limits; patch report | Partly | PR template has the shape | See ADR-0007 items 22, 23 |
-| §9a Optional account | Not built; conflicts | GitHub OAuth sign-in is live in `acp start`: `src/cli/ui.ts:68-86`, `src/auth/github.ts`, tables `src/storage/db.ts:42-47`; test "GitHub auth is configuration-gated and encrypts credentials locally" | Q2, Q5 |
+| §9a Optional account | Not built | The older dashboard's GitHub sign-in was removed with that dashboard; acp has no account of its own | Q2 |
 | §9b One thread for chat and code, no mode switch | Not built **(UI)** | No thread model in `src/`. Agent runner has `ask`/`edit` modes: `src/providers/registry.ts:18` | Q9 (plan-first) |
 | §9b-1 Thread controls on task rows | Not built **(UI)** | Prototype only; test "the thread header holds a status line and no Stop, Resume or Review control" | — |
 | §9c Where plan usage comes from | Not built | — | **usage-tracking** |
@@ -223,7 +223,7 @@ is working in this area.
 | §9j Name | Conflicts | "Agent Control Plane, shortened to ACP" | Q1 |
 | §9k Design skills built in | Mostly built | Detect: `src/design/detect.ts:22`; attach to worktree and exclude from Git: `src/design/skills.ts:144`; check after a run: `src/providers/run.ts:154`; project setting: `src/design/skills.ts:129`; tests in `tests/design.test.ts` | Block approval on findings **(UI)**; pick a style; the task engine's review does not run the design check |
 | §9l Mistake guard | Partly | Matching by path and whole-word keyword, no model call, 2 KB budget: `src/memory/resolve.ts:49-106`; tests "the guard brings in a rule whose keyword appears in the request…", "when rules exceed the budget…" | `check:` commands are shown but never run (`src/memory/resolve.ts:137`); rules are not drafted from failures (the task engine's learning loop writes candidates to SQLite, `src/core/learning.ts:9-20`, not to `.acp/` proposals); no match counts |
-| §9m One server for web, desktop, terminal | Not built | `acp start` serves the older dashboard (`src/cli/ui.ts:57`); `acp run` does not talk to a server | Q11 |
+| §9m One server for web, desktop, terminal | Partly built | `acp start` serves the web app and its API (`src/cli/ui.ts`, `src/app/api.ts`); `acp run` does not talk to a server | Q11 |
 | §9n Permission modes, fork, side chat, visual replies, secret card, cheap model, scenarios, outside agents | Mostly not built | Outside agents can use memory through MCP (built). Two of three permission modes exist as `ask`/`edit` | Rest; most are **(UI)** |
 | §10 Build order | See below | — | — |
 
@@ -234,7 +234,7 @@ is working in this area.
 | 1 | Memory core | Mostly built (gaps in §9g, §9l rows) |
 | 2 | acp MCP server | Partly built (memory and checkpoints; no hand-off; not auto-attached) |
 | 3 | Agent runtime | Partly built (one request per run; no threads, no task list, no approvals, no usage) |
-| 4 | Web app **(UI)** | Not built; prototypes in `design-library/candidates/app/` |
+| 4 | Web app **(UI)** | Built in `web/`, served by `acp start`; design in `design-library/candidates/app-v3/` |
 | 5 | Terminal (same threads) | Not built (today's CLI has no threads) |
 | 6 | Desktop app **(UI)** | Not built |
 | 7 | Thread extras **(UI)** | Not built |
@@ -257,13 +257,13 @@ flowchart TD
   subgraph clients[Clients]
     cli["acp CLI<br/>one-word commands<br/>src/cli/command.ts"]:::built
     mcpc["Outside agents over MCP<br/>src/mcp/server.ts"]:::built
-    oldui["acp start: older dashboard<br/>+ GitHub OAuth<br/>src/cli/ui.ts"]:::partly
-    webapp["Web app / desktop app<br/>one server, threads"]:::planned
+    webapp["Web app (acp start)<br/>web/ + src/app/api.ts"]:::built
+    desktop["Desktop app<br/>same app, native window"]:::planned
   end
 
   user --> cli
-  user --> oldui
-  user -.-> webapp
+  user --> webapp
+  user -.-> desktop
 
   subgraph runner[Agent runner: acp run]
     detect["Find agents and sign-in<br/>src/providers/detect.ts"]:::built
@@ -289,7 +289,7 @@ flowchart TD
   end
 
   cli -. "hidden commands" .-> planner
-  oldui --> patch
+  cli --> patch
   planner --> router --> api
   planner --> ctx --> wt2 --> api --> det --> llm --> patch
 
@@ -333,8 +333,8 @@ In words:
 
 - **Clients.** The `acp` command is the only finished client. Its
   everyday words run the agent runner, memory and skills commands. `acp
-  start` still serves the older dashboard, which uses the task engine and
-  offers GitHub sign-in. The MCP server lets any agent read memory and write
+  start` serves the web app: threads, review and approval, agents, usage
+  and memory, over sessions. The MCP server lets any agent read memory and write
   checkpoints and rule proposals.
 - **Orchestrator.** There is no orchestrator in the ADR-0007 sense. The
   task engine's `Orchestrator` class (`src/agents/orchestrator.ts:24`)
@@ -392,8 +392,8 @@ Henry to agree the design.
 | 26 | Command sandbox | 0007 §9 | 13 | — | |
 | 27 | Optional account, remote, phone | 0008 §9a, §10.8 | 22 | — | (UI) |
 
-Housekeeping that needs a decision first: remove or keep the GitHub OAuth
-and tenancy code (Q5, Q6); update `docs/product/acp-v0.6.md` (ADR-0007
+Housekeeping that needs a decision first: remove or keep the tenancy code
+(Q6); update `docs/product/acp-v0.6.md` (ADR-0007
 item 10); reword ADRs per Q1–Q4.
 
 ## Open questions for Henry
@@ -419,10 +419,8 @@ Each question names what it blocks. None is decided here.
 - **Q4 — Default models.** ADR-0006 lists different reviewer and
   researcher models than `src/core/config.ts:41-43`, which uses one model
   for all three roles. Which is right: update the ADR, or the defaults?
-- **Q5 — GitHub sign-in.** ADR-0007 defers GitHub OAuth and ADR-0008 §8
-  says no "Sign in with GitHub", but `acp start` still offers it
-  (`src/cli/ui.ts:68-86`). Remove it now, hide it, or keep it until the web
-  app replaces the dashboard?
+- **Q5 — GitHub sign-in.** Settled: removed together with the older
+  dashboard that offered it.
 - **Q6 — Organizations and tenancy.** Tables and contracts for
   organizations, memberships, audit and usage (`src/storage/db.ts:35-41`,
   `src/storage/contracts.ts`) are kept but unused outside tests. Remove, or

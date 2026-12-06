@@ -1,7 +1,7 @@
 # ACP OCI non-production deployment profile
 
-This profile packages the ACP dashboard/API for OCI. It deliberately does not
-provision resources, connect to OCI, accept credentials, or make the dashboard
+This profile packages acp's web app and API for OCI. It deliberately does not
+provision resources, connect to OCI, accept credentials, or make the app
 public. Authentication arrives in v0.6-4, so place the service behind a private
 network boundary or an operator-only access gateway.
 

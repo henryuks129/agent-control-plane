@@ -30,9 +30,36 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run web:build
       - run: npm test
       # AGENTS.md and CLAUDE.md must match .acp/ (and must not be edited by hand).
       - run: node dist/src/cli/main.js sync --check
+
+  # The same checks on every OS and architecture acp supports. Separate from
+  # `check`, so the required check's name does not change.
+  platforms:
+    name: Tests on ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux arm64, runner: ubuntu-24.04-arm }
+          - { name: macOS arm64, runner: macos-15 }
+          - { name: macOS x64, runner: macos-15-intel }
+          - { name: Windows x64, runner: windows-2025 }
+          - { name: Windows arm64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
 
   docker:
     name: Docker image starts and is healthy
