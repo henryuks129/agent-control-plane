@@ -19,29 +19,8 @@ import { startUi } from '../src/cli/ui.js';
 import { ProjectRegistry } from '../src/projects/profiles.js';
 import { validateProjectSettings } from '../src/projects/settings.js';
 import { checkOciDeployment } from '../src/deployment/oci.js';
-import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
-import { GithubAuth, githubAuthConfig } from '../src/auth/github.js';
 
 const exec=promisify(execFile);
-
-test('GitHub auth is configuration-gated and encrypts credentials locally', async () => {
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'acp-github-auth-'));
-  const encryptionKey=Buffer.alloc(32,7).toString('base64');
-  const { Store }=await import('../src/storage/db.js'); const store=new Store(root);
-  try {
-    assert.equal(githubAuthConfig({}),undefined);
-    assert.equal(decryptSecret(encryptSecret('token-value',encryptionKey),encryptionKey),'token-value');
-    const auth=new GithubAuth(store,{clientId:'client-id',clientSecret:'client-secret',callbackUrl:'https://acp.example/auth/github/callback',encryptionKey});
-    const authorization=auth.begin('/app'); const target=new URL(authorization);
-    assert.equal(target.origin,'https://github.com'); assert.equal(target.searchParams.get('scope'),'read:user user:email');
-    assert.ok(target.searchParams.get('state'));
-    assert.throws(()=>auth.begin('https://untrusted.example'));
-    store.saveGithubProject({sessionId:'session-1',repositoryId:'123',fullName:'owner/project',htmlUrl:'https://github.com/owner/project',defaultBranch:'main'});
-    store.saveWorkspaceLibrary({id:'library-1',sessionId:'session-1',name:'Design system',kind:'design',sourceUrl:'https://www.figma.com/file/example'});
-    assert.equal(store.githubProjects('session-1')[0]?.full_name,'owner/project');
-    assert.equal(store.workspaceLibraries('session-1')[0]?.kind,'design');
-  } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
-});
 
 const profiles=[
   {id:'fast',provider:'nvidia',model:'fast',capabilities:['coding','reasoning'],maxConcurrent:2,enabled:true,priority:20},
@@ -362,32 +341,29 @@ test('external review adapter is opt-in and records command evidence', async () 
   assert.equal(enabled.passed,true); assert.equal(enabled.evidence[0].ok,true);
 });
 
-test('local dashboard exposes patch approval endpoints when local binding is permitted', async () => {
-  const calls:string[]=[];
-  const acp={
-    listTasks:()=>[{id:'TASK-UI',status:'checkpointed',updated_at:'now'}],store:{learning:()=>[]},
-    taskProgress:()=>({taskId:'TASK-UI',completed:[],ready:['TASK-UI-build'],nodes:[]}),patches:()=>[{id:'PATCH-1'}],
-    taskGraph:()=>({taskId:'TASK-UI',nodes:[{id:'TASK-UI-build',title:'Build',role:'builder',dependsOn:[],status:'ready'}]}),
-    taskHistory:()=>({artifacts:[],findings:[],learning:[],upgrades:[]}),artifactPreview:()=>({previewType:'text',text:'safe preview'}),
-    validatePatch:async()=>{calls.push('validate');return {valid:true};},approvePatch:()=>{calls.push('approve');return {status:'approved'};},applyPatch:async()=>{calls.push('apply');return {status:'applied'};}
-  };
-  const server=startUi(acp as any,0);
+test('acp ui serves only the web app, its APIs and a health check', async () => {
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-ui-'));
+  const server=startUi({config:{dataDir,worktreeDir:path.join(dataDir,'worktrees')}} as any,0);
   const started=await new Promise<boolean>(resolve=>{server.once('listening',()=>resolve(true));server.once('error',()=>resolve(false));});
   if(!started) return;
   const address=server.address() as {port:number}; const base=`http://127.0.0.1:${address.port}`;
   try {
-    const root=await fetch(`${base}/`);
-    assert.match(root.headers.get('content-type')??'',/charset=utf-8/);
-    assert.match(await root.text(),/ACP · Agent Control Plane/);
-    const app=await fetch(`${base}/app`);
-    assert.match(await app.text(),/Decision brief/);
+    // Every page path is the web app: built, it is web/dist/index.html; not
+    // built yet, a page that says how to build it. Never one in place of the other.
+    for (const page of ['/','/app','/threads/s-1']) {
+      const root=await fetch(`${base}${page}`);
+      assert.match(root.headers.get('content-type')??'',/text\/html; charset=utf-8/);
+      const html=await root.text();
+      if (fs.existsSync(path.join(process.cwd(),'web','dist','index.html'))) assert.match(html,/<div id="root">/);
+      else assert.match(html,/npm run web:build/);
+    }
     assert.deepEqual(await (await fetch(`${base}/healthz`)).json(),{status:'ok'});
-    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches`)).json() as any[])[0].id,'PATCH-1');
-    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/graph`)).json() as any).nodes[0].status,'ready');
-    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/history`)).json() as any).artifacts.length,0);
-    assert.equal((await (await fetch(`${base}/api/tasks/TASK-UI/patches/PATCH-1/validate`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).json() as any).valid,true);
-    assert.deepEqual(calls,['validate']);
-  } finally { await new Promise<void>(resolve=>server.close(()=>resolve())); }
+    // The removed pages' own routes are gone, not answered by the page.
+    for (const gone of ['/api/dashboard','/api/tasks/TASK-1/patches','/api/me','/api/github/repos','/api/projects/github','/api/libraries','/auth/github/start'])
+      assert.equal((await fetch(`${base}${gone}`)).status,404,gone);
+    for (const gone of ['/api/credentials/nvidia','/api/tasks/TASK-1/patches/P/approve','/auth/logout'])
+      assert.equal((await fetch(`${base}${gone}`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,404,gone);
+  } finally { await new Promise<void>(resolve=>server.close(()=>resolve())); fs.rmSync(dataDir,{recursive:true,force:true}); }
 });
 
 test('learning and upgrade lifecycle rejects invalid transitions', async () => {

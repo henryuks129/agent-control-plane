@@ -16,7 +16,7 @@ import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
-import { newAgentSessionId, readAgentLine, sessionTurnArgs } from './agents.js';
+import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
 import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
@@ -29,6 +29,61 @@ export function outputFile(dataDir: string, sessionId: string): string {
 function append(file: string, text: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, text);
+}
+
+/**
+ * The same turn as structured events, one JSON object per line, beside the
+ * readable log. The app streams these: the log stays the person's terminal
+ * view, and nothing has to guess which of its lines was a command.
+ */
+export function eventsFile(dataDir: string, sessionId: string): string {
+  return path.join(dataDir, 'sessions', sessionId, 'events.jsonl');
+}
+
+export interface SessionEvent {
+  /** The event's place in the session's log, from 1. */
+  seq: number;
+  turn: number;
+  kind: 'request' | 'message' | 'action' | 'error' | 'status';
+  text: string;
+  at: string;
+  status?: SessionStatus;
+}
+
+/** Events after `afterSeq`, in order. A torn last line (still being written) is left for the next read. */
+export function readEvents(dataDir: string, sessionId: string, afterSeq: number): SessionEvent[] {
+  let text: string;
+  try { text = fs.readFileSync(eventsFile(dataDir, sessionId), 'utf8'); } catch { return []; }
+  const events: SessionEvent[] = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try {
+      const event = JSON.parse(line) as SessionEvent;
+      if (event.seq > afterSeq) events.push(event);
+    } catch { /* a line still being written */ }
+  }
+  return events;
+}
+
+/** Appends events for one turn. Only one worker runs a session's turn at a time, so it owns the numbering. */
+function eventWriter(dataDir: string, sessionId: string, turn: number) {
+  const file = eventsFile(dataDir, sessionId);
+  let seq = readEvents(dataDir, sessionId, 0).at(-1)?.seq ?? 0;
+  // A worker that died mid-write leaves a torn last line. End it, so the next
+  // event is a line of its own; readEvents skips the torn one.
+  try {
+    const size = fs.statSync(file).size;
+    if (size > 0) {
+      const last = Buffer.alloc(1);
+      const handle = fs.openSync(file, 'r');
+      try { fs.readSync(handle, last, 0, 1, size - 1); } finally { fs.closeSync(handle); }
+      if (last[0] !== 0x0a) fs.appendFileSync(file, '\n');
+    }
+  } catch { /* no log yet */ }
+  return (kind: SessionEvent['kind'], text: string, status?: SessionStatus) => {
+    const event: SessionEvent = { seq: ++seq, turn, kind, text, at: new Date().toISOString(), ...(status ? { status } : {}) };
+    append(file, `${JSON.stringify(event)}\n`);
+  };
 }
 
 /**
@@ -49,9 +104,9 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   const wanted = isDesign ? selectSkills(availableSkills(session.project), request, loadDesignSetting(session.project)) : [];
   const { attached } = await attachSkills(session.worktree, wanted);
   const note = skillsNote(wanted.filter(skill => attached.includes(skill.name)));
-  // A conversation started again after the first one failed to begin still
-  // needs to know what was asked before.
-  const history = earlier.length ? `# Earlier requests in this session\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
+  // A conversation started again (the first failed to begin, or the thread
+  // moved to another agent) still needs to know what was asked before.
+  const history = earlier.length ? `# Earlier requests in this session\nTheir work so far is already in this worktree.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
   return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
 }
 
@@ -76,13 +131,21 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     const turn = turns.at(-1)!;
     if (turn.endedAt) return;
     const log = outputFile(where.dataDir, sessionId);
-    append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
+    let emit: ReturnType<typeof eventWriter> | undefined;
 
     try {
-      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, deps);
+      emit = eventWriter(where.dataDir, sessionId, turn.n);
+      append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
+      emit('request', turn.request);
+      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, deps);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      append(log, `\n· needs you: ${reason}\n`);
+      // The logs are best effort here: the session must be marked even when
+      // they cannot be written (a full disk, a removed folder).
+      try {
+        append(log, `\n· needs you: ${reason}\n`);
+        emit?.('status', `needs you: ${reason}`, 'needs you');
+      } catch { /* recorded below regardless */ }
       store.needsYou(sessionId, reason);
     }
   } finally {
@@ -90,7 +153,7 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
   }
 }
 
-async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, deps: { run: CommandRunner }) {
+async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, emit: ReturnType<typeof eventWriter>, deps: { run: CommandRunner }) {
   const agent = agentById(session.agent)!;
   // No conversation yet: this turn starts one. Claude Code takes an ID chosen
   // here; it is recorded once the turn shows the conversation exists.
@@ -101,16 +164,32 @@ async function work(store: SessionStore, session: Session, n: number, request: s
 
   let reported = session.agentSessionId;
   let lastMessage = '';
+  let latest = '';
   let pending = '';
+  // A failure inside the output handler would happen outside this function's
+  // await. It is kept and thrown once the agent has ended, so the turn is
+  // marked as needing the person instead of staying "working".
+  let readFailure: { error: unknown } | undefined;
   const read = (line: string) => {
-    const event = readAgentLine(session.agent, line);
-    if (event.sessionId && event.sessionId !== reported) {
-      reported = event.sessionId;
-      store.setAgentSessionId(session.id, event.sessionId);
-    }
-    if (event.text !== undefined) {
-      append(log, `${event.text}\n`);
-      if (event.kind === 'message') lastMessage = session.agent === 'claude' ? `${lastMessage}\n${event.text}` : event.text;
+    for (const event of readAgentEvents(session.agent, line)) {
+      // Claude Code's ID is the one ACP chose; it is recorded only once a turn
+      // has gone through (below), even though its first event repeats it.
+      if (event.sessionId && session.agent !== 'claude' && event.sessionId !== reported) {
+        reported = event.sessionId;
+        store.setAgentSessionId(session.id, event.sessionId);
+      }
+      // Claude Code reports a failure as a message and again as the turn's result: show it once.
+      if (event.kind === 'error' && event.text === `error: ${latest}`) continue;
+      if (event.text !== undefined) {
+        append(log, `${event.text}\n`);
+        emit(event.kind ?? 'message', event.text);
+        if (event.kind === 'message') {
+          latest = event.text;
+          // Claude Code's turn is several messages between tool calls; the
+          // checkpoint keeps all of them, as a summary would.
+          lastMessage = session.agent === 'claude' && lastMessage ? `${lastMessage}\n${event.text}` : event.text;
+        }
+      }
     }
   };
 
@@ -121,11 +200,17 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     // Pieces of output do not end on line breaks, so the last part of each
     // piece waits for the rest of its line.
     onStdout: chunk => {
-      const lines = (pending + chunk).split('\n');
-      pending = lines.pop()!;
-      lines.forEach(read);
+      if (readFailure) return;
+      try {
+        const lines = (pending + chunk).split('\n');
+        pending = lines.pop()!;
+        lines.forEach(read);
+      } catch (error) {
+        readFailure = { error };
+      }
     },
   });
+  if (readFailure) throw readFailure.error;
   if (pending) read(pending);
 
   let status: Exclude<SessionStatus, 'working'> = 'done';
@@ -170,6 +255,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };
-  store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  // Written before the turn is marked ended: once it is, a follow-up may
+  // start a new worker, which numbers its events from the end of this log.
   append(log, `\n· ${status}${reason ? `: ${reason}` : ''}\n`);
+  emit('status', `${status}${reason ? `: ${reason}` : ''}`, status);
+  store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
 }

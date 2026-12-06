@@ -49,6 +49,8 @@ export interface Turn {
   endedAt?: string;
   exitCode?: number | null;
   outcome?: SessionStatus;
+  /** The agent that ran this turn; a thread can move to another agent between turns. Unknown for turns recorded before that. */
+  agent?: AgentId;
 }
 
 export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
@@ -74,6 +76,12 @@ export class SessionStore {
         PRIMARY KEY(session_id, n)
       );
     `);
+    // Added later; older rows leave it empty.
+    const turnColumns = this.db.prepare('PRAGMA table_info(session_turns)').all() as Array<{ name: string }>;
+    if (!turnColumns.some(column => column.name === 'agent')) {
+      // The worker and the server open this file at the same time; the other one may have added it first.
+      try { this.db.exec('ALTER TABLE session_turns ADD COLUMN agent TEXT'); } catch (error) { if (!/duplicate column/i.test(String(error))) throw error; }
+    }
   }
 
   close() { this.db.close(); }
@@ -110,22 +118,36 @@ export class SessionStore {
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'working',?,?)`).run(
         session.id, session.name, session.project, session.agent, session.model ?? null, session.mode, JSON.stringify(session.files),
         session.timeoutMinutes ?? null, session.worktree, session.branch, session.base, session.agentSessionId ?? null, now, now);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at) VALUES(?,1,?,?)').run(session.id, request, now);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,1,?,?,?)').run(session.id, request, now, session.agent);
       return this.get(session.id)!;
     });
   }
 
-  /** Records a follow-up and marks the session working. */
-  openTurn(id: string, request: string, limit: number): Session {
+  /**
+   * Records a follow-up and marks the session working. With `agent`, the
+   * session moves to that agent, which starts a conversation of its own:
+   * the other agent's conversation ID means nothing to it.
+   */
+  openTurn(id: string, request: string, limit: number, agent?: { agent: AgentId; model?: string }): Session {
     const now = new Date().toISOString();
     return this.locked(() => {
       const session = this.get(id);
       if (!session) throw new Error(`No session "${id}".`);
       if (session.status === 'working') throw new Error(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
       this.checkRoom(limit, id);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at) VALUES(?,?,?,?)').run(id, session.turns + 1, request, now);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,?,?,?,?)').run(id, session.turns + 1, request, now, agent?.agent ?? session.agent);
       this.db.prepare("UPDATE sessions SET status='working',reason=NULL,pid=NULL,updated_at=? WHERE id=?").run(now, id);
+      if (agent) this.db.prepare('UPDATE sessions SET agent=?,model=?,agent_session_id=NULL WHERE id=?').run(agent.agent, agent.model ?? null, id);
       return this.get(id)!;
+    });
+  }
+
+  /** Takes back a turn opened by `openTurn` that never started, leaving the session as `before`. */
+  cancelTurn(before: Session) {
+    this.locked(() => {
+      this.db.prepare('DELETE FROM session_turns WHERE session_id=? AND n=?').run(before.id, before.turns + 1);
+      this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,agent_session_id=?,updated_at=? WHERE id=?')
+        .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? null, before.updatedAt, before.id);
     });
   }
 
@@ -165,6 +187,7 @@ export class SessionStore {
       endedAt: row.ended_at ?? undefined,
       exitCode: row.ended_at ? row.exit_code : undefined,
       outcome: row.outcome ?? undefined,
+      agent: row.agent ?? undefined,
     }));
   }
 
