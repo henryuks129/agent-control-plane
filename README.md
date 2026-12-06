@@ -87,6 +87,7 @@ From source (Node.js 22.15+ (or 23.10+ for Node 23)):
 npm install
 npm run build
 npm run web:build
+npm run web:build
 npm link        # once: makes the `acp` command available everywhere
 acp doctor
 acp start       # the web app, at http://127.0.0.1:4317

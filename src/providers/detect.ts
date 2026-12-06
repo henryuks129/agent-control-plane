@@ -159,5 +159,5 @@ export async function listAgents(run: CommandRunner): Promise<AgentStatus[]> {
 export function agentEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   // Matched without case: Windows keeps the casing a variable was set with
   // but finds it under any casing.
-  return Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== 'ACP_API_TOKEN'));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !['ACP_API_TOKEN', 'ACP_DESKTOP_INSTANCE'].includes(name.toUpperCase())));
 }
