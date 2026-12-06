@@ -5,7 +5,7 @@ import { GithubAuth } from '../auth/github.js';
 import { UserCredentials } from '../auth/credentials.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { rpcSession } from '../usage/probes.js';
-import { createSessionsApi } from '../sessions/api.js';
+import { apiToken, createSessionsApi } from '../sessions/api.js';
 import { realSessionDeps } from '../sessions/process.js';
 import { allowedHostNames, hostRefusal, trustedOrigins, writeRefusal } from './guard.js';
 
@@ -65,7 +65,7 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1', env
   const origins=trustedOrigins(env);
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),origins);}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token:apiToken(where.dataDir,env),trusted:origins});}return sessions(request,response,url);};
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
     try {
@@ -115,8 +115,11 @@ export function startUi(acp: Orchestrator, port: number, host = '127.0.0.1', env
         if (action === 'approve') return json(response, 200, acp.approvePatch(taskId, patchId));
         if (action === 'apply') return json(response, 200, await acp.applyPatch(taskId, patchId));
       }
-      // Stored readings only, so a page can poll it; `?refresh=1` asks the agents first.
-      if (url.pathname === '/api/usage' && request.method === 'GET') { if (url.searchParams.get('refresh') === '1') await refreshUsage({ dataDir: acp.config.dataDir }, { rpc: rpcSession, now: () => new Date() }); return json(response, 200, usageReport({ dataDir: acp.config.dataDir })); }
+      // GET reads stored readings only, so a page can poll it. Asking the
+      // agents starts Codex and writes, so it is a POST and passes the write guard above.
+      // Its write waits only briefly for a lock: this thread serves every other request too.
+      if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({ dataDir: acp.config.dataDir }));
+      if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({ dataDir: acp.config.dataDir, lockWaitMs: 0 }, { rpc: rpcSession, now: () => new Date() }); return json(response, 200, usageReport({ dataDir: acp.config.dataDir })); }
       if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
       if (url.pathname === '/app') {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
