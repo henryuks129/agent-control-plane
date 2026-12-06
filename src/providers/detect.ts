@@ -96,7 +96,8 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -133,7 +134,8 @@ export const interactiveRunner = (plan: typeof launchFor = launchFor): Interacti
       resolve({ code: null, missing: false, refused: error instanceof Error ? error.message : String(error) });
       return;
     }
-    const child = spawn(launch.file, launch.args, { stdio: 'inherit', windowsVerbatimArguments: launch.windowsVerbatimArguments });
+    const child = spawn(launch.file, launch.args, { stdio: 'inherit', env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments });
+
     child.on('error', error => resolve({ code: null, missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => resolve({ code, missing: false }));
   });
@@ -181,4 +183,15 @@ export async function agentStatus(agent: AgentDefinition, run: CommandRunner): P
 export async function listAgents(run: CommandRunner): Promise<AgentStatus[]> {
   // The tools are independent, so ask them all at once.
   return Promise.all(AGENTS.map(agent => agentStatus(agent, run)));
+}
+
+/**
+ * The environment an agent is started with: ACP's own, without
+ * ACP_API_TOKEN, which is for the person's tools and would let an agent
+ * drive the sessions API.
+ */
+export function agentEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  // Matched without case: Windows keeps the casing a variable was set with
+  // but finds it under any casing.
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !['ACP_API_TOKEN', 'ACP_DESKTOP_INSTANCE'].includes(name.toUpperCase())));
 }

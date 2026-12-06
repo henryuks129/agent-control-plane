@@ -182,3 +182,19 @@ the other agents.
   individual actions while an agent works.
 - Orchestrators that hand tasks to other agents.
 - Plan usage and limits.
+
+### Upgrading while sessions are running
+
+Stop every older ACP server, CLI worker and agent before upgrading or sharing
+one data folder with a newer build. Older executables do not enforce the new
+stop and process-group ownership rules. The current build retains worker IDs
+independently of session status and refuses a follow-up while that worker group
+is alive, including when an older writer marks the turn finished. It cannot
+recover worker IDs already erased before the upgrade, or make an older
+executable honor the new rules.
+
+If API-token publication reports a lock, retry after the other ACP finishes.
+After a crash, remove the api-token.lock folder only once all ACP instances
+using that data folder have stopped. A waiting publisher never steals a lock.
+
+On Windows, ACP awaits taskkill /T /F and confirms the worker PID exited; it relies on taskkill for descendants rather than independently enumerating them. The process-group verification described above applies to macOS and Linux. A missing worker PID never becomes proof of exit merely because time has elapsed.
