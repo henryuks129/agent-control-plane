@@ -37,7 +37,7 @@ create a file called `.env` next to `compose.yaml`:
 | `ACP_REQUEST_TIMEOUT_MS` | How long to wait for a model | `45000` |
 | `CODERABBIT_ENABLED` | Use CodeRabbit in review | `false` |
 | `ACP_ALLOWED_HOSTS` | Extra names ACP answers to, comma-separated, for example the name you reach it by on a private network. `localhost` and any numeric address always work | empty |
-| `ACP_PUBLIC_BASE_URL` | The address people open when ACP is behind a proxy, for example `https://acp.example.com`. Changes made from pages on it are accepted even when the proxy rewrites the Host. The Host the proxy sends must still be allowed: a numeric address such as `127.0.0.1` always is, and a name such as `acp` (a Compose service) must be added to `ACP_ALLOWED_HOSTS`. A proxy that keeps the public Host needs neither | empty |
+| `ACP_PUBLIC_BASE_URL` | The address people open when ACP is behind a proxy, for example `https://acp.example.com`. Changes made from pages on it are accepted even when the proxy rewrites the Host. The Host the proxy sends must still be allowed: a numeric address such as `127.0.0.1` always is, and a name such as `acp` (a Compose service) must be added to `ACP_ALLOWED_HOSTS`. A proxy that keeps the public Host sends that name, such as `acp.example.com`, so it must be allowed too: setting this to the public address allows it, or add the name to `ACP_ALLOWED_HOSTS` | empty |
 
 Then restart: `docker compose up -d`.
 
