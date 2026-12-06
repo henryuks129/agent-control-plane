@@ -903,3 +903,13 @@ test('a thrown worker turn writes its own failure checkpoint instead of retainin
 test('desktop instance identity is not inherited by agent processes', () => {
  assert.deepEqual(agentEnv({PATH: '/bin', ACP_DESKTOP_INSTANCE: 'private-desktop-instance', Acp_Desktop_Instance: 'mixed-case'}), {PATH: '/bin'});
 });
+
+test('a Claude follow-up without a native session ID warns that only prior requests are restored', async()=>{
+ const project=tempProject();const {deps}=fakeDeps(fakeAgents().run);
+ const session=await startSession(where(project),{agent:'codex',request:'first',name:'interrupted',mode:'ask'},deps);
+ const store=new SessionStore(project.dataDir);store.needsYou(session.id,'interrupted',1);store.close();
+ const db=new DatabaseSync(path.join(project.dataDir,'acp.sqlite'));db.prepare("UPDATE sessions SET agent='claude' WHERE id=?").run(session.id);db.close();
+ const result=await runSessionsCommand('sessions:send',['interrupted','continue'],where(project),{...deps,write:()=>{}});
+ assert.match(result.output,/new Claude.*conversation|Claude.*new conversation/);
+ assert.match(result.output,/earlier requests/);
+});

@@ -130,7 +130,9 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     if (!ref || !message) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await sendFollowUp(where, ref, message, deps);
     if (session.status === 'needs you') return { output: notStarted(session), exitCode: 1 };
-    return { output: `Sent to ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
+    const recovery = session.agent === 'claude' && !session.agentSessionId && session.turns > 1
+      ? 'A new Claude conversation will start with the earlier requests and ACP memory; the earlier replies are not restored.\n' : '';
+    return { output: `${recovery}Sent to ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
   }
 
   if (command === 'sessions:follow') {
