@@ -14,14 +14,14 @@ export interface UsageDeps { rpc: RpcSession; now: () => Date }
 export interface AgentUsage { id: string; name: string; readings: UsageReading[]; capacity: Capacity }
 export interface UsageReport { checkedAt: string; agents: AgentUsage[] }
 
-export async function refreshUsage(where: { dataDir: string; codexHome?: string }, deps: UsageDeps): Promise<UsageReading[]> {
+export async function refreshUsage(where: { dataDir: string; codexHome?: string; lockWaitMs?: number }, deps: UsageDeps): Promise<UsageReading[]> {
   // Claude Code has no command that reports its plan; its readings arrive
   // through the status line (`acp usage --statusline`). OpenCode reports no
   // plan limits at all. So only Codex is asked here.
   let codex = await probeCodex(deps);
   if (!codex.length) codex = readCodexLog(where.codexHome ?? defaultCodexHome());
   // The ledger stores a log reading it already holds only once.
-  const ledger = new UsageLedger(where.dataDir, deps.now);
+  const ledger = new UsageLedger(where.dataDir, deps.now, { lockWaitMs: where.lockWaitMs });
   try {
     ledger.save(codex);
   } finally {
@@ -32,7 +32,7 @@ export async function refreshUsage(where: { dataDir: string; codexHome?: string 
 
 export function usageReport(where: { dataDir: string; now?: Date }): UsageReport {
   const now = where.now ?? new Date();
-  const ledger = new UsageLedger(where.dataDir, () => now);
+  const ledger = new UsageLedger(where.dataDir, () => now, { mode: 'read' });
   try {
     return {
       checkedAt: now.toISOString(),
@@ -53,7 +53,7 @@ export function usageReport(where: { dataDir: string; now?: Date }): UsageReport
  */
 export function remainingCapacity(agentId: string, where: { dataDir: string; now?: Date }): Capacity {
   const now = where.now ?? new Date();
-  const ledger = new UsageLedger(where.dataDir, () => now);
+  const ledger = new UsageLedger(where.dataDir, () => now, { mode: 'read' });
   try {
     return capacityFrom(agentId, ledger.latest(agentId), now);
   } finally {
