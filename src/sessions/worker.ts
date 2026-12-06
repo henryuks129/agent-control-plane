@@ -66,7 +66,17 @@ async function gitState(session: Session): Promise<{ changed: string[]; commits:
   }
 }
 
-export async function runTurn(where: { dataDir: string }, sessionId: string, deps: { run: CommandRunner }): Promise<void> {
+export interface TurnDeps {
+  run: CommandRunner;
+  /**
+   * Resolves true once the agent and anything it started have exited, false
+   * when that cannot be confirmed. Without it the agent's own exit is taken
+   * as the end.
+   */
+  settle?: () => Promise<boolean>;
+}
+
+export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps): Promise<void> {
   const store = new SessionStore(where.dataDir);
   try {
     const session = store.get(sessionId);
@@ -75,6 +85,9 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     const turns = store.turns(sessionId);
     const turn = turns.at(-1)!;
     if (turn.endedAt) return;
+    // A stop asked for before this worker got going: end the turn without
+    // starting the agent.
+    if (session.stopping === turn.n) { store.stop(sessionId, turn.n); return; }
     const log = outputFile(where.dataDir, sessionId);
     append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
 
@@ -82,15 +95,20 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
       await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, deps);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      append(log, `\n· needs you: ${reason}\n`);
-      store.needsYou(sessionId, reason);
+      if (store.turnOpen(sessionId, turn.n)) {
+        if (deps.settle && !(await deps.settle())) return;
+        const state = await gitState(session);
+        const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
+        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
+        if (ended) append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
+      }
     }
   } finally {
     store.close();
   }
 }
 
-async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, deps: { run: CommandRunner }) {
+async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, deps: TurnDeps) {
   const agent = agentById(session.agent)!;
   // No conversation yet: this turn starts one. Claude Code takes an ID chosen
   // here; it is recorded once the turn shows the conversation exists.
@@ -104,7 +122,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   let pending = '';
   const read = (line: string) => {
     const event = readAgentLine(session.agent, line);
-    if (event.sessionId && event.sessionId !== reported) {
+    // A turn that was stopped no longer speaks for the session.
+    if (event.sessionId && event.sessionId !== reported && store.turnOpen(session.id, n)) {
       reported = event.sessionId;
       store.setAgentSessionId(session.id, event.sessionId);
     }
@@ -113,6 +132,11 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       if (event.kind === 'message') lastMessage = session.agent === 'claude' ? `${lastMessage}\n${event.text}` : event.text;
     }
   };
+
+  // Building the prompt takes a moment; a stop asked for meanwhile means the
+  // agent is not started at all.
+  if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
+  if (!store.turnOpen(session.id, n)) return;
 
   const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
     cwd: session.worktree,
@@ -127,6 +151,16 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     },
   });
   if (pending) read(pending);
+
+  // After a time-out, or when the agent left something running, the turn is
+  // not over until all of it has exited: until then it may still change the
+  // worktree. If that cannot be confirmed the session stays working, and
+  // the next check (acp sessions, acp follow) sees whether the worker's
+  // process group is still alive.
+  if (deps.settle && !(await deps.settle())) {
+    append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
+    return;
+  }
 
   let status: Exclude<SessionStatus, 'working'> = 'done';
   let reason: string | undefined;
@@ -143,13 +177,11 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       : `${agent.name} exited with code ${result.code}`;
   }
   // Claude Code's conversation exists once a turn has gone through.
-  if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId) store.setAgentSessionId(session.id, chosenId);
+  if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
   const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : session.agentSessionId) : reported;
 
-  // Stopped while the agent was finishing: the stop stands, and the
-  // checkpoint says so.
-  if (store.get(session.id)?.status === 'stopped') { status = 'stopped'; reason = undefined; }
-
+  // Asked to stop while the agent was finishing: finishTurn ends the turn as
+  // stopped. If the stop already ended it, finishTurn changes nothing.
   const { changed, commits } = await gitState(session);
   const goal = earlier[0] ?? request;
   const checkpoint: SessionCheckpoint = {
@@ -170,6 +202,6 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };
-  store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
-  append(log, `\n· ${status}${reason ? `: ${reason}` : ''}\n`);
+  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  if (ended) append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
 }
