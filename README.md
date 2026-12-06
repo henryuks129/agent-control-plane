@@ -3,7 +3,8 @@
 **All your coding agents. One memory.**
 
 ACP is a free, open-source workspace for the coding agents you already use:
-Claude Code, Codex, Antigravity, and free or local models through OpenCode.
+Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot CLI, OpenCode and
+more, including free or local models.
 They share one memory, work in parallel in their own Git worktrees, and hand
 off to each other without losing the thread. Nothing in your project changes
 until you approve it.
@@ -11,22 +12,25 @@ until you approve it.
 Website: <https://henryuks129.github.io/agent-control-plane/> ·
 License: [MIT](LICENSE)
 
-> **Status: in development.** Working today, from the command line: shared
-> memory, running Claude Code, Codex and OpenCode in their own worktrees,
-> built-in design skills, and an MCP server. The local dashboard and patch
-> review run in Docker. The web, desktop and terminal apps come next. See
-> [Roadmap](#roadmap).
-
 ## How it works
 
-1. **Connect what you have.** Sign in to Claude Code, Codex or Antigravity in
-   their own apps. ACP starts them for you and never sees your password or
-   tokens. No paid plan? Use free or local models through OpenCode.
-2. **Pick an orchestrator.** Star one or two agents. They split your goal
-   into tasks and hand each to the agent best suited to it.
-3. **Work runs in parallel.** Each task runs in its own Git worktree. If an
-   agent stops or its plan runs low, another picks up from the latest
-   checkpoint, not the whole chat.
+1. **Connect what you have.** Sign in to each agent in its own app or
+   command. ACP delegates subscription sign-in to the agent's own tool.
+   API-key agents can receive credentials from the environment or project `.env`
+   that ACP loads before starting them.
+   `acp agents` shows which are installed and signed in, and what to fix. No
+   paid plan? Use free or local models through OpenCode.
+2. **Hand out the work.** Send a request to one agent with `acp run`, or
+   start named sessions with `acp new` that work in the background. Planned:
+   star one or two agents as orchestrators that split a goal into tasks and
+   hand each to the agent best suited to it.
+3. **Work runs in parallel.** Each task runs in its own Git worktree. If a
+   session stops or times out, it is marked as needing you and its worktree
+   is kept, so you can send a follow-up with `acp send`. If Claude's first turn
+   stopped or timed out before ACP recorded its conversation ID, that follow-up
+   starts a fresh conversation with earlier requests and shared project memory;
+   the original conversation's full context is not restored. Planned: another agent
+   takes over from the latest checkpoint, not the whole chat.
 4. **You approve every change.** Each change is tested and scanned and
    arrives with a report. Tool results are evidence; AI comments are marked
    as opinion.
@@ -53,22 +57,6 @@ License: [MIT](LICENSE)
 - **Evidence-first review.** Every change passes the same checks, whichever
   model wrote it, and merges one at a time.
 
-## Roadmap
-
-| # | Milestone | Status |
-|---|---|---|
-| 1 | Memory core: layers, folder rules, mistake guard, `AGENTS.md` summary | Works |
-| 2 | ACP's MCP server, so any agent can read the memory, propose rules and leave checkpoints | Works |
-| 3 | Agent runtime: start Claude Code, Codex and OpenCode in worktrees | Single runs work; threads next |
-| 4 | Web app | Planned |
-| 5 | Terminal (`acp` command) | Planned |
-| 6 | Desktop app for macOS, Windows and Linux | Planned |
-| 7 | Forks, side chats, visual replies, screen captures as evidence | Planned |
-| 8 | Remote access and phone | Later |
-
-Decisions and their reasons are in [docs/decisions](docs/decisions). To help,
-read [CONTRIBUTING.md](CONTRIBUTING.md).
-
 ## Quick start
 
 With Docker (step by step in [docs/guides/docker.md](docs/guides/docker.md)):
@@ -80,7 +68,7 @@ docker compose up -d
 # open http://127.0.0.1:4317
 ```
 
-From source (Node.js 22.5 or newer):
+From source (Node.js 22.15 or newer on the 22.x line, or 23.10 and newer):
 
 ```bash
 npm install
@@ -90,111 +78,36 @@ acp doctor
 acp start
 ```
 
-Everyday commands are one word after `acp`: `acp agents`, `acp run codex "..."`,
-`acp memory <files>`, `acp runs`, `acp clean`. `acp help` lists them all. In
+Everyday commands are one word after `acp`. `acp help` lists them all. In
 the app's message box, type `/` and the same word. Without `npm link`,
 `node dist/src/cli/main.js doctor` does the same.
+
+| Command | What it does |
+|---|---|
+| `acp agents` | Each agent: installed, signed in, its models, what to fix |
+| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree |
+| `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
+| `acp sessions` / `acp send` / `acp stop` | List sessions, send a follow-up in the same conversation, stop one (its worktree is kept) |
+| `acp usage` | How much of each agent's plan is left |
+| `acp runs` / `acp clean` / `acp remove` | Runs still on this computer; remove ones that changed nothing, or one by name |
+| `acp init` / `acp memory <files>` / `acp sync` | Start project memory, see what an agent would be told, copy the summary into `AGENTS.md` and `CLAUDE.md` |
+| `acp proposals` / `acp accept <name>` | Rules agents have proposed, and accepting one |
+| `acp import` / `acp import <name> --yes` | List the skills, commands and MCP servers your other agents have; import the ones you name |
+| `acp skills` / `acp check <files>` | Design skills a request would get; look for design mistakes |
+| `acp start` / `acp mcp` / `acp doctor` | Open ACP in the browser, run it as an MCP server, show settings |
+
+Guides: [agents](docs/guides/agents.md), [free models](docs/guides/free-models.md),
+[memory](docs/guides/memory.md), [import](docs/guides/import.md),
+[MCP](docs/guides/mcp.md), [design skills](docs/guides/design-skills.md),
+[Docker](docs/guides/docker.md).
 
 Settings are optional and go in a `.env` file you create; the Docker guide
 lists them. `.env` is never committed.
 
-## Capabilities so far (v0.3–v0.5)
+## More
 
-- dependency-graph task planning
-- sequential, parallel and bounded swarm execution
-- configurable low / medium / high / maximum effort budgets
-- task/node token, request, duration and agent caps
-- task-scoped context routing and compact checkpoints
-- configurable model routing and retry/failover
-- per-model + global concurrency control
-- Git worktree isolation and patch artifacts
-- deterministic tests/typecheck + optional Fallow review
-- LLM review with structured findings
-- recursive evidence-backed learning loop with bounded upgrade iterations; candidates never become canonical silently
-- SQLite state + local artifact store
-- governed design library with anti-AI-slop rules
-- local operational UI
-
-## Cost
-
-ACP itself has no subscription requirement. NVIDIA/API usage and optional external tools are separate costs/limits.
-
-## Command line
-
-```bash
-acp task create tasks/TASK-0001.json
-acp task plan TASK-0001
-```
-
-The initial implementation deliberately uses Node built-ins for storage and the UI so ACP has no required runtime framework subscription or hosted service.
-
-## Recursive learning and upgrade loop
-
-ACP treats learning as a bounded feedback system:
-
-```text
-run → evidence → findings → lessons → candidate upgrade
-  ↑                                      │
-  └──── approved → applied → validated ──┘
-```
-
-A candidate upgrade is never promoted automatically. Use the CLI to inspect and gate an iteration:
-
-```bash
-acp learning propose-upgrade TASK-0001 1
-acp upgrade list candidate
-acp upgrade approve <UPGRADE-ID>
-acp upgrade apply <UPGRADE-ID>
-# make the bounded product/code change, then run deterministic + AI review
-acp upgrade validate <UPGRADE-ID>
-```
-
-This is intentionally recursive but not unrestricted self-modification. ACP may generate the next improvement candidate from evidence, while safety boundaries, secret handling, and approval policy remain human-controlled.
-
-## v0.4 patch gate
-
-Builder output is stored as a patch artifact. ACP will not apply it automatically: validate it against the task scope and current worktree, inspect it, then approve and apply it explicitly.
-
-```bash
-acp patch list <TASK-ID>
-acp patch validate <TASK-ID> <PATCH-ARTIFACT-ID>
-acp patch show <TASK-ID> <PATCH-ARTIFACT-ID>
-acp patch approve <TASK-ID> <PATCH-ARTIFACT-ID>
-acp patch apply <TASK-ID> <PATCH-ARTIFACT-ID>
-```
-
-## v0.5 local project onboarding
-
-Register an existing local Git checkout without cloning it, changing its remote, or storing its secrets:
-
-```bash
-acp project onboard /absolute/path/to/repository
-acp project list
-acp project show PROJECT-ID
-```
-
-Project settings are stored separately from `.env` and reject secret-looking fields. Use a JSON file containing only routing, budget, timeout and non-secret profile overrides:
-
-```bash
-acp project settings PROJECT-ID
-acp project settings set PROJECT-ID settings.json
-```
-
-To use those settings for a task, add its registered `projectId` to the task JSON. Project-specific profiles, role preferences, budgets and timeouts are resolved for that run; API keys remain in `.env`.
-
-Read-only task history is available through `acp history show TASK-0002`; use `acp artifact preview TASK-0002 ARTIFACT-ID` to preview a stored text artifact safely.
-
-Use `acp task graph TASK-0002` for the validated, read-only dependency graph behind the dashboard view.
-
-## v0.4 graph and test gate
-
-Custom task graphs are checked for duplicate IDs, missing dependencies, self-dependencies and cycles before execution. The `test` node is a dedicated deterministic worker: it runs typecheck, build and tests, then saves command evidence as an artifact. The reviewer graph node only opens the review gate; ACP performs its authoritative deterministic and optional LLM review once after the graph completes.
-
-The local dashboard exposes the same human patch gate. Start it with `acp start`, choose a task, validate a patch, inspect the result, approve it, and only then use Apply. Apply always revalidates the patch against the worktree.
-
-External review is optional. Set `CODERABBIT_ENABLED=true` and set `CODERABBIT_COMMAND` to the complete command you want ACP to run; then use `acp review external <TASK-ID>`. ACP stores its evidence and does not enable or contact an external review service by default.
-
-
-## v0.3.1 recursive learning release
-
-v0.3.1 adds the first concrete upgrade-iteration engine. Review evidence is clustered into bounded candidate upgrades, linked through parent IDs, and moved through an explicit lifecycle: candidate → approved → applied → validated (or rejected/rolled back). The loop is deliberately evidence-backed and approval-gated.
+- The older two-word task engine (`acp task`, `acp patch`, `acp upgrade`)
+  is described in [docs/guides/task-engine.md](docs/guides/task-engine.md).
+- Decisions and their reasons are in [docs/decisions](docs/decisions);
+  ADR-0008 holds the build order.
+- To help, read [CONTRIBUTING.md](CONTRIBUTING.md).
