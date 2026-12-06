@@ -15,7 +15,7 @@ License: [MIT](LICENSE)
 ## How it works
 
 1. **Connect what you have.** Sign in to each agent in its own app or
-   command. ACP starts them for you and never sees your password or tokens.
+   command. ACP delegates subscription sign-in to the agent's own tool.\n   API-key agents can receive credentials from the environment or project `.env`\n   that ACP loads before starting them.
    `acp agents` shows which are installed and signed in, and what to fix. No
    paid plan? Use free or local models through OpenCode.
 2. **Hand out the work.** Send a request to one agent with `acp run`, or
@@ -24,7 +24,7 @@ License: [MIT](LICENSE)
    hand each to the agent best suited to it.
 3. **Work runs in parallel.** Each task runs in its own Git worktree. If a
    session stops or times out, it is marked as needing you and its worktree
-   is kept, so you can pick it up with `acp send`. Planned: another agent
+   is kept, so you can send a follow-up with `acp send`. If Claude's first turn\n   stopped or timed out before ACP recorded its conversation ID, that follow-up\n   starts a fresh conversation with earlier requests and shared project memory;\n   the original conversation's full context is not restored. Planned: another agent
    takes over from the latest checkpoint, not the whole chat.
 4. **You approve every change.** Each change is tested and scanned and
    arrives with a report. Tool results are evidence; AI comments are marked
@@ -63,7 +63,7 @@ docker compose up -d
 # open http://127.0.0.1:4317
 ```
 
-From source (Node.js 22.5 or newer):
+From source (Node.js 22.15 or newer on the 22.x line, or 23.10 and newer):
 
 ```bash
 npm install
