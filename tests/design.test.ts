@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { detectDesignTask } from '../src/design/detect.js';
 import { attachSkills, availableSkills, catalogDir, loadCatalog, loadDesignSetting, loadProjectSkills, selectSkills, skillsNote, treeDigest, type DesignSkill } from '../src/design/skills.js';
 import { checkDesign, checkFiles } from '../src/design/check.js';
-import { readLinkedSkill } from '../src/skills/import.js';
+import { readLinkedSkill, readWithin } from '../src/skills/import.js';
 import { runDesignCommand } from '../src/design/cli.js';
 
 // ---- Is this a design task? ----
@@ -258,6 +258,19 @@ test('a linked skill too large to hold in memory is refused', () => {
     fs.writeFileSync(path.join(source, 'data.bin'), Buffer.alloc(33 * 1024 * 1024));
     assert.equal(readLinkedSkill(source), undefined);
   } finally { fs.rmSync(source, { recursive: true, force: true }); }
+});
+
+test('a skill file is read only up to the bytes left in the budget', () => {
+  // The limit counts the bytes read, not the size seen beforehand, so a file
+  // that grows after it was measured cannot carry the skill past the limit.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-budget-'));
+  try {
+    const file = path.join(dir, 'grows.bin');
+    fs.writeFileSync(file, Buffer.alloc(10, 7));
+    assert.equal(readWithin(file, 9), undefined);
+    assert.deepEqual(readWithin(file, 10)?.bytes, Buffer.alloc(10, 7));
+    assert.equal(readWithin(file, 10)?.mode, fs.statSync(file).mode & 0o777);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('attaching twice does not repeat the ignore lines', async () => {
