@@ -13,8 +13,9 @@ License: [MIT](LICENSE)
 
 > **Status: in development.** Working today, from the command line: shared
 > memory, running Claude Code, Codex and OpenCode in their own worktrees,
-> built-in design skills, and an MCP server. The local dashboard and patch
-> review run in Docker. The web, desktop and terminal apps come next. See
+> built-in design skills, and an MCP server. The web app (`acp start`) runs
+> threads with live output, review and approval, agents, usage and memory, also
+> in Docker. The desktop and terminal apps come next. See
 > [Roadmap](#roadmap).
 
 ## How it works
@@ -84,10 +85,11 @@ From source (Node.js 22.15+ (or 23.10+ for Node 23)):
 
 ```bash
 npm install
-npm run build
+npm run build   # builds the server and the web UI
+npm run web:build
 npm link        # once: makes the `acp` command available everywhere
 acp doctor
-acp start
+acp start       # the web app, at http://127.0.0.1:4317
 ```
 
 Everyday commands are one word after `acp`: `acp agents`, `acp run codex "..."`,
@@ -184,13 +186,13 @@ To use those settings for a task, add its registered `projectId` to the task JSO
 
 Read-only task history is available through `acp history show TASK-0002`; use `acp artifact preview TASK-0002 ARTIFACT-ID` to preview a stored text artifact safely.
 
-Use `acp task graph TASK-0002` for the validated, read-only dependency graph behind the dashboard view.
+Use `acp task graph TASK-0002` for the validated, read-only dependency graph of a task.
 
 ## v0.4 graph and test gate
 
 Custom task graphs are checked for duplicate IDs, missing dependencies, self-dependencies and cycles before execution. The `test` node is a dedicated deterministic worker: it runs typecheck, build and tests, then saves command evidence as an artifact. The reviewer graph node only opens the review gate; ACP performs its authoritative deterministic and optional LLM review once after the graph completes.
 
-The local dashboard exposes the same human patch gate. Start it with `acp start`, choose a task, validate a patch, inspect the result, approve it, and only then use Apply. Apply always revalidates the patch against the worktree.
+The task engine's patch gate is used from the command line (`acp patch validate`, `approve`, `apply`); apply always revalidates the patch against the worktree. In the web app, a thread's change is reviewed and approved on its Review page.
 
 External review is optional. Set `CODERABBIT_ENABLED=true` and set `CODERABBIT_COMMAND` to the complete command you want ACP to run; then use `acp review external <TASK-ID>`. ACP stores its evidence and does not enable or contact an external review service by default.
 
