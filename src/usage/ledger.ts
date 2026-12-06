@@ -21,24 +21,12 @@ export function urlPathSupported(version: string = process.versions.node): boole
   return major > 23 || (major === 23 && minor >= 10) || (major === 22 && minor >= 15);
 }
 
-/**
- * Opens an existing store read-write without ever creating it.
- *
- * Where a URL path is accepted, SQLite's `mode=rw` does this in one step, so
- * a file removed just before the open is not made again. Older Node 22
- * releases (the project supports 22.5 and later) take only a string path, so
- * there the file is checked and then opened: a file removed between the two
- * is created again, empty. Still reading the store matters more there than
- * that narrow window, because an unread store makes every plan look unknown.
- */
+/** Opens without SQLITE_OPEN_CREATE while retaining hot-journal recovery. */
 export function openExisting(file: string, urlPath: boolean = urlPathSupported()): DatabaseSync {
-  if (urlPath) {
-    const existing = pathToFileURL(path.resolve(file));
-    existing.searchParams.set('mode', 'rw');
-    return new DatabaseSync(existing);
-  }
-  if (!fs.existsSync(file)) throw new Error(`No usage store at ${file}`);
-  return new DatabaseSync(file);
+  if (!urlPath) throw new Error('Usage lookup requires Node 22.15+ or 23.10+ for non-creating SQLite opens');
+  const existing = pathToFileURL(path.resolve(file));
+  existing.searchParams.set('mode', 'rw');
+  return new DatabaseSync(existing);
 }
 
 export class UsageLedger {

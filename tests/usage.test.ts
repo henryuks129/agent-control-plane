@@ -453,15 +453,19 @@ test('the store is opened by URL only on Node versions whose SQLite module takes
   for (const version of ['22.15.0', '22.21.1', '23.10.0', '24.0.0', '26.1.0']) assert.equal(urlPathSupported(version), true, version);
 });
 
-test('on Node versions without URL paths, an existing store is still read and a missing one is not created', () => {
+test('unsupported SQLite versions refuse to open rather than risk creating a store', () => {
   const dataDir = tempDir();
   const ledger = new UsageLedger(dataDir, () => NOW);
   ledger.save([reading({ used: 40 })]);
   ledger.close();
-  const db = openExisting(path.join(dataDir, 'acp.sqlite'), false);
-  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM agent_usage').get() as { n: number }).n, 1);
-  db.close();
+  assert.throws(() => openExisting(path.join(dataDir, 'acp.sqlite'), false), /Node.*22\.15/);
   const empty = tempDir();
-  assert.throws(() => openExisting(path.join(empty, 'acp.sqlite'), false));
+  const realExists = fs.existsSync;
+  fs.existsSync = () => true;
+  try {
+    assert.throws(() => openExisting(path.join(empty, 'acp.sqlite'), false), /Node.*22\.15/);
+  } finally {
+    fs.existsSync = realExists;
+  }
   assert.deepEqual(fs.readdirSync(empty), []);
 });
