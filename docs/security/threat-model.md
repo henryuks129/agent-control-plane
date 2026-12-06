@@ -11,14 +11,14 @@ It can reach everything they can.
 | Thing | Why it matters |
 |---|---|
 | The user's computer and account | Agents run as the user, with the user's files, keys and network. |
-| Agent sign-ins | Claude Code, Codex and the others keep their own tokens. ACP starts them but never reads those tokens. |
+| Agent sign-ins | Claude Code, Codex and the others keep their own tokens. ACP delegates subscription sign-in to those tools. API-key agents can also receive credentials from the environment or the current directory's `.env` loaded by ACP. |
 | Repositories | Agents edit code in worktrees, and approved patches are applied to them. A bad patch can change CI, `.acp/rules/` or anything else. |
 | Shared memory (`.acp/`) | Every agent reads it and Git shares it with everyone on the project. A secret or a hostile instruction in it spreads widely. |
-| Local data (`.data/`) | SQLite (`acp.sqlite`: sessions, tasks, encrypted GitHub tokens, session cookies) and agent output logs. |
+| Local data (`.data/`) | SQLite (`acp.sqlite`: sessions, tasks, checkpoints and possibly legacy encrypted GitHub records until explicit cleanup) and agent output logs. |
 | The web server (`acp ui`, port 4317) | Lists tasks and output, starts agents, and approves and applies patches. It has no sign-in of its own. |
 | The MCP server (`acp mcp`) | Lets agents read memory, propose rules and write checkpoints. It runs over stdio. |
 | Imported configs (`acp import`) | Copies skills and MCP servers from other agents' folders into the project. |
-| GitHub sign-in | OAuth tokens, encrypted with `ACP_SECRET_ENCRYPTION_KEY`. |
+| Instance access token | Possession grants access to that ACP instance's projects and agent controls. It is an operator secret, not a separate user's account. |
 | CI and releases | GitHub Actions with write tokens on some events. |
 
 ## Who might attack it
@@ -43,7 +43,7 @@ is missing from your copy, your copy predates the protection.
 
 | Attack | Protection | Where |
 |---|---|---|
-| Web page reads or drives the server | Answers only `localhost`, numeric addresses and configured names (`ACP_ALLOWED_HOSTS`). Writes take JSON only, never from another origin. | `src/cli/guard.ts` |
+| Web page reads or drives the server | Every `/api/` request, including streams, requires the instance bearer token. Host checks and same-origin JSON write checks remain additional protections; they do not replace authentication. The static app shell and health check contain no project data. | `src/app/access.ts`, `src/cli/guard.ts` |
 | Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/core/config.ts`, `compose.yaml` |
 | Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/core/launch.ts` |
 | A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
