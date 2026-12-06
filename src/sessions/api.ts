@@ -9,8 +9,16 @@
 //   POST /api/sessions/:session/stop            stop it
 //
 // `:session` is a session's id or its name.
+//
+// Every route, reading as well as writing, needs `Authorization: Bearer
+// <token>`: sessions hold requests, agent output and worktree paths, and any
+// program on the computer can reach a local port. The token is in
+// `api-token` in ACP's data folder, or is set with ACP_API_TOKEN.
 
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
 import type http from 'node:http';
+import path from 'node:path';
 // Writes are checked by writeRefusal (src/cli/guard.ts): JSON only, never from another site.
 import { writeRefusal } from '../cli/guard.js';
 import { listSessions, readOutput, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
@@ -42,12 +50,105 @@ function statusFor(message: string): number {
   return 400;
 }
 
+const MIN_TOKEN = 20;
+// What holdsToken can read after "Bearer ": visible characters, no spaces.
+const TOKEN_FORMAT = /^[\x21-\x7E]+$/;
+
+function checkToken(token: string, where: string): string {
+  if (token.length < MIN_TOKEN) throw new Error(`${where} must be at least ${MIN_TOKEN} characters.`);
+  if (!TOKEN_FORMAT.test(token)) throw new Error(`${where} must be visible characters without spaces.`);
+  return token;
+}
+
+/**
+ * The token callers of the sessions API must send. ACP_API_TOKEN when set;
+ * otherwise made once and kept in `api-token` in the data folder, readable
+ * only by the person who owns it.
+ */
+/** Waits without yielding: apiToken is synchronous, and the wait is short. */
+function pause(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Runs `work` while holding a lock folder beside `file` (making a folder is
+ * atomic everywhere). A slow publisher may still hold the lock, so timeout refuses rather than
+ * stealing it and risking replacement of a published token.
+ */
+function withFileLock<T>(file: string, work: () => T): T {
+  const lock = `${file}.lock`;
+  for (let waited = 0; ; waited += 20) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (waited >= 3000) throw new Error('Another ACP holds the API token publication lock. Retry after it finishes; if it crashed, remove api-token.lock only after all ACP servers have stopped.');
+      pause(20);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+/** `link` and `exists` stand in for the file system in tests. */
+export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env, fsCalls: { link?: (from: string, to: string) => void; exists?: (file: string) => boolean } = {}): string {
+  const link = fsCalls.link ?? fs.linkSync;
+  const exists = fsCalls.exists ?? fs.existsSync;
+  const set = env.ACP_API_TOKEN?.trim();
+  if (set) return checkToken(set, 'ACP_API_TOKEN');
+  const file = path.join(dataDir, 'api-token');
+  if (!exists(file)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+    // Written whole to a file of its own, then linked into place: another
+    // ACP never reads it half-written, and if two start at once the first
+    // link wins and the other reads that token.
+    const draft = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
+    try {
+      fs.writeFileSync(draft, `${randomBytes(32).toString('base64url')}\n`, { flag: 'wx', mode: 0o600 });
+      try {
+        link(draft, file);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') throw error;
+        // A file system without hard links. A rename puts the whole file in
+        // place at once but would replace a token another ACP already
+        // published and holds, so one ACP at a time checks and renames.
+        withFileLock(file, () => { if (!fs.existsSync(file)) fs.renameSync(draft, file); });
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    } finally {
+      fs.rmSync(draft, { force: true });
+    }
+  }
+  return checkToken(fs.readFileSync(file, 'utf8').trim(), `The API token in ${file} (delete the file and ACP makes a new one)`);
+}
+
+function holdsToken(request: http.IncomingMessage, token: string): boolean {
+  const given = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? '')?.[1];
+  if (!given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /** Returns a handler that answers the session routes and returns false for any other path. */
-export function createSessionsApi(where: Where, deps: SessionDeps, trusted: Set<string> = new Set()) {
+export function createSessionsApi(where: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string> }) {
+  const trusted = options.trusted ?? new Set<string>();
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if (parts[0] !== 'api' || parts[1] !== 'sessions' || parts.length > 4) return false;
     const [, , ref, action] = parts;
+
+    if (!holdsToken(request, options.token)) {
+      response.setHeader('www-authenticate', 'Bearer');
+      json(response, 401, { error: `The sessions API needs Authorization: Bearer <token>. The token is in ${path.join(where.dataDir, 'api-token')}, or set it with ACP_API_TOKEN.` });
+      return true;
+    }
 
     try {
       if (request.method === 'GET') {

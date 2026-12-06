@@ -34,8 +34,24 @@ function table(sessions: Session[], showProject: boolean): string {
   return rows.map(row => row.map((cell, column) => (column < 5 ? cell.padEnd(widths[column] + 2) : cell)).join('').trimEnd()).join('\n');
 }
 
+/**
+ * The command that shows everything the session changed, to paste into a
+ * shell: the path is quoted so a folder with spaces stays one argument, and
+ * the diff runs from the commit the session began at, so changes the agent
+ * committed show as well as those it left uncommitted.
+ */
+export function reviewCommand(session: Pick<Session, 'worktree' | 'base'>, platform: NodeJS.Platform = process.platform): string {
+  const folder = platform === 'win32'
+    ? `"${session.worktree.replace(/"/g, '""')}"`
+    : `'${session.worktree.replace(/'/g, `'\\''`)}'`;
+  return `git -C ${folder} diff ${session.base}`;
+}
+
+/** Said when a session's worker did not start, instead of how to follow it. */
+const notStarted = (session: Session) => `${session.name} could not start: ${session.reason ?? 'ACP could not start its background worker'}. Its worktree is kept: ${session.worktree}`;
+
 function ended(session: Session): string {
-  if (session.status === 'done') return `${session.name} is done. Review with: git -C ${session.worktree} diff, or send a follow-up with: acp send ${session.name} "<message>"`;
+  if (session.status === 'done') return `${session.name} is done. Review with: ${reviewCommand(session)}, or send a follow-up with: acp send ${session.name} "<message>"`;
   if (session.status === 'needs you') return `${session.name} needs you: ${session.reason ?? 'the last turn did not finish'}.`;
   return `${session.name} is ${session.status}.`;
 }
@@ -70,6 +86,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     const request = words.join(' ').trim();
     if (!agent || !request) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await startSession(where, { agent, request, name, mode, model, files, timeoutMinutes }, deps);
+    if (session.status === 'needs you') return { output: notStarted(session), exitCode: 1 };
     return {
       output: [
         `Started ${session.name} (${session.id}) with ${agentName(session)} in its own worktree.`,
@@ -79,7 +96,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
         `Send more: acp send ${session.name} "<message>"`,
         `Stop it:   acp stop ${session.name}`,
       ].join('\n'),
-      exitCode: session.status === 'working' ? 0 : 1,
+      exitCode: 0,
     };
   }
 
@@ -112,7 +129,8 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     const message = words.join(' ').trim();
     if (!ref || !message) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await sendFollowUp(where, ref, message, deps);
-    return { output: `Sent to ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: session.status === 'working' ? 0 : 1 };
+    if (session.status === 'needs you') return { output: notStarted(session), exitCode: 1 };
+    return { output: `Sent to ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
   }
 
   if (command === 'sessions:follow') {
@@ -124,6 +142,10 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   if (command === 'sessions:stop') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await stopSession(where, args[0], deps);
+    // While stop waited for the worker to end, a follow-up may have started
+    // a newer turn in the same worktree: say so rather than "Stopped".
+    if (session.stop.outcome !== 'stopped') return { output: `${session.name}'s turn ${session.stop.turn} ended as ${session.stop.outcome ?? 'working'} before its stop was confirmed.`, exitCode: 1 };
+    if (session.turns > session.stop.turn) return { output: `${session.name}'s turn was stopped, but a newer turn (turn ${session.turns}) started meanwhile and is ${session.status}.`, exitCode: 1 };
     return { output: `Stopped ${session.name}. Its worktree and branch are kept: ${session.worktree}`, exitCode: 0 };
   }
 
