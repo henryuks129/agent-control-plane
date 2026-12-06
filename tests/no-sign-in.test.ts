@@ -6,6 +6,7 @@ import path from 'node:path';
 import { startUi } from '../src/cli/ui.js';
 import { allowedHostNames, trustedOrigins } from '../src/cli/guard.js';
 import { loadConfig } from '../src/core/config.js';
+import { apiToken } from '../src/sessions/api.js';
 
 // acp has no sign-in of its own: each agent signs in through its maker's own
 // tool. These are the routes and settings the old GitHub sign-in used.
@@ -13,15 +14,16 @@ import { loadConfig } from '../src/core/config.js';
 test('the old sign-in routes and the pages that needed them are gone', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-no-sign-in-'));
   const acp = { listTasks: () => [], config: { dataDir, worktreeDir: path.join(dataDir, 'worktrees') } };
+  const headers = { authorization: `Bearer ${apiToken(dataDir)}` };
   const server = startUi(acp as any, 0);
   await new Promise<void>(resolve => server.once('listening', () => resolve()));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   try {
-    for (const gone of ['/auth/github/start', '/auth/github/callback?code=c&state=s', '/api/me', '/api/github/repos', '/api/projects/github', '/api/libraries', '/connect', '/workspace'])
-      assert.equal((await fetch(`${base}${gone}`, { redirect: 'manual' })).status, 404, gone);
+    for (const gone of ['/auth/github/start', '/auth/github/callback?code=c&state=s', '/api/me', '/api/github/repos', '/api/projects/github', '/api/libraries'])
+      assert.equal((await fetch(`${base}${gone}`, { redirect: 'manual', headers })).status, 404, gone);
     for (const gone of ['/auth/logout', '/api/credentials/nvidia', '/api/projects/github', '/api/libraries'])
-      assert.equal((await fetch(`${base}${gone}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404, gone);
-    for (const page of ['/', '/app']) assert.doesNotMatch(await (await fetch(`${base}${page}`)).text(), /auth\/github|Connect GitHub|Sign in with GitHub/, page);
+      assert.equal((await fetch(`${base}${gone}`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' })).status, 404, gone);
+    for (const page of ['/', '/app', '/connect', '/workspace']) assert.doesNotMatch(await (await fetch(`${base}${page}`)).text(), /auth\/github|Connect GitHub|Sign in with GitHub/, page);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     fs.rmSync(dataDir, { recursive: true, force: true });
