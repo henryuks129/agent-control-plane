@@ -247,3 +247,11 @@ test('enforceOpenLimit does nothing for a pull request that is already closed', 
  await rules.enforceOpenLimit({github:fake.github,context,core:{info:()=>{},warning:()=>{}},dryRun:false,lists});
  assert.deepEqual(fake.writes,[]);
  });
+
+test('a notice remains truthful when keep-open arrives during posting', async()=>{
+ const mine=[1,2,3,4].map(number=>({number,user:{login:'stranger'}}));const fake=fakeGithub(mine);let restored=false;let notice='';
+ fake.github.rest.issues.createComment=async (args:any)=>{notice=args.body;restored=true;return {data:{}}};
+ fake.github.rest.pulls.get=async ({pull_number})=>({data:{number:pull_number,state:'open',labels:restored?[{name:'keep-open'}]:[]}} as any);
+ await rules.enforceOpenLimit({github:fake.github,context:{repo:{owner:'o',repo:'r'},payload:{pull_request:{number:4,user:{login:'stranger'}}}},core:{info:()=>{},warning:()=>{}},dryRun:false,lists:{team:new Set(['alice']),vouch:{vouched:new Set(),denounced:new Set()}}});
+ assert.deepEqual(fake.writes,[]);assert.doesNotMatch(notice,/This one is closed/);assert.match(notice,/will close/);
+});

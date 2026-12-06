@@ -299,7 +299,7 @@ async function enforceOpenLimit({ github, context, core, dryRun, lists = readLis
       issue_number: pr.number,
       body:
         `Thanks for the pull request. People outside the team can have ${OPEN_LIMIT} open pull requests at a time, ` +
-        `and you have ${count}. This one is closed; reopen it once one of the others is merged or closed. ` +
+        `and you have ${count}. The limit job will close this pull request if it is still open and not labelled keep-open; reopen it once one of the others is merged or closed. ` +
         'See CONTRIBUTING.md, "How pull requests are triaged".',
     });
     if (!await eligible()) return;
