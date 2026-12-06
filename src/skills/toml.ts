@@ -40,6 +40,8 @@ class Reader {
         parts.push(match[0]);
         this.i += match[0].length;
       }
+      // Writing a key named __proto__ would change the prototype of every object in ACP.
+      if (parts[parts.length - 1] === '__proto__') this.fail('the key __proto__ is not allowed');
       this.skip(false);
       if (this.text[this.i] !== '.') return parts;
       this.i++;

@@ -90,8 +90,12 @@ test('the app lists the same words after a slash, each with one line', () => {
 test('the older engine keeps its two-word commands', () => {
   assert.deepEqual(resolveCommand(['task', 'show', 'T-1']), { command: 'task:show', args: ['T-1'] });
   assert.deepEqual(resolveCommand(['project', 'settings', 'set', 'P-1', 's.json']), { command: 'project:settings:set', args: ['P-1', 's.json'] });
-  assert.deepEqual(resolveCommand(['deployment', 'oci', 'check']), { command: 'deployment:oci:check', args: [] });
   assert.equal(resolveCommand(['task']).command, 'help');
+});
+
+test('the Oracle Cloud deploy check is gone', () => {
+  // acp runs on a plain server now; the cloud profile and its check were removed.
+  assert.notEqual(resolveCommand(['deployment', 'oci', 'check']).command, 'deployment:oci:check');
 });
 
 test('no command, help and --help all ask for help; an unknown word is passed on to be refused', () => {

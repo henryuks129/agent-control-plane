@@ -18,7 +18,6 @@ import { ReviewEngine } from '../src/reviews/engine.js';
 import { startUi } from '../src/cli/ui.js';
 import { ProjectRegistry } from '../src/projects/profiles.js';
 import { validateProjectSettings } from '../src/projects/settings.js';
-import { checkOciDeployment } from '../src/deployment/oci.js';
 import { decryptSecret, encryptSecret } from '../src/security/secrets.js';
 import { GithubAuth, githubAuthConfig } from '../src/auth/github.js';
 
@@ -218,14 +217,6 @@ test('tenancy contracts scope projects, artifacts, audit records, usage, and que
     assert.equal(store.memberships('ORG-1')[0].role,'administrator'); assert.equal(store.auditEvents('ORG-1','PROJECT-1').length,1); assert.equal(store.usage('ORG-1','PROJECT-1')[0].quantity,1); assert.equal(store.queueJob('JOB-1')?.status,'queued');
     assert.throws(()=>store.addUsage({id:'USAGE-2',organizationId:'ORG-1',projectId:'PROJECT-NOT-OWNED',kind:'worker_time',quantity:1,unit:'second',occurredAt:'2026-09-13T00:01:00.000Z'}),/Unknown project/);
   } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
-});
-
-test('OCI deployment profile accepts only complete non-secret references', () => {
-  const incomplete=checkOciDeployment({});
-  assert.equal(incomplete.ready,false); assert.ok(incomplete.missing.includes('OCI_REGION'));
-  const valid={OCI_REGION:'eu-frankfurt-1',OCI_COMPARTMENT_ID:'ocid1.compartment.oc1..test',ACP_PUBLIC_BASE_URL:'https://acp.example.test',OCI_OBJECT_STORAGE_NAMESPACE:'namespace',ACP_ARTIFACT_BUCKET:'artifacts',ACP_DATABASE_SECRET_REF:'oci-vault://ocid1.vaultsecret.oc1..test',ACP_API_IMAGE:'registry.example.test/acp:0.6.2',ACP_UI_HOST:'0.0.0.0'};
-  assert.equal(checkOciDeployment(valid).ready,true);
-  assert.deepEqual(checkOciDeployment({...valid,ACP_DATABASE_SECRET_REF:'postgres://secret'}).errors,['ACP_DATABASE_SECRET_REF must be an oci-vault:// reference, not a database URL or password.']);
 });
 
 test('NVIDIA transport failures are retryable so the runtime can fail over', async () => {
