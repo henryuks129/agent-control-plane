@@ -193,9 +193,11 @@ const opencode: AgentDefinition = {
   },
   parseModels(output) {
     // Each model is its "<provider>/<model>" line followed by a JSON object
-    // that ends with a closing brace at the start of a line.
+    // that ends with a closing brace at the start of a line. On Windows the
+    // model lines and closing braces end in "\r\n", so line ends are made
+    // plain first.
     const models: Model[] = [];
-    for (const match of stripColour(output).matchAll(/^(\S+\/\S+)\n(\{[\s\S]*?\n\})$/gm)) {
+    for (const match of stripColour(output).replace(/\r\n/g, '\n').matchAll(/^(\S+\/\S+)\n(\{[\s\S]*?\n\})$/gm)) {
       try {
         const cost = (JSON.parse(match[2]) as { cost?: { input?: number; output?: number } }).cost;
         // A model with no price listed is not assumed to be free.

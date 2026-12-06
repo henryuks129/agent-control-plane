@@ -8,20 +8,49 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type { UsageReading } from './readings.js';
 
 // History is kept so a planner can see how fast a window fills. A month is
 // more than the longest window any agent reports (a week).
 const KEEP_DAYS = 30;
 
+/** node:sqlite takes a URL as the path from Node 22.15.0 and 23.10.0; before that, only a string. */
+export function urlPathSupported(version: string = process.versions.node): boolean {
+  const [major, minor] = version.split('.').map(Number);
+  return major > 23 || (major === 23 && minor >= 10) || (major === 22 && minor >= 15);
+}
+
+/** Opens without SQLITE_OPEN_CREATE while retaining hot-journal recovery. */
+export function openExisting(file: string, urlPath: boolean = urlPathSupported()): DatabaseSync {
+  if (!urlPath) throw new Error('Usage lookup requires Node 22.15+ or 23.10+ for non-creating SQLite opens');
+  const existing = pathToFileURL(path.resolve(file));
+  existing.searchParams.set('mode', 'rw');
+  return new DatabaseSync(existing);
+}
+
 export class UsageLedger {
   private db: DatabaseSync;
 
   // The clock is passed in so retention follows the same time as the
   // readings: the caller's `now`, not whatever day the code happens to run.
-  constructor(dataDir: string, private now: () => Date = () => new Date()) {
+  //
+  // `lookup` is for reads that must leave the store as they found it, such
+  // as routing before every run and `acp run --why`: no folder, file or table
+  // is created and nothing is pruned. It throws when there is no store yet;
+  // readings past the kept month are still left out by `latest`.
+  // The file is opened read-write but never created (see `openExisting`).
+  // SQLite's read-only flag is not used: a write that was cut off leaves a
+  // journal that only a writable connection can roll back, and a read-only
+  // one would fail and make every plan look unknown.
+  constructor(dataDir: string, private now: () => Date = () => new Date(), options: { lookup?: boolean } = {}) {
+    const file = path.join(dataDir, 'acp.sqlite');
+    if (options.lookup) {
+      this.db = openExisting(file);
+      return;
+    }
     fs.mkdirSync(dataDir, { recursive: true });
-    this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+    this.db = new DatabaseSync(file);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agent_usage (id INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,window_name TEXT NOT NULL,window_minutes INTEGER NOT NULL,used REAL NOT NULL,limit_value REAL,unit TEXT NOT NULL,resets_at TEXT,source TEXT NOT NULL,origin TEXT NOT NULL,plan TEXT,checked_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_agent_usage ON agent_usage(agent_id,window_name,checked_at DESC);

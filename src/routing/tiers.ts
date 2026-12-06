@@ -71,6 +71,8 @@ function check(raw: unknown): RoutingConfig {
     if (!entry || !agents.includes(entry.agent)) fail(`models[${index}].agent must be one of ${agents.join(', ')}`);
     if (typeof entry.model !== 'string' || !entry.model.trim()) fail(`models[${index}].model must be a model name`);
     if (!TIERS.includes(entry.tier)) fail(`models[${index}].tier must be one of ${TIERS.join(', ')}`);
+    // A string such as "false" would read as true and lift the plan limit.
+    if (entry.free !== undefined && typeof entry.free !== 'boolean') fail(`models[${index}].free must be true or false`);
   }
 
   const fallback = { ...DEFAULT_ROUTING.fallback, ...(given.fallback ?? {}) };
