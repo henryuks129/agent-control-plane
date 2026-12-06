@@ -18,7 +18,6 @@ import { ReviewEngine } from '../src/reviews/engine.js';
 import { startUi } from '../src/cli/ui.js';
 import { ProjectRegistry } from '../src/projects/profiles.js';
 import { validateProjectSettings } from '../src/projects/settings.js';
-import { checkOciDeployment } from '../src/deployment/oci.js';
 
 const exec=promisify(execFile);
 
@@ -199,14 +198,6 @@ test('tenancy contracts scope projects, artifacts, audit records, usage, and que
   } finally { store.close(); fs.rmSync(root,{recursive:true,force:true}); }
 });
 
-test('OCI deployment profile accepts only complete non-secret references', () => {
-  const incomplete=checkOciDeployment({});
-  assert.equal(incomplete.ready,false); assert.ok(incomplete.missing.includes('OCI_REGION'));
-  const valid={OCI_REGION:'eu-frankfurt-1',OCI_COMPARTMENT_ID:'ocid1.compartment.oc1..test',ACP_PUBLIC_BASE_URL:'https://acp.example.test',OCI_OBJECT_STORAGE_NAMESPACE:'namespace',ACP_ARTIFACT_BUCKET:'artifacts',ACP_DATABASE_SECRET_REF:'oci-vault://ocid1.vaultsecret.oc1..test',ACP_API_IMAGE:'registry.example.test/acp:0.6.2',ACP_UI_HOST:'0.0.0.0'};
-  assert.equal(checkOciDeployment(valid).ready,true);
-  assert.deepEqual(checkOciDeployment({...valid,ACP_DATABASE_SECRET_REF:'postgres://secret'}).errors,['ACP_DATABASE_SECRET_REF must be an oci-vault:// reference, not a database URL or password.']);
-});
-
 test('NVIDIA transport failures are retryable so the runtime can fail over', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new TypeError('socket closed'); };
@@ -343,7 +334,7 @@ test('external review adapter is opt-in and records command evidence', async () 
 
 test('acp ui serves only the web app, its APIs and a health check', async () => {
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-ui-'));
-  const server=startUi({config:{dataDir,worktreeDir:path.join(dataDir,'worktrees')}} as any,0);
+  const server=startUi({config:{dataDir,worktreeDir:path.join(dataDir,'worktrees')}} as any,0,'127.0.0.1',{ACP_API_TOKEN:'core-test-instance-token'});
   const started=await new Promise<boolean>(resolve=>{server.once('listening',()=>resolve(true));server.once('error',()=>resolve(false));});
   if(!started) return;
   const address=server.address() as {port:number}; const base=`http://127.0.0.1:${address.port}`;
@@ -360,9 +351,9 @@ test('acp ui serves only the web app, its APIs and a health check', async () => 
     assert.deepEqual(await (await fetch(`${base}/healthz`)).json(),{status:'ok'});
     // The removed pages' own routes are gone, not answered by the page.
     for (const gone of ['/api/dashboard','/api/tasks/TASK-1/patches','/api/me','/api/github/repos','/api/projects/github','/api/libraries','/auth/github/start'])
-      assert.equal((await fetch(`${base}${gone}`)).status,404,gone);
+      assert.equal((await fetch(`${base}${gone}`,{headers:{authorization:'Bearer core-test-instance-token'}})).status,404,gone);
     for (const gone of ['/api/credentials/nvidia','/api/tasks/TASK-1/patches/P/approve','/auth/logout'])
-      assert.equal((await fetch(`${base}${gone}`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,404,gone);
+      assert.equal((await fetch(`${base}${gone}`,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer core-test-instance-token'},body:'{}'})).status,404,gone);
   } finally { await new Promise<void>(resolve=>server.close(()=>resolve())); fs.rmSync(dataDir,{recursive:true,force:true}); }
 });
 

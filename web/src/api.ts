@@ -1,3 +1,4 @@
+import { accessHeaders } from './access';
 // The typed client for acp's `/api/app` endpoints. Types come from the
 // server's own contract file, so the two cannot drift apart unnoticed.
 import type {
@@ -33,7 +34,7 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   try {
     response = await fetch(`/api/app${scoped(path)}`, {
       method: init?.method ?? 'GET',
-      headers: init?.body !== undefined ? { 'content-type': 'application/json' } : undefined,
+      headers: { ...accessHeaders(), ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
   } catch {
@@ -93,11 +94,37 @@ export const api = {
  * the last event's id, so nothing is shown twice or missed.
  */
 export function subscribe(id: string, onMessage: (message: StreamMessage) => void, onConnection: (open: boolean) => void): () => void {
-  const source = new EventSource(`/api/app${scoped(`/threads/${enc(id)}/events`)}`);
-  source.onopen = () => onConnection(true);
-  source.onerror = () => onConnection(false);
-  source.onmessage = event => {
-    try { onMessage(JSON.parse(event.data) as StreamMessage); } catch { /* skip a malformed message */ }
+  const controller = new AbortController();
+  let cursor = '';
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const connect = async () => {
+    try {
+      const response = await fetch('/api/app' + scoped('/threads/' + enc(id) + '/events'), {
+        headers: {...accessHeaders(), ...(cursor ? {'Last-Event-ID':cursor} : {})}, signal:controller.signal,
+      });
+      if (!response.ok || !response.body) throw new Error('Stream unavailable');
+      onConnection(true);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending='';
+      try {
+        for (;;) {
+          const item=await reader.read(); if(item.done) break;
+          pending+=decoder.decode(item.value,{stream:true});
+          let end: number;
+          while((end=pending.indexOf('\n\n'))>=0) {
+            const block=pending.slice(0,end); pending=pending.slice(end+2);
+            const lines=block.split('\n');
+            const next=lines.find(line=>line.startsWith('id: '))?.slice(4);
+            const data=lines.filter(line=>line.startsWith('data: ')).map(line=>line.slice(6)).join('\n');
+            if(data) { try {onMessage(JSON.parse(data) as StreamMessage);if(next)cursor=next;} catch { /* skip malformed events */ } }
+          }
+        }
+      } finally { await reader.cancel().catch(()=>{}); }
+    } catch { /* disconnected streams retry while the page is open */ }
+    onConnection(false);
+    if(!controller.signal.aborted) retry=setTimeout(()=>void connect(),1000);
   };
-  return () => source.close();
+  void connect();
+  return () => {controller.abort();if(retry)clearTimeout(retry);};
 }

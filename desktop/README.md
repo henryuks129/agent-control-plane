@@ -43,3 +43,7 @@ Content Security Policy, saves a screenshot and quits.
 - `src/core/`: the rules that need no Electron, tested by the root `npm test`.
 - `scripts/stage-acp.mjs`: copies acp's build and the web app into `acp/` for packaging.
 - `electron-builder.yml`: installers, Electron fuses and per-OS settings.
+
+## Recovering an interrupted approval
+
+If ACP reports a partial or mixed application, it leaves the decision pending and refuses further writes to that thread. Inspect the affected project files and preserve any manual edits before recovery. Restore those files to the recorded pre-approval state to abandon the interrupted attempt, or to the fully reviewed result to complete it; then reopen Review so ACP can reconcile the pending record. ACP does not automatically roll back a mixed state because that could overwrite work done after the interruption.

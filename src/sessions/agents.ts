@@ -78,11 +78,14 @@ function parse(line: string): Record<string, any> | undefined {
 
 // What these lines say is written to the session's output and event log,
 // which stay on disk. A command's arguments, an address's query and a
-// header can carry a token, so only the program, the agent's own short
-// description of the step, or a path is kept.
+// header can carry a token, and so can the agent's own free-text description
+// of a step, so only the program or a path is kept.
 
 /** The program a shell command starts, without its arguments or the variables set before it. */
 export function commandProgram(command: string): string {
+  // Shell parsing would be needed to distinguish quoted assignment values from programs.
+  // A conservative label keeps every assignment's value out of persisted events.
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command.trim()) && /["']/.test(command)) return '$ command …';
   const word = command.trim().split(/\s+/).find(part => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(part)) ?? '';
   const name = word.split('/').pop() ?? '';
   return `$ ${/^[\w.+-]+$/.test(name) ? name : 'command'} …`;
@@ -98,13 +101,10 @@ function bareAddress(value: string): string {
   }
 }
 
-/** A tool call in a few words: the program or the agent's description for a shell, else the tool and what it touched. */
+/** A tool call in a few words: the program for a shell, else the tool and what it touched. */
 function describeTool(name: string, input: Record<string, any> | undefined): string {
-  if (name === 'Bash') {
-    if (typeof input?.description === 'string' && input.description.trim()) return `[Bash] ${input.description.trim().slice(0, 120)}`;
-    return typeof input?.command === 'string' ? commandProgram(input.command) : '[Bash]';
-  }
-  const target = [input?.file_path, input?.path, input?.pattern].find(value => typeof value === 'string') ?? (typeof input?.url === 'string' ? bareAddress(input.url) : '');
+  if (name === 'Bash') return typeof input?.command === 'string' ? commandProgram(input.command) : '[Bash]';
+  const target = [input?.file_path, input?.path].find(value => typeof value === 'string') ?? (typeof input?.url === 'string' ? bareAddress(input.url) : '');
   return target ? `[${name}] ${target}` : `[${name}]`;
 }
 

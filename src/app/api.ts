@@ -22,7 +22,7 @@
 //   POST /threads                      start one: NewThreadRequest
 //   GET  /threads/:id                  one thread with its turns and checkpoint
 //   GET  /threads/:id/events           server-sent events: RunEvent, then thread changes
-//   POST /threads/:id/messages         a follow-up: {text}
+//   POST /threads/:id/messages         a follow-up: FollowUpRequest (may move to another agent or model)
 //   POST /threads/:id/stop             stop the agent
 //   GET  /threads/:id/changes          what the thread changed, from Git
 //   GET  /threads/:id/diff?revision=…  the whole diff of that revision, when the page's copy was cut
@@ -51,7 +51,7 @@ import { readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
-import { ContextError, contextBlock, insideReally, placeContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
+import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
 import { loadMcp, loadRecord } from '../skills/import.js';
@@ -61,7 +61,7 @@ import {
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
 } from './contracts.js';
-import { isApplying, markApplying, withDecisions } from './decisions.js';
+import { markApplying, withDecisions } from './decisions.js';
 
 export { markApplying };
 
@@ -258,17 +258,20 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   async function settleInterrupted(sessionId: string, project: string, full: FullChange): Promise<string | null> {
     const pending = withDecisions(where.dataDir, store => store.pending(sessionId));
     if (!pending) return null;
-    if (isApplying(where.dataDir, sessionId)) return 'This change is being applied now';
+    const generation = withDecisions(where.dataDir, store => store.pendingKey(sessionId));
+    const settle = (action: 'finish' | 'drop') => withDecisions(where.dataDir, store => store.settle(sessionId, generation, action)) ? null : 'This change is being applied now';
+    // By this process or another acp ui on the same data folder: never settled underneath it.
+    if (withDecisions(where.dataDir, store => store.beingWritten(sessionId))) return 'This change is being applied now';
     // Settled from what the approval recorded, so a removed worktree does not matter.
     const recovery = withDecisions(where.dataDir, store => store.recovery(sessionId));
     if (recovery) {
       // Finished only when the project holds exactly the reviewed result; dropped only when it is exactly as it was before.
-      if (await holdsResult(project, recovery.result)) { withDecisions(where.dataDir, store => store.finish(sessionId)); return null; }
-      if (await holdsResult(project, recovery.before)) { withDecisions(where.dataDir, store => store.drop(sessionId)); return null; }
+      if (await holdsResult(project, recovery.result)) { return settle('finish'); }
+      if (await holdsResult(project, recovery.before)) { return settle('drop'); }
     } else if (pending.revision === full.changes.revision && full.patch.length) {
       // A record made before approvals kept their before and after: judged from the worktree's change.
-      if (await holdsResult(project, full.result)) { withDecisions(where.dataDir, store => store.finish(sessionId)); return null; }
-      if (!(await checkApplies(project, full.patch))) { withDecisions(where.dataDir, store => store.drop(sessionId)); return null; }
+      if (await holdsResult(project, full.result)) { return settle('finish'); }
+      if (!(await checkApplies(project, full.patch))) { return settle('drop'); }
     }
     return 'An earlier approval stopped part way and your project no longer matches either side of it. Check the files it lists, then reject or approve again from a clean state';
   }
@@ -555,8 +558,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
             files: context?.folders ?? [],
             // Saved before the agent starts, so a turn never runs without the record the page shows it from.
             prepare: context ? async (worktree, id) => {
-              await placeContext(worktree, where.dataDir, context);
-              saveTurnContext(where.dataDir, id, 1, { context: toTurnContext(context), words });
+              await prepareTurnContext(worktree, where.dataDir, id, 1, context, words);
             } : undefined,
           }, deps);
           return json(response, 201, toSummary(session)), true;
@@ -573,8 +575,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
               model: optionalString(input.model, 'model'),
               // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
               prepare: context ? async session => {
-                await placeContext(session.worktree, where.dataDir, context);
-                saveTurnContext(where.dataDir, session.id, session.turns, { context: toTurnContext(context), words: text.trim() });
+                await prepareTurnContext(session.worktree, where.dataDir, session.id, session.turns, context, text.trim());
               } : undefined,
             });
           };
@@ -714,6 +715,7 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
         if (!entry.exists) throw new HttpError(404, `${entry.root} is no longer there`);
         root = entry.root;
       }
+      root = await repositoryRoot(root) ?? root;
       return await handlerFor(root)(request, response, url);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

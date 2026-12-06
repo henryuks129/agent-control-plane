@@ -82,11 +82,11 @@ docker compose up -d
 # open http://127.0.0.1:4317
 ```
 
-From source (Node.js 22.12 or newer):
+From source (Node.js 22.15+ (or 23.10+ for Node 23)):
 
 ```bash
 npm install
-npm run build
+npm run build   # builds the server and the web UI
 npm run web:build
 npm link        # once: makes the `acp` command available everywhere
 acp doctor

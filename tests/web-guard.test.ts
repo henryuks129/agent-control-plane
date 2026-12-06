@@ -9,7 +9,7 @@ interface Reply { status: number; body: string }
 /** Sends a request with a Host header of our choosing, which fetch does not allow. */
 function send(port: number, options: { method?: string; path: string; host?: string; headers?: http.OutgoingHttpHeaders; body?: string }): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const request = http.request({ host: '127.0.0.1', port, method: options.method ?? 'GET', path: options.path, headers: { host: options.host ?? `127.0.0.1:${port}`, ...options.headers } }, response => {
+    const request = http.request({ host: '127.0.0.1', port, method: options.method ?? 'GET', path: options.path, headers: { host: options.host ?? `127.0.0.1:${port}`, authorization: 'Bearer web-guard-test-access-token', ...options.headers } }, response => {
       let body = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { body += chunk; });
@@ -21,7 +21,7 @@ function send(port: number, options: { method?: string; path: string; host?: str
 }
 
 async function withUi(env: NodeJS.ProcessEnv, work: (port: number) => Promise<void>) {
-  const server = startUi({ config: { worktreeDir: 'worktrees', dataDir: '.data' } } as any, 0, '127.0.0.1', env);
+  const server = startUi({ config: { worktreeDir: 'worktrees', dataDir: '.data' } } as any, 0, '127.0.0.1', {...env, ACP_API_TOKEN:'web-guard-test-access-token'});
   await new Promise<void>(resolve => server.once('listening', () => resolve()));
   try { await work((server.address() as { port: number }).port); }
   finally { await new Promise<void>(resolve => server.close(() => resolve())); }

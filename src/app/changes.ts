@@ -86,6 +86,13 @@ function parseRaw(text: string): { result: Expected[]; gitlinks: string[] } {
   return { result, gitlinks };
 }
 
+/** Paths go over a UTF-8 JSON API; refuse names it cannot represent without changing them. */
+export function utf8Paths(bytes: Buffer): string {
+  const text=bytes.toString('utf8');
+  if (!Buffer.from(text).equals(bytes)) throw new Error('This change has a path that is not valid UTF-8; review it with Git directly');
+  return text;
+}
+
 export interface FullChange {
   changes: Changes;
   /** The exact patch approval applies, binary files included, as Git wrote it. */
@@ -111,13 +118,17 @@ export async function readChanges(worktree: string, base: string, branch: string
     // One snapshot: `add -A` once (it follows .gitignore), then every read
     // below comes from that same index.
     await git(worktree, ['add', '-A'], env);
-    const diff = (extra: string[]) => git(worktree, ['diff', '--cached', '--no-color', '-M', ...extra, base], env);
+    // Private inputs remain private even if the agent force-staged them.
+    const paths = ['--', '.', ':(exclude).acp/local/**'];
+    const args = (extra: string[]) => ['diff', '--cached', '--no-textconv', '--no-color', '-M', ...extra, base, ...paths];
+    const diff = (extra: string[]) => git(worktree, args(extra), env);
+    const metadata = async (extra: string[]) => utf8Paths(await gitBytes(worktree, args(extra), env));
     const [numstat, names, raw, fullDiff, patch] = await Promise.all([
-      diff(['--numstat', '-z']),
-      diff(['--name-status', '-z']),
-      diff(['--raw', '-z', '--no-abbrev']),
+      metadata(['--numstat', '-z']),
+      metadata(['--name-status', '-z']),
+      metadata(['--raw', '-z', '--no-abbrev']),
       diff([]),
-      gitBytes(worktree, ['diff', '--cached', '--no-color', '-M', '--binary', '--full-index', base], env),
+      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '-M', '--binary', '--full-index', base, ...paths], env),
     ]);
     const statusOf = parseNameStatus(names);
     const files: ChangedFile[] = parseNumstat(numstat).map(file => ({

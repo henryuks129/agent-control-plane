@@ -1,11 +1,11 @@
 // Starting, stopping and checking the background workers that run session
 // turns, on a real computer. Tests use stand-ins for these.
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runCommand } from '../providers/detect.js';
+import { agentEnv, runCommand } from '../providers/detect.js';
 import type { SessionDeps } from './service.js';
 
 /** ACP's own entry point, whether it runs built (`.js`) or from the sources (`.ts`). */
@@ -33,10 +33,12 @@ export function workerLaunch(sessionId: string, host: { execPath: string; execAr
   };
 }
 
-export function realSessionDeps(where: { root: string; dataDir: string }): SessionDeps {
+export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses): SessionDeps {
+
   return {
     run: runCommand,
-    startWorker(sessionId) {
+    settle: () => settleOwnGroup(),
+    startWorker(sessionId, turn) {
       // The worker's own errors (not the agent's output) go to a file beside
       // the session's log, so a worker that fails can be diagnosed.
       const folder = path.join(where.dataDir, 'sessions', sessionId);
@@ -47,10 +49,11 @@ export function realSessionDeps(where: { root: string; dataDir: string }): Sessi
         // exits, and leads its own process group, so stopping the group also
         // stops the agent it started. execArgv carries a loader such as tsx
         // when ACP runs from its sources.
-        const launch = workerLaunch(sessionId, { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: process.env, electron: Boolean(process.versions.electron) });
-        const child = spawn(launch.file, launch.args, {
+        const launch = workerLaunch(sessionId, { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: agentEnv(), electron: Boolean(process.versions.electron) });
+        const child = spawn(launch.file, [...launch.args, ...(turn ? [String(turn)] : [])], {
           cwd: where.root,
           env: launch.env,
+
           detached: true,
           stdio: ['ignore', 'ignore', errors],
           windowsHide: true,
@@ -62,26 +65,92 @@ export function realSessionDeps(where: { root: string; dataDir: string }): Sessi
         fs.closeSync(errors);
       }
     },
-    stopProcess(pid) {
+    stopProcess(pid, force) {
       if (process.platform === 'win32') {
         // On Windows a process group cannot be signalled; end the whole tree.
-        spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+        // Waited for, so the check that follows sees taskkill's result.
+        spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
         return;
       }
+      const signal = force ? 'SIGKILL' : 'SIGTERM';
       try {
-        process.kill(-pid, 'SIGTERM');
+        process.kill(-pid, signal);
       } catch {
-        try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+        try { process.kill(pid, signal); } catch { /* already gone */ }
       }
     },
     isAlive(pid) {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch (error) {
-        // EPERM: it exists but belongs to someone else.
-        return (error as NodeJS.ErrnoException).code === 'EPERM';
+      // The worker leads its own process group, so the group lives on while
+      // anything it started does, even after the worker itself has exited.
+      // Windows has no groups to ask; taskkill /T ends the tree there.
+      if (process.platform === 'win32') {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (error) {
+          // EPERM: it exists but belongs to someone else.
+          return (error as NodeJS.ErrnoException).code === 'EPERM';
+        }
       }
+      try {
+        process.kill(-pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+      }
+      // The group exists, but it may hold only zombies, which have exited.
+      // When the listing cannot be read the group is taken as still running.
+      const running = runningInGroup(pid, list);
+      return running === undefined || running.length > 0;
     },
   };
+}
+
+export interface ProcessRow { pid: number; group: number; state: string }
+/** Every process on the computer, or undefined when the listing cannot be read. */
+export type ProcessLister = () => ProcessRow[] | undefined;
+
+export const listProcesses: ProcessLister = () => {
+  const listing = spawnSync('ps', ['-A', '-o', 'pid=,pgid=,stat='], { encoding: 'utf8' });
+  if (listing.error || listing.status !== 0) return undefined;
+  return listing.stdout.split('\n')
+    .map(line => line.trim().split(/\s+/))
+    .filter(fields => fields.length >= 3)
+    .map(([pid, group, state]) => ({ pid: Number(pid), group: Number(group), state }))
+    // The listing's own process, when it runs in the group being asked about.
+    .filter(row => row.pid !== listing.pid);
+};
+
+/** The processes of `group` still running (a zombie has exited), or undefined when unknown. */
+function runningInGroup(group: number, list: ProcessLister, except: number[] = []): number[] | undefined {
+  const rows = list();
+  if (!rows) return undefined;
+  return rows.filter(row => row.group === group && !row.state.startsWith('Z') && !except.includes(row.pid)).map(row => row.pid);
+}
+
+/**
+ * Called by the worker once its agent has returned, so a turn ends only when
+ * the agent and anything it started have exited. Whatever is left is asked
+ * to stop, then forced. True only when a listing shows nothing left; a
+ * listing that cannot be read never confirms an exit.
+ */
+export async function settleOwnGroup(options: { graceMs?: number; pollMs?: number; list?: ProcessLister } = {}): Promise<boolean> {
+  // On Windows the runner already ends the whole tree with taskkill /T.
+  if (process.platform === 'win32') return true;
+  const graceMs = options.graceMs ?? 5000;
+  const pollMs = options.pollMs ?? 200;
+  const list = options.list ?? listProcesses;
+  const others = () => runningInGroup(process.pid, list, [process.pid]);
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+    let left = others();
+    if (left === undefined) return false;
+    if (left.length === 0) return true;
+    for (const pid of left) { try { process.kill(pid, signal); } catch { /* already gone */ } }
+    for (let waited = 0; waited < graceMs && left.length > 0; waited += pollMs) {
+      await new Promise(resolve => setTimeout(resolve, pollMs));
+      left = others();
+      if (left === undefined) return false;
+    }
+    if (left.length === 0) return true;
+  }
+  return false;
 }

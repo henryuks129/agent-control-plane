@@ -42,13 +42,12 @@ if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd()
 // The commands above only read and write files, so they finish before the
 // database is loaded. That keeps them fast, and keeps Node's "SQLite is
 // experimental" warning out of their output.
-const [{ Orchestrator }, { startUi }, { checkOciDeployment }] = await Promise.all([import('../agents/orchestrator.js'), import('./ui.js'), import('../deployment/oci.js')]);
+const [{ Orchestrator }, { startUi }] = await Promise.all([import('../agents/orchestrator.js'), import('./ui.js')]);
 const acp=new Orchestrator();
 try{
  if(command==='help'){usage();process.exit(0)}
  if(command==='doctor'){console.log(JSON.stringify({version:'0.3.1',node:process.version,dataDir:acp.config.dataDir,artifactsDir:acp.config.artifactsDir,uiHost:acp.config.uiHost,nvidiaConfigured:Boolean(acp.config.nvidia.apiKey),nvidiaBaseUrl:acp.config.nvidia.baseUrl,maxConcurrency:acp.config.maxConcurrency,requestTimeoutMs:acp.config.requestTimeoutMs,modelCooldownMs:acp.config.modelCooldownMs,reviewerTimeoutMs:acp.config.reviewerTimeoutMs,researcherTimeoutMs:acp.config.researcherTimeoutMs,builderTimeoutMs:acp.config.builderTimeoutMs,models:acp.router.all(),budgets:acp.config.budgets,fallow:acp.config.fallowCommand,coderabbitEnabled:acp.config.coderabbitEnabled},null,2));process.exit(0)}
  if(command==='ui'){startUi(acp,acp.config.uiPort,acp.config.uiHost);}
- else if(command==='deployment:oci:check'){console.log(JSON.stringify(checkOciDeployment(),null,2));}
  else if(command==='project:onboard'){console.log(JSON.stringify(await acp.onboardProject(args[0]),null,2));}
  else if(command==='project:list'){console.log(JSON.stringify(acp.projects(),null,2));}
  else if(command==='project:show'){console.log(JSON.stringify(acp.project(args[0]),null,2));}

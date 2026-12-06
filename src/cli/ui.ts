@@ -4,7 +4,7 @@
 //
 //   /api/app/*      the web app's API (src/app/api.ts)
 //   /api/sessions/* sessions as JSON (src/sessions/api.ts)
-//   /api/usage      stored plan readings; ?refresh=1 asks the agents first
+//   /api/usage      stored plan readings; POST /api/usage/refresh asks agents
 //   /healthz        for container health checks
 //   anything else   the web app's page, so its own addresses work on reload
 
@@ -14,7 +14,9 @@ import { fileURLToPath } from 'node:url';
 import type { Orchestrator } from '../agents/orchestrator.js';
 import { createAppApi } from '../app/api.js';
 import { serveWeb } from '../app/static.js';
-import { createSessionsApi } from '../sessions/api.js';
+import { apiToken, createSessionsApi } from '../sessions/api.js';
+import { accessGate } from '../app/access.js';
+
 import { realSessionDeps } from '../sessions/process.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
@@ -35,11 +37,14 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
 
 export function startUi(acp: Pick<Orchestrator, 'config'>, port: number, host = '127.0.0.1', env: NodeJS.ProcessEnv = process.env) {
   const origins=trustedOrigins(env);
+  const token = apiToken(acp.config.dataDir, env);
+  const authorize = accessGate(token);
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),origins);}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token,trusted:origins});}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
   const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where),origins);}return app(request,response,url);};
+
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
     try {
@@ -47,10 +52,15 @@ export function startUi(acp: Pick<Orchestrator, 'config'>, port: number, host = 
       if (wrongHost) return json(response,403,{error:wrongHost});
       if (request.method==='POST') { const refusal=writeRefusal(request,origins); if (refusal) return json(response,refusal[0],{error:refusal[1]}); }
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+      if (authorize(request, response, url)) return;
       if (await sessionsApi(request, response, url)) return;
       if (await appApi(request, response, url)) return;
-      if (url.pathname === '/api/usage' && request.method === 'GET') { if (url.searchParams.get('refresh') === '1') await refreshUsage({ dataDir: acp.config.dataDir }, { rpc: rpcSession, now: () => new Date() }); return json(response, 200, usageReport({ dataDir: acp.config.dataDir })); }
-      if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
+      if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: acp.config.dataDir}));
+      if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: acp.config.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:acp.config.dataDir})); }
+      if (url.pathname === '/healthz') {
+        if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
+        return json(response, 200, { status: 'ok' });
+      }
       if (serveWeb(request, response, url)) return;
       return json(response, 404, { error: 'Not found' });
     } catch (error) {

@@ -108,25 +108,41 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
 
 /** Copies the files and skills into the worktree, hidden from Git there. */
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {
-  if (context.attachments.length) {
-    const target = realFolderIn(worktree, ATTACHMENTS_IN_WORKTREE);
-    for (const file of context.attachments) {
-      const destination = path.join(target, `${file.id}-${file.name}`);
-      if (fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) throw new ContextError(400, `${ATTACHMENTS_IN_WORKTREE}/${file.id}-${file.name} is a link in this repository, so acp will not write through it`);
-      fs.copyFileSync(payload(dataDir, file.id), destination);
+  // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
+  const placed: string[] = [];
+  try {
+    if (context.attachments.length) {
+      const target = realFolderIn(worktree, ATTACHMENTS_IN_WORKTREE);
+      // Excluded before anything is copied, so no attachment is ever visible to Git.
+      // `info/exclude` is never committed, so the person's repository is unchanged.
+      const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
+      const exclude = path.resolve(worktree, stdout.trim());
+      const line = `/${ATTACHMENTS_IN_WORKTREE}/`;
+      const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+      if (!existing.split('\n').includes(line)) {
+        fs.mkdirSync(path.dirname(exclude), { recursive: true });
+        fs.writeFileSync(exclude, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
+      }
+      for (const file of context.attachments) {
+        const destination = path.join(target, `${file.id}-${file.name}`);
+        const there = fs.lstatSync(destination, { throwIfNoEntry: false });
+        if (there?.isSymbolicLink()) throw new ContextError(400, `${ATTACHMENTS_IN_WORKTREE}/${file.id}-${file.name} is a link in this repository, so acp will not write through it`);
+        // An earlier turn's copy of the same upload stays; only new copies are this call's.
+        if (there) {
+          if (!there.isFile() || !fs.readFileSync(destination).equals(fs.readFileSync(payload(dataDir, file.id)))) throw new ContextError(409, 'An earlier copy of this attachment was changed; add it again');
+          continue;
+        }
+        placed.push(destination);
+        fs.copyFileSync(payload(dataDir, file.id), destination);
+      }
     }
-    // `info/exclude` is never committed, so the person's repository is unchanged.
-    const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
-    const exclude = path.resolve(worktree, stdout.trim());
-    const line = `/${ATTACHMENTS_IN_WORKTREE}/`;
-    const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-    if (!existing.split('\n').includes(line)) {
-      fs.mkdirSync(path.dirname(exclude), { recursive: true });
-      fs.writeFileSync(exclude, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
-    }
+    if (context.skills.length) await attachSkills(worktree, context.skills);
+  } catch (error) {
+    for (const file of placed) fs.rmSync(file, { force: true });
+    throw error;
   }
-  if (context.skills.length) await attachSkills(worktree, context.skills);
 }
+
 
 /**
  * `relative` under `worktree`, made one folder at a time. A repository can
@@ -175,4 +191,12 @@ export function readTurnContext(dataDir: string, sessionId: string, turn: number
   } catch {
     return null;
   }
+}
+
+
+/** Save the display record before placing inputs: a failed record write leaves the worktree untouched. */
+export async function prepareTurnContext(worktree: string, dataDir: string, sessionId: string, turn: number, context: ResolvedContext, words: string): Promise<void> {
+  saveTurnContext(dataDir,sessionId,turn,{context:toTurnContext(context),words});
+  try {await placeContext(worktree,dataDir,context);}
+  catch(error) {fs.rmSync(contextFile(dataDir,sessionId,turn),{force:true});throw error;}
 }
