@@ -13,17 +13,20 @@ each decision are in [docs/decisions](docs/decisions).
 
 You need Node.js 22.15 or newer on the 22.x line, or 23.10 and newer and Git. Docker is optional.
 
+
 ```bash
 git clone https://github.com/henryuks129/agent-control-plane.git
 cd agent-control-plane
 npm install
 npm run typecheck
 npm run build
+npm run web:build
 npm test
 ```
 
-To run the dashboard: `acp start`, then open
-<http://127.0.0.1:4317>. To run it in Docker, follow
+To run the app: `acp start`, then open
+<http://127.0.0.1:4317>. While working on the app itself, `npm run web:dev`
+serves it with live reload and passes `/api` to that server. To run it in Docker, follow
 [docs/guides/docker.md](docs/guides/docker.md).
 
 ## What we accept from outside the team

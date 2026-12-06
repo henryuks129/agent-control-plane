@@ -33,7 +33,6 @@ create a file called `.env` next to `compose.yaml`:
 |---|---|---|
 | `NVIDIA_API_KEY` | Key for NVIDIA's free model tier | empty (no live model calls) |
 | `NVIDIA_BASE_URL` | NVIDIA API address | `https://integrate.api.nvidia.com/v1` |
-| `ACP_SECRET_ENCRYPTION_KEY` | Encrypts saved credentials. Make one with `openssl rand -base64 32` | empty |
 | `ACP_MAX_CONCURRENCY` | Tasks running at once | `4` |
 | `ACP_REQUEST_TIMEOUT_MS` | How long to wait for a model | `45000` |
 | `CODERABBIT_ENABLED` | Use CodeRabbit in review | `false` |

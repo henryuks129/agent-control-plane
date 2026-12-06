@@ -144,7 +144,7 @@ test('a follow-up without the agent session ID is refused, never sent to the lat
 test('events become readable lines, and the agent session ID is picked out', () => {
   assert.deepEqual(readAgentLine('codex', '{"type":"thread.started","thread_id":"01a2"}'), { sessionId: '01a2' });
   assert.deepEqual(readAgentLine('codex', '{"type":"item.completed","item":{"type":"agent_message","text":"PELICAN"}}'), { text: 'PELICAN', kind: 'message' });
-  assert.deepEqual(readAgentLine('codex', '{"type":"item.completed","item":{"type":"command_execution","command":"ls -a"}}'), { text: '$ ls -a', kind: 'action' });
+  assert.deepEqual(readAgentLine('codex', '{"type":"item.completed","item":{"type":"command_execution","command":"ls -a"}}'), { text: '$ ls …', kind: 'action' });
   assert.deepEqual(readAgentLine('codex', '{"type":"turn.failed","error":{"message":"rate limited"}}'), { text: 'error: rate limited', kind: 'error' });
   assert.deepEqual(readAgentLine('codex', '{"type":"turn.started"}'), {});
   assert.deepEqual(readAgentLine('opencode', '{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"OK"}}'), { sessionId: 'ses_1', text: 'OK', kind: 'message' });
