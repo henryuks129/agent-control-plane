@@ -502,13 +502,24 @@ test('a read-only ledger gives up on a held lock quickly instead of holding up t
   reader.close();
 });
 
-test('the task store, which serves UI requests on one thread, waits only briefly for a lock', async () => {
+test('the task store, which serves UI requests on one thread, gives up on a held lock quickly', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
   const { Store } = await import('../src/storage/db.js');
-  const store = new Store(tempDir());
-  const db = (store as unknown as { db: { prepare(sql: string): { get(): Record<string, number> } } }).db;
-  const timeout = Object.values(db.prepare('PRAGMA busy_timeout').get())[0];
-  assert.ok(timeout > 0 && timeout <= 500, `store timeout ${timeout}`);
-  store.close();
+  const dataDir = tempDir();
+  const store = new Store(dataDir);
+  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  try {
+    const started = Date.now();
+    assert.throws(() => store.modelHealth(), /locked|busy/i);
+    const waited = Date.now() - started;
+    // It waits a little for the lock, then fails: never seconds on the request thread.
+    assert.ok(waited >= 150 && waited < 1000, `waited ${waited} ms`);
+  } finally {
+    holder.exec('ROLLBACK');
+    holder.close();
+    store.close();
+  }
 });
 
 test('a refresh run from the UI server gives up on a held lock quickly', async () => {
