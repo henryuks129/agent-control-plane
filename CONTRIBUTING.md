@@ -186,3 +186,5 @@ repository's Security tab.
 
 ACP is [MIT licensed](LICENSE). By contributing, you agree your contribution
 is released under the same licence.
+
+If a limit job has already sent a close request when you restore `keep-open`, wait for that job to finish, then reopen the pull request with `keep-open` still attached. The reopened event preserves the exemption.

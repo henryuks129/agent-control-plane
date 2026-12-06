@@ -17,7 +17,7 @@ Build a reliable, provider-agnostic multi-agent engineering control plane that m
 11. Secrets must never be written to task state, checkpoints, logs, prompts, or Git.
 12. Review findings must distinguish evidence from model judgment.
 
-<!-- acp:begin sha256=dc4d2fac233c generated from .acp/ by ACP; edit the files in .acp/ instead of this block -->
+<!-- acp:begin sha256=792a09c81831 generated from .acp/ by ACP; edit the files in .acp/ instead of this block -->
 ## Project memory (managed by ACP)
 
 # Project knowledge
@@ -36,8 +36,10 @@ this. The non-negotiable rules are in AGENTS.md and are not repeated here.
 ## Rules
 
 - Changes go branch → pull request → `dev` → pull request → `main`. Never
-  push to `dev` or `main`. Open pull requests into `dev`; the maintainer
-  merges.
+  push to `dev` or `main`. Open pull requests into `dev`. Anyone on the
+  team (everyone with write access, whether or not they are listed yet in
+  `.github/TRIAGE_EXEMPTIONS.td`) may merge into `dev` once the required checks pass; only the maintainer merges
+  `dev` into `main`.
 - Commit messages and pull request text carry no dates, no tool or AI
   attribution, and do not name or compare other products.
 - Node built-ins first. Ask before adding a dependency.
