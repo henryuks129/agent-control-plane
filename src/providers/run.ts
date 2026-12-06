@@ -168,7 +168,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
       : 'If the model is not available on your plan, choose another with --model <name>.';
   }
 
-  const changed = await changedFiles(worktree);
+  const changed = result.refused ? [] : await changedFiles(worktree);
 
   return {
     hint,

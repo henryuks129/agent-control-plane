@@ -14,7 +14,7 @@ import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { runSessionsCommand } from '../src/sessions/cli.js';
 import { followSession, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
-import { runTurn } from '../src/sessions/worker.js';
+import { gitState, runTurn } from '../src/sessions/worker.js';
 
 // ---- A project, and agents that stand in for the real tools ----
 
@@ -522,4 +522,38 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
     /Sessions work with claude, codex, opencode for now\. Use acp run gemini/,
   );
   assert.equal(calls.length, 0);
+});
+
+test('failure from an older or completed worker cannot change the current session', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const store = new SessionStore(project.dataDir);
+  store.stop(session.id);
+  store.openTurn(session.id, 'more', 5);
+  store.setPid(session.id, 4242);
+  assert.equal(store.needsYou(session.id, 'late failure', 1), false);
+  assert.equal(store.get(session.id)!.status, 'working');
+  assert.equal(store.get(session.id)!.pid, 4242);
+  assert.equal(store.turns(session.id)[1].endedAt, undefined);
+  store.needsYou(session.id, 'current failure', 2);
+  assert.equal(store.get(session.id)!.reason, 'current failure');
+  assert.equal(store.needsYou(session.id, 'log failure after completion', 2), false);
+  assert.equal(store.get(session.id)!.reason, 'current failure');
+  store.close();
+});
+
+test('Git inspection preserves successful measurements and reports unavailable ones', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const state = await gitState(session, async args => {
+    if (args[0] === 'status') return ' M changed.ts\n';
+    throw new Error('timed out');
+  });
+  assert.deepEqual(state.changed, ['changed.ts']);
+  assert.deepEqual(state.gitInspection, { changed: true, commits: false });
+  const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
+  assert.match(text, /changed   changed.ts/);
+  assert.match(text, /commits   unavailable/);
 });

@@ -205,9 +205,15 @@ export class SessionStore {
   }
 
   /** Marks a working session as needing the person, for example when its worker died. */
-  needsYou(id: string, reason: string) {
-    this.db.prepare("UPDATE sessions SET status='needs you',reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(reason, new Date().toISOString(), id);
-    this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='needs you' WHERE session_id=? AND ended_at IS NULL").run(new Date().toISOString(), id);
+  needsYou(id: string, reason: string, turn?: number): boolean {
+    return this.locked(() => {
+      const latest = this.turns(id).at(-1);
+      if (!latest || latest.endedAt || (turn !== undefined && latest.n !== turn) || this.get(id)?.status !== 'working') return false;
+      const now = new Date().toISOString();
+      this.db.prepare("UPDATE sessions SET status='needs you',reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(reason, now, id);
+      this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='needs you' WHERE session_id=? AND n=? AND ended_at IS NULL").run(now, id, latest.n);
+      return true;
+    });
   }
 
   stop(id: string) {

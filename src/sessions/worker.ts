@@ -56,17 +56,18 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
 }
 
-async function gitState(session: Session): Promise<{ changed: string[]; commits: number }> {
-  try {
-    // Bounded: a stalled Git would keep the turn working, holding a slot in
-    // the session limit and blocking a follow-up, with no agent running.
-    const status = (await exec('git', ['status', '--porcelain', '-uall'], { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout;
-    const commits = Number((await exec('git', ['rev-list', '--count', 'HEAD', `^${session.base}`], { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout.trim());
-    return { changed: status.split('\n').filter(Boolean).map(line => line.slice(3)).sort(), commits };
-  } catch {
-    // The worktree was removed by hand. The checkpoint still records the rest.
-    return { changed: [], commits: 0 };
-  }
+export async function gitState(session: Session, inspect: (args: string[]) => Promise<string> = async args => (await exec('git', args, { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout): Promise<{ changed: string[]; commits: number; gitInspection: { changed: boolean; commits: boolean } }> {
+  // Independent measurements: one unavailable command must not erase the other.
+  const [status, count] = await Promise.allSettled([
+    inspect(['status', '--porcelain', '-uall']),
+    inspect(['rev-list', '--count', 'HEAD', '^' + session.base]),
+  ]);
+  const commits = count.status === 'fulfilled' ? Number(count.value.trim()) : NaN;
+  return {
+    changed: status.status === 'fulfilled' ? status.value.split('\n').filter(Boolean).map(line => line.slice(3)).sort() : [],
+    commits: Number.isFinite(commits) ? commits : 0,
+    gitInspection: { changed: status.status === 'fulfilled', commits: Number.isFinite(commits) },
+  };
 }
 
 export async function runTurn(where: { dataDir: string }, sessionId: string, deps: { run: CommandRunner }): Promise<void> {
@@ -85,8 +86,9 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
       await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, deps);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      append(log, `\n· turn ${turn.n} needs you: ${reason}\n`);
-      store.needsYou(sessionId, reason);
+      if (store.needsYou(sessionId, reason, turn.n)) {
+        try { append(log, `\n· turn ${turn.n} needs you: ${reason}\n`); } catch { /* The recorded outcome stands if its log cannot be written. */ }
+      }
     }
   } finally {
     store.close();
@@ -156,7 +158,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // checkpoint says so.
   if (store.get(session.id)?.status === 'stopped') { status = 'stopped'; reason = undefined; }
 
-  const { changed, commits } = await gitState(session);
+  const { changed, commits, gitInspection } = await gitState(session);
   const goal = earlier[0] ?? request;
   const checkpoint: SessionCheckpoint = {
     session: session.id,
@@ -172,6 +174,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     branch: session.branch,
     changed,
     commits,
+    gitInspection,
     lastMessage: shorten(lastMessage),
     next: nextStep(status, reason),
     at: new Date().toISOString(),
