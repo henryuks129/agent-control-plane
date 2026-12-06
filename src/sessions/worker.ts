@@ -85,6 +85,9 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     const turns = store.turns(sessionId);
     const turn = turns.at(-1)!;
     if (turn.endedAt) return;
+    // A stop asked for before this worker got going: end the turn without
+    // starting the agent.
+    if (session.stopping === turn.n) { store.stop(sessionId, turn.n); return; }
     const log = outputFile(where.dataDir, sessionId);
     append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
 
@@ -126,6 +129,11 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       if (event.kind === 'message') lastMessage = session.agent === 'claude' ? `${lastMessage}\n${event.text}` : event.text;
     }
   };
+
+  // Building the prompt takes a moment; a stop asked for meanwhile means the
+  // agent is not started at all.
+  if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
+  if (!store.turnOpen(session.id, n)) return;
 
   const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
     cwd: session.worktree,
@@ -191,7 +199,6 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };
-  if (store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint })) {
-    append(log, `\n· ${status}${reason ? `: ${reason}` : ''}\n`);
-  }
+  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  if (ended) append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
 }

@@ -736,33 +736,99 @@ test('a turn ending while its stop is recorded ends as stopped, however late the
   const store = new SessionStore(project.dataDir);
   store.requestStop(session.id, 1);
   const checkpoint = { session: session.id, name: session.name, agent: session.agent, turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, changed: [], commits: 0, lastMessage: '', next: '', at: '' } as never;
-  assert.equal(store.finishTurn(session.id, 1, { exitCode: 0, status: 'done', checkpoint }), true);
+  assert.deepEqual(store.finishTurn(session.id, 1, { exitCode: 0, status: 'done', checkpoint }), { status: 'stopped', reason: undefined });
   const after = store.get(session.id)!;
   assert.equal(after.status, 'stopped');
   assert.equal(after.checkpoint!.status, 'stopped');
   assert.deepEqual(store.turns(session.id).map(turn => turn.outcome), ['stopped']);
 });
 
-test('two ACPs opening an older sessions database together both add the new column safely', () => {
+test('two ACPs opening an older sessions database at the same moment both succeed', { timeout: 30_000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-migrate-'));
   new SessionStore(dataDir).close();
+  const file = path.join(dataDir, 'acp.sqlite');
+  const old = new DatabaseSync(file);
   // Back to the first released schema, without the stop marker.
-  const old = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
   old.exec('ALTER TABLE sessions DROP COLUMN stopping');
-  // Another ACP holds a reading view of the old schema while this one opens.
-  old.exec('BEGIN');
-  old.prepare('PRAGMA table_info(sessions)').all();
+  // Holding the write lock lets both ACPs read the old schema, then makes
+  // both wait to change it: the moment the race needs.
+  old.exec('BEGIN IMMEDIATE');
+  const store = new URL('../src/sessions/store.js', import.meta.url).href;
+  const open = () => new Promise<{ code: number | null; err: string }>(resolve => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { SessionStore } from ${JSON.stringify(store)}; new SessionStore(${JSON.stringify(dataDir)}).close();`], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('close', code => resolve({ code, err }));
+  });
+  const both = Promise.all([open(), open()]);
+  await new Promise(resolve => setTimeout(resolve, 1500));
   old.exec('COMMIT');
-  const first = new SessionStore(dataDir);
-  const second = new SessionStore(dataDir);
-  first.close();
-  second.close();
-  const columns = (old.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(column => column.name);
-  assert.ok(columns.includes('stopping'));
+  const results = await both;
   old.close();
+  for (const result of results) assert.equal(result.code, 0, result.err);
 });
 
 test('the environment given to any agent, interactive or not, leaves out ACP_API_TOKEN', () => {
   const env = agentEnv({ PATH: '/bin', ACP_API_TOKEN: 'secret-token-0123456789' });
   assert.deepEqual(env, { PATH: '/bin' });
+});
+
+// ---- Fourth review ----
+
+test('ACP_API_TOKEN is left out however its name is cased, as Windows reads names', () => {
+  assert.deepEqual(agentEnv({ PATH: '/bin', Acp_Api_Token: 'secret-token-0123456789', acp_api_token: 'x' }), { PATH: '/bin' });
+});
+
+test('without hard links, a token already on disk is never replaced', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
+  const noLinks = () => { throw Object.assign(new Error('not supported'), { code: 'EPERM' }); };
+  const first = apiToken(dataDir, {}, { link: noLinks });
+  // Another ACP that saw no file a moment ago publishes after this one did.
+  const second = apiToken(dataDir, {}, { link: noLinks, exists: () => false });
+  assert.equal(second, first);
+  assert.deepEqual(fs.readdirSync(dataDir), ['api-token']);
+});
+
+test('a stop for a session whose worker has not started yet is not confirmed, and its agent is never started', async () => {
+  const project = tempProject();
+  const { run, calls } = fakeAgents();
+  const { deps } = fakeDeps(run, { startWorker: () => 5 });
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  // Between create and setPid: working, with no worker recorded.
+  const store = new SessionStore(project.dataDir);
+  store.setPid(session.id, undefined);
+  await assert.rejects(stopSession(where(project), session.name, deps), /not confirmed|still starting/);
+  assert.equal(store.get(session.id)!.status, 'working');
+  // The worker that starts now finds the stop and does not run the agent.
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  assert.equal(calls.length, 0);
+  assert.equal(store.get(session.id)!.status, 'stopped');
+});
+
+test('the log says how the turn really ended when a stop decided it', async () => {
+  const project = tempProject();
+  let store!: SessionStore;
+  let id = '';
+  const { run } = fakeAgents({ reply: () => { store.requestStop(id, 1); } });
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  id = session.id;
+  store = new SessionStore(project.dataDir);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const log = readOutput(project.dataDir, session.id, 0).text;
+  assert.match(log, /· stopped\n$/);
+  assert.doesNotMatch(log, /· done/);
+});
+
+test('a stop for an older turn never overwrites the stop marker of a newer one', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  await sendFollowUp(where(project), session.name, 'more', deps);
+  const store = new SessionStore(project.dataDir);
+  store.requestStop(session.id, 2);
+  store.requestStop(session.id, 1);
+  assert.equal(store.get(session.id)!.stopping, 2);
 });

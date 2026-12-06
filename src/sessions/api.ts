@@ -65,11 +65,43 @@ function checkToken(token: string, where: string): string {
  * otherwise made once and kept in `api-token` in the data folder, readable
  * only by the person who owns it.
  */
-export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env): string {
+/** Waits without yielding: apiToken is synchronous, and the wait is short. */
+function pause(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Runs `work` while holding a lock folder beside `file` (making a folder is
+ * atomic everywhere). A lock older than a few seconds is from an ACP that
+ * stopped part way, and is taken over.
+ */
+function withFileLock<T>(file: string, work: () => T): T {
+  const lock = `${file}.lock`;
+  for (let waited = 0; ; waited += 20) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (waited >= 3000) { fs.rmSync(lock, { recursive: true, force: true }); continue; }
+      pause(20);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+/** `link` and `exists` stand in for the file system in tests. */
+export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env, fsCalls: { link?: (from: string, to: string) => void; exists?: (file: string) => boolean } = {}): string {
+  const link = fsCalls.link ?? fs.linkSync;
+  const exists = fsCalls.exists ?? fs.existsSync;
   const set = env.ACP_API_TOKEN?.trim();
   if (set) return checkToken(set, 'ACP_API_TOKEN');
   const file = path.join(dataDir, 'api-token');
-  if (!fs.existsSync(file)) {
+  if (!exists(file)) {
     fs.mkdirSync(dataDir, { recursive: true });
     // Written whole to a file of its own, then linked into place: another
     // ACP never reads it half-written, and if two start at once the first
@@ -78,14 +110,14 @@ export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env):
     try {
       fs.writeFileSync(draft, `${randomBytes(32).toString('base64url')}\n`, { flag: 'wx', mode: 0o600 });
       try {
-        fs.linkSync(draft, file);
+        link(draft, file);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') throw error;
-        // A file system without hard links: a rename still puts the whole
-        // file in place at once, though two first starts racing here could
-        // each keep their own; the later one is the token on disk.
-        if (!fs.existsSync(file)) fs.renameSync(draft, file);
+        // A file system without hard links. A rename puts the whole file in
+        // place at once but would replace a token another ACP already
+        // published and holds, so one ACP at a time checks and renames.
+        withFileLock(file, () => { if (!fs.existsSync(file)) fs.renameSync(draft, file); });
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;

@@ -53,6 +53,9 @@ export interface Turn {
   outcome?: SessionStatus;
 }
 
+/** How a turn was ended, as written. */
+export interface TurnEnd { status: Exclude<SessionStatus, 'working'>; reason?: string }
+
 export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
 
 export class SessionStore {
@@ -185,7 +188,10 @@ export class SessionStore {
 
   /** Records that turn `n` is being stopped, so whoever ends it ends it as stopped. */
   requestStop(id: string, n: number) {
-    this.db.prepare("UPDATE sessions SET stopping=? WHERE id=? AND status='working'").run(n, id);
+    // Only while turn n is still open, so a stop that was asked for an
+    // earlier turn cannot overwrite a newer turn's marker.
+    this.db.prepare(`UPDATE sessions SET stopping=? WHERE id=? AND status='working'
+      AND EXISTS (SELECT 1 FROM session_turns WHERE session_id=? AND n=? AND ended_at IS NULL)`).run(n, id, id, n);
   }
 
   /** True while turn `n` has not ended. Only one turn is open at a time, so it is also the latest. */
@@ -199,7 +205,7 @@ export class SessionStore {
    * ended: a worker from an earlier turn that finishes late, after a stop and
    * a follow-up, must not change the newer turn.
    */
-  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint): boolean {
+  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint): TurnEnd | undefined {
     const now = new Date().toISOString();
     return this.locked(() => {
       // A stop asked for this turn decides how it ends, read here under the
@@ -213,15 +219,18 @@ export class SessionStore {
       const ended = n === undefined
         ? this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(now, exitCode, outcome, id)
         : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);
-      if (Number(ended.changes) === 0) return false;
+      if (Number(ended.changes) === 0) return undefined;
       this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(outcome, reason, now, id);
       if (checkpoint) this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(checkpoint), now, id);
-      return true;
+      return { status: outcome, reason: reason ?? undefined };
     });
   }
 
-  /** Records how turn `n` ended, unless it has already ended (it was stopped). */
-  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }): boolean {
+  /**
+   * Records how turn `n` ended, unless it has already ended (it was stopped).
+   * Returns the outcome written, which a recorded stop may have changed.
+   */
+  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }): TurnEnd | undefined {
     return this.endTurn(id, n, end.status, end.reason ?? null, end.exitCode, end.checkpoint);
   }
 
