@@ -16,7 +16,7 @@ import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
 import { followSession, listSessions, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
-import { runTurn } from '../src/sessions/worker.js';
+import { runTurn, gitState } from '../src/sessions/worker.js';
 
 // ---- A project, and agents that stand in for the real tools ----
 
@@ -917,4 +917,19 @@ test('a Claude follow-up without a native session ID warns that only prior reque
  const result=await runSessionsCommand('sessions:send',['interrupted','continue'],where(project),{...deps,write:()=>{}});
  assert.match(result.output,/new Claude.*conversation|Claude.*new conversation/);
  assert.match(result.output,/earlier requests/);
+});
+
+test('Git inspection preserves successful measurements and reports unavailable ones', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const state = await gitState(session, async args => {
+    if (args[0] === 'status') return ' M changed.ts\n';
+    throw new Error('timed out');
+  });
+  assert.deepEqual(state.changed, ['changed.ts']);
+  assert.deepEqual(state.gitInspection, { changed: true, commits: false });
+  const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
+  assert.match(text, /changed   changed.ts/);
+  assert.match(text, /commits   unavailable/);
 });

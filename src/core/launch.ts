@@ -60,9 +60,13 @@ function resolveOnWindows(binary: string, env: NodeJS.ProcessEnv, exists: (file:
   return undefined;
 }
 
-function quoteForCmd(arg: string): string {
+function quoteForCmd(arg: string, isProgram = false): string {
   if (UNSAFE_FOR_CMD.test(arg)) {
-    throw new Error(`The argument ${JSON.stringify(arg)} cannot be passed safely to a Windows .cmd program. Remove " % ! ^ and line breaks from it.`);
+    // The program path comes from PATH, often from the user's own folder
+    // name, so the fix is different from an argument's.
+    throw new Error(isProgram
+      ? `The program path ${JSON.stringify(arg)} cannot be started safely through cmd.exe: it holds " % ! ^ or a line break. Install the tool in a folder without them.`
+      : `The argument ${JSON.stringify(arg)} cannot be passed safely to a Windows .cmd program. Remove " % ! ^ and line breaks from it.`);
   }
   // A backslash before the closing quote would escape it, so trailing
   // backslashes are doubled; the program still receives one of each.
@@ -81,7 +85,7 @@ export function launchFor(binary: string, args: string[], host: LaunchHost = {})
 
   // /d skips AutoRun commands; /s with /c strips only the outer quotes and
   // runs the rest exactly as written.
-  const line = [resolved, ...args].map(quoteForCmd).join(' ');
+  const line = [quoteForCmd(resolved, true), ...args.map(arg => quoteForCmd(arg))].join(' ');
   return { file: envValue(env, 'COMSPEC') ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true };
 }
 

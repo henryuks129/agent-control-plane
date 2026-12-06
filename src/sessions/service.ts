@@ -158,6 +158,7 @@ function sessionAgent(id: string) {
 async function checkReady(agent: ReturnType<typeof sessionAgent>, run: CommandRunner) {
   const status = await agentStatus(agent, run);
   if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
+  if (status.cannotStart) throw new Error(`${agent.name} cannot be started: ${status.cannotStart}`);
   // Ready, not only signed in: OpenCode's free models need no sign-in.
   if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
 }
@@ -189,6 +190,7 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
     if (input.name && store.nameTaken(project, input.name)) throw new Error(`A session called "${input.name}" already exists in this project.`);
   });
   await checkReady(agent, deps.run);
+
 
   // Time first, so ids sort by age; the random part keeps two started in the
   // same millisecond apart.
