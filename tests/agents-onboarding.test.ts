@@ -9,7 +9,7 @@ import { agentStatus, listAgents, type CommandResult, type CommandRunner, type I
 import { runAgent } from '../src/providers/run.js';
 import { runAgentsCommand } from '../src/providers/cli.js';
 import { resolveCommand } from '../src/cli/command.js';
-import { OPENCODE_AUTH_LIST, OPENCODE_MODELS_NO_KEY, OPENCODE_MODELS_VERBOSE } from './fixtures/agent-output.js';
+import { OPENCODE_AUTH_LIST, OPENCODE_MODELS_NO_KEY, OPENCODE_MODELS_VERBOSE, OPENCODE_MODELS_VERBOSE_WINDOWS } from './fixtures/agent-output.js';
 
 // Finding agents, telling whether each can work, and signing one in through
 // its own tool. The tools are stood in for with their real output.
@@ -37,6 +37,13 @@ test('OpenCode models are read from its own price list: zero cost is free', () =
     { id: 'zai-coding-plan/glm-5.4', free: true },
   ]);
   assert.deepEqual(opencode.parseModels!(''), []);
+});
+
+test('OpenCode models are read the same way on Windows, where its lines end in \\r\\n', () => {
+  assert.deepEqual(opencode.parseModels!(OPENCODE_MODELS_VERBOSE_WINDOWS), [
+    { id: 'opencode/big-pickle', free: true },
+    { id: 'opencode/claude-fable-5', free: false },
+  ]);
 });
 
 test('OpenCode with no provider key is ready, because its free models need none', async () => {
