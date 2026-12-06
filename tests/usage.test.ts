@@ -352,12 +352,12 @@ test('the server gives the same report at /api/usage, from stored readings', asy
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
   await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => new Date(), stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0);
+  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
   if (!started) return;
   try {
     const { port } = server.address() as { port: number };
-    const report = await (await fetch(`http://127.0.0.1:${port}/api/usage`)).json() as { agents: Array<{ id: string; readings: Array<{ used: number; source: string }> }> };
+    const report = await (await fetch(`http://127.0.0.1:${port}/api/usage`,{headers:{authorization:'Bearer usage-test-instance-token'}})).json() as { agents: Array<{ id: string; readings: Array<{ used: number; source: string }> }> };
     assert.deepEqual(report.agents.map(agent => agent.id), AGENTS.map(agent => agent.id));
     assert.deepEqual(report.agents[0].readings.map(r => [r.used, r.source]), [[23.5, 'reported'], [41.2, 'reported']]);
   } finally {

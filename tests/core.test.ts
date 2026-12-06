@@ -334,7 +334,7 @@ test('external review adapter is opt-in and records command evidence', async () 
 
 test('acp ui serves only the web app, its APIs and a health check', async () => {
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-ui-'));
-  const server=startUi({config:{dataDir,worktreeDir:path.join(dataDir,'worktrees')}} as any,0);
+  const server=startUi({config:{dataDir,worktreeDir:path.join(dataDir,'worktrees')}} as any,0,'127.0.0.1',{ACP_API_TOKEN:'core-test-instance-token'});
   const started=await new Promise<boolean>(resolve=>{server.once('listening',()=>resolve(true));server.once('error',()=>resolve(false));});
   if(!started) return;
   const address=server.address() as {port:number}; const base=`http://127.0.0.1:${address.port}`;
@@ -351,9 +351,9 @@ test('acp ui serves only the web app, its APIs and a health check', async () => 
     assert.deepEqual(await (await fetch(`${base}/healthz`)).json(),{status:'ok'});
     // The removed pages' own routes are gone, not answered by the page.
     for (const gone of ['/api/dashboard','/api/tasks/TASK-1/patches','/api/me','/api/github/repos','/api/projects/github','/api/libraries','/auth/github/start'])
-      assert.equal((await fetch(`${base}${gone}`)).status,404,gone);
+      assert.equal((await fetch(`${base}${gone}`,{headers:{authorization:'Bearer core-test-instance-token'}})).status,404,gone);
     for (const gone of ['/api/credentials/nvidia','/api/tasks/TASK-1/patches/P/approve','/auth/logout'])
-      assert.equal((await fetch(`${base}${gone}`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,404,gone);
+      assert.equal((await fetch(`${base}${gone}`,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer core-test-instance-token'},body:'{}'})).status,404,gone);
   } finally { await new Promise<void>(resolve=>server.close(()=>resolve())); fs.rmSync(dataDir,{recursive:true,force:true}); }
 });
 
