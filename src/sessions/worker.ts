@@ -21,6 +21,7 @@ import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
 const exec = promisify(execFile);
+const GIT_TIMEOUT_MS = 30_000;
 
 export function outputFile(dataDir: string, sessionId: string): string {
   return path.join(dataDir, 'sessions', sessionId, 'output.log');
@@ -57,8 +58,10 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
 
 async function gitState(session: Session): Promise<{ changed: string[]; commits: number }> {
   try {
-    const status = (await exec('git', ['status', '--porcelain', '-uall'], { cwd: session.worktree })).stdout;
-    const commits = Number((await exec('git', ['rev-list', '--count', 'HEAD', `^${session.base}`], { cwd: session.worktree })).stdout.trim());
+    // Bounded: a stalled Git would keep the turn working, holding a slot in
+    // the session limit and blocking a follow-up, with no agent running.
+    const status = (await exec('git', ['status', '--porcelain', '-uall'], { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout;
+    const commits = Number((await exec('git', ['rev-list', '--count', 'HEAD', `^${session.base}`], { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout.trim());
     return { changed: status.split('\n').filter(Boolean).map(line => line.slice(3)).sort(), commits };
   } catch {
     // The worktree was removed by hand. The checkpoint still records the rest.
@@ -82,7 +85,7 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
       await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, deps);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      append(log, `\n· needs you: ${reason}\n`);
+      append(log, `\n· turn ${turn.n} needs you: ${reason}\n`);
       store.needsYou(sessionId, reason);
     }
   } finally {
@@ -173,6 +176,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };
-  store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
-  append(log, `\n· ${status}${reason ? `: ${reason}` : ''}\n`);
+  // The log is shared by every turn, so the line names its turn and says
+  // what the session kept, which a stop or a newer turn may have changed.
+  const kept = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  if (!kept) append(log, `\n· turn ${n} ended after a newer turn started; its outcome was not kept\n`);
+  else append(log, `\n· turn ${n} ${kept}${kept === status && reason ? `: ${reason}` : ''}\n`);
 }

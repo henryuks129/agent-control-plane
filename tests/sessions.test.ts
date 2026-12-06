@@ -361,6 +361,27 @@ test('a finish that lands after a stop keeps the stop, and its checkpoint says s
   assert.notEqual(after.checkpoint?.next, 'n');
 });
 
+test('the log names the turn each outcome belongs to, and says when a late outcome was not kept', async () => {
+  const project = tempProject();
+  let store: SessionStore | undefined;
+  let id = '';
+  // While turn 1 is starting, the user stops it and sends a follow-up.
+  const { run } = fakeAgents({ reply: () => {
+    store!.stop(id);
+    store!.openTurn(id, 'more', 5);
+    return { code: null, stdout: '', stderr: 'unsafe', missing: false, refused: 'unsafe' };
+  } });
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  store = new SessionStore(project.dataDir);
+  id = session.id;
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const log = readOutput(project.dataDir, session.id, 0).text;
+  assert.match(log, /· turn 1 ended after a newer turn started; its outcome was not kept/);
+  assert.doesNotMatch(log, /needs you/);
+  assert.equal(store.get(session.id)!.status, 'working');
+});
+
 test('the checkpoint is short and names everything another agent needs to pick the work up', () => {
   const text = renderCheckpoint({
     session: 's-1', name: 'fix-login', agent: 'codex', model: 'gpt-5', agentSessionId: 'thread-1', turn: 2, status: 'done',
