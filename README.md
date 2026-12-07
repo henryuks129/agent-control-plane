@@ -86,6 +86,8 @@ the app's message box, type `/` and the same word. Without `npm link`,
 
 | Command | What it does |
 |---|---|
+| `acp connect <agent> [--again]` | Open the agent’s own sign-in and check its connection |
+| `acp follow <session>` | Stream a session’s output while it works |
 | `acp agents` | Each agent: installed, signed in, its models, what to fix |
 | `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree |
 | `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
@@ -96,7 +98,7 @@ the app's message box, type `/` and the same word. Without `npm link`,
 | `acp proposals` / `acp accept <name>` | Rules agents have proposed, and accepting one |
 | `acp import` / `acp import <name> --yes` | List the skills, commands and MCP servers your other agents have; import the ones you name |
 | `acp skills` / `acp check <files>` | Design skills a request would get; look for design mistakes |
-| `acp start` / `acp mcp` / `acp doctor` | Open ACP in the browser, run it as an MCP server, show settings |
+| `acp start` / `acp mcp` / `acp doctor` | Start ACP and print its URL, run it as an MCP server, show settings |
 
 Guides: [agents](docs/guides/agents.md), [free models](docs/guides/free-models.md),
 [memory](docs/guides/memory.md), [import](docs/guides/import.md),
@@ -104,7 +106,7 @@ Guides: [agents](docs/guides/agents.md), [free models](docs/guides/free-models.m
 [Docker](docs/guides/docker.md).
 
 Settings are optional and go in a `.env` file you create; the Docker guide
-lists them. `.env` is never committed.
+lists them. Verify that your `.env` is ignored and untracked before putting credentials in it.
 
 ## More
 
