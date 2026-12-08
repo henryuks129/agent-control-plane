@@ -15,3 +15,6 @@ worktrees/*
 
 # Old local copies
 *.backup-v*/
+
+# Generated public preview
+site/demo/

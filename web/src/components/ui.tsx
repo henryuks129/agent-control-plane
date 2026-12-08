@@ -19,10 +19,11 @@ export function Lockup({ height = 24 }: { height?: number }) {
 
 // Official marks on white tiles, never recoloured (design rule). Agents
 // without a supplied mark get their initial, not an invented logo.
-const MARKS: Record<string, string> = { claude: '/marks/claude-mark.svg', codex: '/marks/openai-mark.svg', opencode: '/marks/opencode-light.svg' };
+const MARKS: Record<string, string> = { claude: 'claude-mark.svg', codex: 'openai-mark.svg', opencode: 'opencode-light.svg' };
 
 export function AgentMark({ agent, name, size = '' }: { agent: string; name?: string; size?: '' | 'sm' | 'lg' }) {
-  const src = MARKS[agent];
+  const mark = MARKS[agent];
+  const src = mark ? `${import.meta.env.BASE_URL}marks/${mark}` : undefined;
   if (src) return <span className={`prov ${size}`}><img src={src} alt={name ?? agent} /></span>;
   return <span className={`prov local ${size}`} title={name ?? agent} style={{ fontSize: 11, fontWeight: 600 }}>{(name ?? agent).slice(0, 1).toUpperCase()}</span>;
 }
