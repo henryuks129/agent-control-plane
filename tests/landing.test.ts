@@ -2,14 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 
 // `npm test` runs from the repository root, and the compiled tests live in dist/tests,
 // so the page is found from the working directory rather than from this file.
 const siteDir = path.join(process.cwd(), 'site');
 const read = (name: string): string => fs.readFileSync(path.join(siteDir, name), 'utf8');
 const html = read('index.html');
-const demo = read('app-demo.js');
 const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
 
@@ -43,21 +41,17 @@ test('only install steps that work today are shown, and no design placeholders r
 
 test('the page loads only its own scripts and Google Fonts', () => {
   const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(scripts, ['app-demo.js']);
+  assert.deepEqual(scripts, []);
   for (const [, href] of html.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*href="([^"]+)"/g)) {
     assert.match(href, /^https:\/\/fonts\.googleapis\.com\//);
   }
 });
 
-test('the clickable app demo renders every view without a browser', () => {
-  assert.match(html, /<div[^>]*\sid="app-demo"/);
-  const root = { innerHTML: '', addEventListener() {} };
-  const sandbox = { document: { getElementById: (id: string) => (id === 'app-demo' ? root : null) }, setTimeout: () => 0, window: {} as Record<string, unknown> };
-  vm.runInNewContext(demo, sandbox);
-  const api = sandbox.window.acpDemo as { show(view: string): void };
-  for (const view of ['thread', 'review', 'agents', 'project', 'design', 'memory', 'report']) {
-    api.show(view);
-    assert.ok(root.innerHTML.length > 200, `${view} renders`);
-    assert.doesNotMatch(root.innerHTML, /undefined|NaN|\{\{/, `${view} has no template leftovers`);
-  }
+test('the landing page embeds the current app preview without enabling server access', () => {
+  assert.match(html, /<iframe[^>]*title="ACP sample workspace"[^>]*src="demo\/index.html"/);
+  assert.doesNotMatch(html, /app-demo\.js/);
+  assert.match(text, /Sample data only/);
+  const preview = fs.readFileSync(path.join(process.cwd(), 'web/demo/index.html'), 'utf8');
+  assert.match(preview, /connect-src 'none'/);
+  assert.match(preview, /form-action 'none'/);
 });

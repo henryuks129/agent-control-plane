@@ -66,8 +66,11 @@ settings are for running ACP without Docker.
   `localhost`, a numeric address or a name in `ACP_ALLOWED_HOSTS`. Changes
   require JSON and a supplied foreign `Origin` is refused. Requests without
   an `Origin` can pass these checks: they are not caller authentication.
-  Keep the listener private; newer authenticated app builds additionally
-  require the instance access token for API reads and writes.
+  Keep the listener private. Direct local installations connect a browser
+  automatically; container and reverse-proxy requests do not receive that
+  automatic access. They open the read-only sample preview. Programmatic
+  API clients still authenticate with the instance access token. Opening
+  the preview does not give access to the container's agents or files.
 - **Runs as a normal user**, not root, with every Linux capability dropped
   and no way to gain new privileges.
 - **Read-only file system.** ACP can write only to its data volume

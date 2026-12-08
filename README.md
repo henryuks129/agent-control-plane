@@ -92,6 +92,11 @@ acp doctor
 acp start       # the web app, at http://127.0.0.1:4317
 ```
 
+Opening the app directly on the computer running ACP connects automatically;
+there is no token to find or paste. A remote or proxied browser opens a labelled,
+read-only sample preview instead of accessing that computer's agents. The
+preview does not connect your accounts or import your conversations.
+
 Everyday commands are one word after `acp`: `acp agents`, `acp run codex "..."`,
 `acp memory <files>`, `acp runs`, `acp clean`. `acp help` lists them all. In
 the app's message box, type `/` and the same word. Without `npm link`,

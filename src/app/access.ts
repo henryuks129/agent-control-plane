@@ -1,17 +1,54 @@
-// One instance token protects project data and agent control, including streaming reads.
-import { timingSafeEqual } from 'node:crypto';
+// Browsers on this computer connect automatically. Remote visitors never gain
+// the owner's workspace merely by loading a page through a reverse proxy.
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type http from 'node:http';
 
-export function accessGate(token: string) {
+export function accessGate(token: string, options: {local?: boolean; now?: () => number} = {}) {
   const expected = Buffer.from(token);
-  return (request: http.IncomingMessage, response: http.ServerResponse, url: URL): boolean => {
+  const cookieName = `acp-browser-${randomBytes(8).toString('hex')}`;
+  const sessions = new Map<string, number>();
+  const now = options.now ?? Date.now;
+  const lifetime = 8 * 60 * 60;
+  function authorized(request: http.IncomingMessage): boolean {
+    if (request.headers.authorization !== undefined) {
+      const supplied = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization)?.[1];
+      const value = Buffer.from(supplied ?? '');
+      return !!supplied && value.length === expected.length && timingSafeEqual(value, expected);
+    }
+    const values = (request.headers.cookie ?? '').split(';').map(part => part.trim()).filter(part => part.startsWith(cookieName + '='));
+    if (values.length !== 1) return false;
+    const key = values[0].slice(cookieName.length + 1);
+    const expires = sessions.get(key);
+    if (expires === undefined) return false;
+    if (expires <= now()) { sessions.delete(key); return false; }
+    return true;
+  }
+  function localBrowser(request: http.IncomingMessage, url: URL): boolean {
+    if (!options.local || request.method !== 'POST' || request.headers.authorization !== undefined) return false;
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '')) return false;
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return false;
+    if (Object.keys(request.headers).some(name => name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-'))) return false;
+    if (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin') return false;
+    const scheme = 'encrypted' in request.socket && request.socket.encrypted ? 'https:' : 'http:';
+    return request.headers.origin === `${scheme}//${request.headers.host}`;
+  }
+  const gate = (request: http.IncomingMessage, response: http.ServerResponse, url: URL): boolean => {
     if (!url.pathname.startsWith('/api/')) return false;
     response.setHeader('cache-control', 'no-store');
-    const supplied = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? '')?.[1];
-    const value = Buffer.from(supplied ?? '');
-    if (!supplied || value.length !== expected.length || !timingSafeEqual(value, expected)) {
+    let allowed = authorized(request);
+    if (!allowed && url.pathname === '/api/access' && localBrowser(request, url)) {
+      for (const [key, expires] of sessions) if (expires <= now()) sessions.delete(key);
+      // Bound memory even if a local caller repeatedly opens fresh sessions.
+      if (sessions.size >= 128) sessions.delete(sessions.keys().next().value!);
+      const key = randomBytes(32).toString('base64url');
+      sessions.set(key, now() + lifetime * 1000);
+      const secure = 'encrypted' in request.socket && request.socket.encrypted ? '; Secure' : '';
+      response.setHeader('set-cookie', `${cookieName}=${key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${lifetime}${secure}`);
+      allowed = true;
+    }
+    if (!allowed) {
       response.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' });
-      response.end(JSON.stringify({error:'This ACP instance needs its access token.'}));
+      response.end(JSON.stringify({error:'This workspace is private. Open ACP on the computer running your agents, or explore the preview.'}));
       return true;
     }
     if (url.pathname === '/api/access') {
@@ -21,4 +58,5 @@ export function accessGate(token: string) {
     }
     return false;
   };
+  return Object.assign(gate, {authorized});
 }

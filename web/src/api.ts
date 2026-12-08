@@ -1,4 +1,4 @@
-import { accessHeaders } from './access';
+import { accessFetch, accessHeaders } from './access';
 // The typed client for acp's `/api/app` endpoints. Types come from the
 // server's own contract file, so the two cannot drift apart unnoticed.
 import type {
@@ -32,7 +32,7 @@ function scoped(path: string): string {
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/app${scoped(path)}`, {
+    response = await accessFetch(`/api/app${scoped(path)}`, {
       method: init?.method ?? 'GET',
       headers: { ...accessHeaders(), ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
@@ -99,7 +99,7 @@ export function subscribe(id: string, onMessage: (message: StreamMessage) => voi
   let retry: ReturnType<typeof setTimeout> | undefined;
   const connect = async () => {
     try {
-      const response = await fetch('/api/app' + scoped('/threads/' + enc(id) + '/events'), {
+      const response = await accessFetch('/api/app' + scoped('/threads/' + enc(id) + '/events'), {
         headers: {...accessHeaders(), ...(cursor ? {'Last-Event-ID':cursor} : {})}, signal:controller.signal,
       });
       if (!response.ok || !response.body) throw new Error('Stream unavailable');
