@@ -38,10 +38,18 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
 export function startUi(acp: Pick<Orchestrator, 'config'>, port: number, host = '127.0.0.1', env: NodeJS.ProcessEnv = process.env) {
   const origins=trustedOrigins(env);
   const token = apiToken(acp.config.dataDir, env);
-  const authorize = accessGate(token);
+  const localNames = ['127.0.0.1','::1','localhost'];
+  const remoteNames = (env.ACP_ALLOWED_HOSTS ?? '').split(',').some(name => {
+    if (!name.trim()) return false;
+    try { return !localNames.includes(new URL(`http://${name.trim()}`).hostname.replace(/^\[|\]$/g,'')); }
+    catch { return true; }
+  });
+  // A configured public endpoint is never a local onboarding channel, even
+  // when its reverse proxy rewrites Host and omits forwarding headers.
+  const authorize = accessGate(token, {local:localNames.includes(host) && !env.ACP_PUBLIC_BASE_URL?.trim() && !remoteNames});
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token,trusted:origins});}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token,trusted:origins,authorized:authorize.authorized});}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
   const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:acp.config.worktreeDir,dataDir:acp.config.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where),origins);}return app(request,response,url);};
 

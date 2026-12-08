@@ -36,6 +36,24 @@ const NOT_BUILT = `<!doctype html><html lang="en"><head><meta charset="utf-8"><t
 export function serveWeb(request: http.IncomingMessage, response: http.ServerResponse, url: URL, dist = webDist()): boolean {
   if (request.method !== 'GET' && request.method !== 'HEAD') return false;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/') || url.pathname === '/healthz') return false;
+  if (url.pathname === '/preview') {
+    response.writeHead(308, {location:'/preview/', 'cache-control':'no-store'});
+    response.end();
+    return true;
+  }
+  if (url.pathname.startsWith('/preview/')) {
+    const preview = dist && path.join(dist, 'preview');
+    if (!preview || !fs.existsSync(path.join(preview, 'index.html'))) {
+      response.writeHead(503, {'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});
+      response.end('The ACP preview is not built yet. Run npm run web:build, then reload.');
+      return true;
+    }
+    // Keep the preview in its own static root: a missing preview must never
+    // fall back to the live entry and redirect back here indefinitely.
+    dist = preview;
+    url = new URL(url);
+    url.pathname = url.pathname.slice('/preview'.length);
+  }
   if (!dist) {
     response.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-store' });
     response.end(NOT_BUILT);

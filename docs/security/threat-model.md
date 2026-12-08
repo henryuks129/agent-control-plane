@@ -15,7 +15,7 @@ It can reach everything they can.
 | Repositories | Agents edit code in worktrees, and approved patches are applied to them. A bad patch can change CI, `.acp/rules/` or anything else. |
 | Shared memory (`.acp/`) | Every agent reads it and Git shares it with everyone on the project. A secret or a hostile instruction in it spreads widely. |
 | Local data (`.data/`) | SQLite (`acp.sqlite`: sessions, tasks, checkpoints and possibly legacy encrypted GitHub records until explicit cleanup) and agent output logs. |
-| The web server (`acp ui`, port 4317) | Lists tasks and output, starts agents, and approves and applies patches. Its APIs require the instance bearer token; there is no ACP account sign-in. |
+| The web server (`acp ui`, port 4317) | Lists tasks and output, starts agents, and approves and applies patches. A local browser connects automatically with a private session cookie. Programmatic clients can use the instance bearer token; there is no ACP account sign-in. |
 | The MCP server (`acp mcp`) | Lets agents read memory, propose rules and write checkpoints. It runs over stdio. |
 | Imported configs (`acp import`) | Copies skills and MCP servers from other agents' folders into the project. |
 | Instance access token | Possession grants access to that ACP instance's projects and agent controls. It is an operator secret, not a separate user's account. |
@@ -43,7 +43,7 @@ is missing from your copy, your copy predates the protection.
 
 | Attack | Protection | Where |
 |---|---|---|
-| Web page reads or drives the server | Every `/api/` request, including streams, requires the instance bearer token. Host checks and same-origin JSON write checks remain additional protections; they do not replace authentication. The static app shell and health check contain no project data. | `src/app/access.ts`, `src/cli/guard.ts` |
+| Web page reads or drives the server | Every `/api/` request, including streams, requires a valid browser session or instance bearer token. Automatic browser sessions require a loopback-bound server, loopback peer and Host, an exact same Origin, and no forwarding headers. Cookies are HttpOnly, SameSite Strict and expire after eight hours. Remote visitors receive a labelled sample preview, not the owner's data. Host checks and same-origin JSON write checks remain additional protections. | `src/app/access.ts`, `src/cli/guard.ts` |
 | Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/core/config.ts`, `compose.yaml` |
 | Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/core/launch.ts` |
 | A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
@@ -60,11 +60,18 @@ is missing from your copy, your copy predates the protection.
 These need a design decision and are tracked in the security review, not
 fixed by default:
 
-- **One token controls one instance.** The instance bearer token protects API
-  reads and writes; there are no separate users or per-project permissions.
-  Anyone given this token can use the agents signed in on that machine.
-  Loopback blocks other machines, not other local accounts. Keep the token,
-  data and worktree folders private and use HTTPS or a private tunnel remotely.
+- **One local machine is one workspace trust boundary.** There are no separate
+  users or per-project permissions. A program or another OS account on the same
+  computer can establish a local browser session; automatic connection does not
+  isolate those callers. Use ACP on a trusted single-user computer. Bearer
+  credentials still grant programmatic control of one instance and must stay
+  private. Browser sessions are held in memory and end when ACP restarts.
+  A reverse proxy or public bind does not automatically grant browser access.
+  Set `ACP_PUBLIC_BASE_URL` before exposing a loopback listener through any
+  proxy. That setting disables automatic local browser sessions. ACP cannot
+  distinguish a local caller from an undeclared proxy that rewrites Host and
+  strips every forwarding header; that deployment is unsupported.
+  Keep data and worktree folders private and use HTTPS for remote API clients.
   Running ACP on your own computer uses your own installed agents; opening
   someone else's server does not discover tools on your computer.
 - **A worktree is not a sandbox.** In `edit` mode, and always for agents
