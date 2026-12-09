@@ -765,18 +765,24 @@ test('the import record is on disk before a new copy is put in place, and is res
   const recordBefore = fs.readFileSync(recordFile, 'utf8');
   write(path.join(home,'.claude/commands/standup.md'),'---\ndescription: Changed before failure.\n---\nNew');
   let seen: unknown;
+  let summaryBeforeSwap: unknown;
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
     if (path.basename(String(from)) === 'new') {
       seen = JSON.parse(fs.readFileSync(path.join(root, '.acp/imported.json'), 'utf8')).skills['review-helper'];
-      if (String(to).endsWith('standup')) {assert.equal(JSON.parse(fs.readFileSync(recordFile,'utf8')).skills.standup.summary,'Changed before failure.');throw new Error('rename failed');}
+      // The import catches errors, so an assertion here would only become a
+      // refusal. The value is kept and checked after the import returns.
+      if (String(to).endsWith('standup')) { summaryBeforeSwap = JSON.parse(fs.readFileSync(recordFile, 'utf8')).skills.standup.summary; throw new Error('rename failed'); }
     }
     return rename(from, to);
   });
   importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' });
   assert.ok(seen, 'the record named the new skill before it was put in place');
-  importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
+  const failed = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
   t.mock.restoreAll();
+  assert.equal(summaryBeforeSwap, 'Changed before failure.');
+  assert.deepEqual(failed.imported, []);
+  assert.match(failed.refused.join('\n'), /rename failed/);
   const after = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
   assert.deepEqual(after.skills.standup, JSON.parse(recordBefore).skills.standup);
 });
