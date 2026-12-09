@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveCommand } from '../src/cli/command.js';
 import { capacityFrom, claudeStatusLineReadings, codexLogReadings, codexReadings, windowName, type UsageReading } from '../src/usage/readings.js';
 import { UsageLedger, openExisting, urlPathSupported } from '../src/usage/ledger.js';
-import { probeCodex, readCodexLog, type RpcSession } from '../src/usage/probes.js';
+import { probeCodex, readCodexLog, rpcSession, type RpcSession } from '../src/usage/probes.js';
 import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/service.js';
 import { runUsageCommand } from '../src/usage/cli.js';
 import { AGENTS } from '../src/providers/registry.js';
@@ -630,4 +631,35 @@ test('unsupported SQLite versions refuse to open rather than risk creating a sto
   }
   assert.deepEqual(fs.readdirSync(empty), []);
 
+});
+
+test('the Codex usage probe does not hand ACP_API_TOKEN to Codex', async () => {
+  const before = process.env.ACP_API_TOKEN;
+  process.env.ACP_API_TOKEN = 'probe-token-0123456789';
+  try {
+    // Stands in for Codex: answers the first request with whether it sees the token.
+    const script = "process.stdin.once('data',()=>console.log(JSON.stringify({sees:Object.keys(process.env).some(name=>name.toUpperCase()==='ACP_API_TOKEN')})))";
+    const [answer] = await rpcSession(process.execPath, ['-e', script], [{ id: 1 }], () => true, 10_000);
+    assert.deepEqual(answer, { sees: false });
+  } finally {
+    if (before === undefined) delete process.env.ACP_API_TOKEN; else process.env.ACP_API_TOKEN = before;
+  }
+});
+
+test('the task store waits out a lock that clears within a moment', async () => {
+  const { Store } = await import('../src/storage/db.js');
+  const dataDir = tempDir();
+  const store = new Store(dataDir);
+  // Another process holds the write lock for 30 ms, as a usage refresh does.
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(${JSON.stringify(path.join(dataDir, 'acp.sqlite'))});
+    db.exec('BEGIN IMMEDIATE'); console.log('locked');
+    const end = Date.now() + 30; while (Date.now() < end) {}
+    db.exec('COMMIT');`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise<void>(resolve => holder.stdout.once('data', () => resolve()));
+  store.upsertTask({ id: 'T-brief-lock' } as never);
+  assert.equal(store.getTask('T-brief-lock')?.task.id, 'T-brief-lock');
+  await new Promise(resolve => holder.on('close', resolve));
+  store.close();
 });

@@ -552,7 +552,8 @@ test("an old turn's worker finishing late never changes a newer turn", async () 
   const store = new SessionStore(project.dataDir);
   const after = store.get(session.id)!;
   assert.equal(after.status, 'working', 'turn 2 is still the one working');
-  assert.equal(after.checkpoint, undefined, 'turn 1 wrote no checkpoint over turn 2');
+  // The stop's own checkpoint for turn 1; the late worker's "done" never replaced it.
+  assert.deepEqual([after.checkpoint?.turn, after.checkpoint?.status], [1, 'stopped'], 'turn 1 wrote no checkpoint over turn 2');
   assert.deepEqual(store.turns(session.id).map(turn => [turn.n, turn.outcome]), [[1, 'stopped'], [2, undefined]]);
 });
 
@@ -626,9 +627,9 @@ test('new and send say so when the worker did not start, instead of printing how
 
 test('the review command keeps a path with spaces whole and compares with where the session began', () => {
   const session = { worktree: "/home/person/My Project/worktrees/session-s-1", base: 'abc123' } as Parameters<typeof reviewCommand>[0];
-  assert.equal(reviewCommand(session, 'darwin'), "git -C '/home/person/My Project/worktrees/session-s-1' diff abc123");
-  assert.equal(reviewCommand({ ...session, worktree: "/it's/here" }, 'linux'), "git -C '/it'\\''s/here' diff abc123");
-  assert.equal(reviewCommand({ ...session, worktree: 'C:\\Users\\A B\\w' }, 'win32'), 'git -C "C:\\Users\\A B\\w" diff abc123');
+  assert.equal(reviewCommand(session, 'darwin'), "git -C '/home/person/My Project/worktrees/session-s-1' diff abc123 && git -C '/home/person/My Project/worktrees/session-s-1' status --short --untracked-files=all");
+  assert.equal(reviewCommand({ ...session, worktree: "/it's/here" }, 'linux'), "git -C '/it'\\''s/here' diff abc123 && git -C '/it'\\''s/here' status --short --untracked-files=all");
+  assert.equal(reviewCommand({ ...session, worktree: 'C:\\Users\\A B\\w' }, 'win32'), 'git -C "C:\\Users\\A B\\w" diff abc123 && git -C "C:\\Users\\A B\\w" status --short --untracked-files=all');
 });
 
 // ---- Second review: tokens, process listings and stop intent ----
@@ -932,4 +933,88 @@ test('Git inspection preserves successful measurements and reports unavailable o
   const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
   assert.match(text, /changed   changed.ts/);
   assert.match(text, /commits   unavailable/);
+});
+
+// ---- Release review (#33) ----
+
+test('on Windows the token file is made private before the token is written into it', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
+  const seen: Array<{ file: string; size: number }> = [];
+  const token = apiToken(dataDir, {}, { platform: 'win32', restrict: file => { seen.push({ file, size: fs.statSync(file).size }); } });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].size, 0, 'nothing secret is in the file until it is private');
+  assert.equal(fs.readFileSync(path.join(dataDir, 'api-token'), 'utf8').trim(), token);
+});
+
+test('on Windows a token file that cannot be made private is not published', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
+  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*ACP_API_TOKEN/s);
+  assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
+test('opening the store and listing sessions never waits on another writer', () => {
+  const project = tempProject();
+  new SessionStore(project.dataDir).close();
+  const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  other.exec('BEGIN IMMEDIATE');
+  try {
+    const began = Date.now();
+    const store = new SessionStore(project.dataDir);
+    store.list();
+    store.close();
+    assert.ok(Date.now() - began < 2000, `waited ${Date.now() - began} ms`);
+  } finally {
+    other.exec('ROLLBACK');
+    other.close();
+  }
+});
+
+test("a late launcher of an earlier turn cannot record its worker as a newer turn's", async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const second = await sendFollowUp(where(project), session.name, 'more', deps);
+  const store = new SessionStore(project.dataDir);
+  assert.equal(store.setPid(session.id, 4242, 1), false);
+  assert.equal(store.get(session.id)!.pid, second.pid);
+  assert.equal(store.workerPid(session.id), second.pid);
+  assert.equal(store.setPid(session.id, 4343, 2), true, "the current turn's own launcher still records it");
+  store.close();
+});
+
+test('a stopped turn gets a checkpoint of its own, so the last one is never an earlier turn', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'first', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  await sendFollowUp(where(project), session.name, 'second', deps);
+  await stopSession(where(project), session.name, deps);
+  const checkpoint = new SessionStore(project.dataDir).get(session.id)!.checkpoint!;
+  assert.equal(checkpoint.turn, 2);
+  assert.equal(checkpoint.status, 'stopped');
+  assert.equal(checkpoint.goal, 'first');
+  assert.equal(checkpoint.lastRequest, 'second');
+  // Nothing was measured when the stop ended it, and the checkpoint says so.
+  assert.deepEqual(checkpoint.gitInspection, { changed: false, commits: false });
+});
+
+test('the session worker is started without ACP_API_TOKEN', () => {
+  const project = tempProject();
+  const before = process.env.ACP_API_TOKEN;
+  process.env.ACP_API_TOKEN = 'worker-token-0123456789';
+  let env: NodeJS.ProcessEnv | undefined;
+  try {
+    const fakeSpawn = ((_file: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+      env = options.env;
+      return { pid: 4321, on() { return this; }, unref() {} };
+    }) as unknown as typeof spawn;
+    assert.equal(realSessionDeps(project, undefined, fakeSpawn).startWorker('s-test', 1), 4321);
+  } finally {
+    if (before === undefined) delete process.env.ACP_API_TOKEN; else process.env.ACP_API_TOKEN = before;
+  }
+  assert.ok(env, 'the worker gets an environment of its own, not the inherited one');
+  assert.ok(!Object.keys(env!).some(name => name.toUpperCase() === 'ACP_API_TOKEN'));
 });

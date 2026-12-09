@@ -63,11 +63,16 @@ export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' 
 export class SessionStore {
   private db: DatabaseSync;
 
-  constructor(dataDir: string) {
+  /**
+   * `busyMs`: how long to wait for another process's write lock. Workers and
+   * commands wait long; the server, which answers every request on one
+   * thread, passes a short wait.
+   */
+  constructor(dataDir: string, options: { busyMs?: number } = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
     this.db.exec(`
-      PRAGMA busy_timeout = 10000;
+      PRAGMA busy_timeout = ${Math.max(0, Math.floor(options.busyMs ?? 10_000))};
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, project TEXT NOT NULL, agent TEXT NOT NULL, model TEXT, mode TEXT NOT NULL,
         files TEXT NOT NULL, timeout_minutes INTEGER, worktree TEXT NOT NULL, branch TEXT NOT NULL, base TEXT NOT NULL,
@@ -81,28 +86,40 @@ export class SessionStore {
         PRIMARY KEY(session_id, n)
       );
     `);
-    // Added later; older rows leave it empty.
-    const turnColumns = this.db.prepare('PRAGMA table_info(session_turns)').all() as Array<{ name: string }>;
-    if (!turnColumns.some(column => column.name === 'agent')) {
-      // The worker and the server open this file at the same time; the other one may have added it first.
-      try { this.db.exec('ALTER TABLE session_turns ADD COLUMN agent TEXT'); } catch (error) { if (!/duplicate column/i.test(String(error))) throw error; }
+    // Opening a file that is already up to date only reads, so it never
+    // waits for another process's write lock. An older file is brought up to
+    // date once, under the write lock, and every step is checked again there:
+    // two ACPs opening an older file together both see what is missing, and
+    // the second must not add it again.
+    if (this.missing().length > 0) this.locked(() => { for (const step of this.missing()) step(); });
+  }
+
+  /** The schema changes made after sessions were first released that this file still lacks. */
+  private missing(): Array<() => void> {
+    const columns = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(column => column.name);
+    const exists = (type: string, name: string) => Boolean(this.db.prepare('SELECT 1 FROM sqlite_master WHERE type=? AND name=?').get(type, name));
+    const steps: Array<() => void> = [];
+    // Older rows leave these empty.
+    if (!columns('session_turns').includes('agent')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN agent TEXT'));
+    const sessionColumns = columns('sessions');
+    if (!sessionColumns.includes('stopping')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'));
+    // Ownership is kept apart from status: an older worker can clear the old
+    // PID column before its descendants have released the worktree. Workers
+    // recorded before the table existed are copied in once, when it is made.
+    if (!exists('table', 'session_workers')) {
+      steps.push(() => this.db.exec(`
+        CREATE TABLE session_workers (session_id TEXT PRIMARY KEY, pid INTEGER NOT NULL);
+        INSERT OR IGNORE INTO session_workers SELECT id, pid FROM sessions WHERE pid IS NOT NULL;
+      `));
     }
-
-    // Keep ownership apart from status: an older worker can clear the old
-    // PID column before its descendants have released the worktree.
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS session_workers (session_id TEXT PRIMARY KEY, pid INTEGER NOT NULL);
-      INSERT OR IGNORE INTO session_workers SELECT id, pid FROM sessions WHERE pid IS NOT NULL;
-      CREATE TRIGGER IF NOT EXISTS remember_session_worker AFTER UPDATE OF pid ON sessions
-        WHEN NEW.pid IS NOT NULL
-        BEGIN INSERT OR REPLACE INTO session_workers(session_id,pid) VALUES(NEW.id,NEW.pid); END;
-    `);
-    // Added after the first release of sessions: older files lack it. Checked
-    // again under the write lock, so two ACPs opening an older file together
-    // do not both add it.
-    const hasStopping = () => (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).some(column => column.name === 'stopping');
-    if (!hasStopping()) this.locked(() => { if (!hasStopping()) this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'); });
-
+    if (!exists('trigger', 'remember_session_worker')) {
+      steps.push(() => this.db.exec(`
+        CREATE TRIGGER remember_session_worker AFTER UPDATE OF pid ON sessions
+          WHEN NEW.pid IS NOT NULL
+          BEGIN INSERT OR REPLACE INTO session_workers(session_id,pid) VALUES(NEW.id,NEW.pid); END;
+      `));
+    }
+    return steps;
   }
 
   close() { this.db.close(); }
@@ -247,8 +264,20 @@ export class SessionStore {
     return row?.pid;
   }
 
-  setPid(id: string, pid: number | undefined) {
-    this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND status='working'").run(pid ?? null, id);
+  /**
+   * Records the worker of the session's current turn. With `turn`, only while
+   * that turn is still the open, latest one and nothing asked it to stop: a
+   * launcher that finishes late, after a newer turn opened, must not record
+   * its worker as the newer turn's. Returns whether it was recorded.
+   */
+  setPid(id: string, pid: number | undefined, turn?: number): boolean {
+    if (turn === undefined) return Number(this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND status='working'").run(pid ?? null, id).changes) > 0;
+    return this.locked(() => {
+      const session = this.get(id);
+      if (!session || session.status !== 'working' || session.turns !== turn || session.stopping === turn || !this.turnOpen(id, turn)) return false;
+      this.db.prepare('UPDATE sessions SET pid=? WHERE id=?').run(pid ?? null, id);
+      return true;
+    });
   }
 
   setAgentSessionId(id: string, agentSessionId: string) {
@@ -290,11 +319,42 @@ export class SessionStore {
         ? this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(now, exitCode, outcome, id)
         : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);
       if (Number(ended.changes) === 0) return undefined;
+      // Every turn leaves a checkpoint (ADR-0009). A turn ended by a stop or a
+      // lost worker was not measured: say so rather than leave the previous
+      // turn's checkpoint looking current.
+      checkpoint ??= this.unmeasured(id, n ?? Number(current?.turns), outcome, reason ?? undefined, now);
       this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(id);
       this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(outcome, reason, now, id);
       if (checkpoint) this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(checkpoint), now, id);
       return { status: outcome, reason: reason ?? undefined };
     });
+  }
+
+  /** A checkpoint for a turn that ended without its worker measuring the worktree. */
+  private unmeasured(id: string, n: number, status: Exclude<SessionStatus, 'working'>, reason: string | undefined, at: string): SessionCheckpoint | undefined {
+    const session = this.get(id);
+    const turns = this.turns(id);
+    const turn = turns.find(candidate => candidate.n === n);
+    if (!session || !turn) return undefined;
+    return {
+      session: id,
+      name: session.name,
+      agent: session.agent,
+      model: session.model,
+      agentSessionId: session.agentSessionId,
+      turn: n,
+      status,
+      goal: turns[0]?.request ?? turn.request,
+      lastRequest: turn.request,
+      worktree: session.worktree,
+      branch: session.branch,
+      changed: [],
+      commits: 0,
+      gitInspection: { changed: false, commits: false },
+      lastMessage: '',
+      next: nextStep(status, reason),
+      at,
+    };
   }
 
   /**

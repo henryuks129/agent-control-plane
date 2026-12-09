@@ -14,7 +14,8 @@ function entryPoint(): string {
   return fs.existsSync(built) ? built : fileURLToPath(new URL('../cli/main.ts', import.meta.url));
 }
 
-export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses): SessionDeps {
+/** `spawnWorker` stands in for spawn in tests. */
+export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses, spawnWorker: typeof spawn = spawn): SessionDeps {
   return {
     run: runCommand,
     settle: () => settleOwnGroup(),
@@ -30,7 +31,7 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
         // stops the agent it started. execArgv carries a loader such as tsx
         // when ACP runs from its sources.
         // Without ACP_API_TOKEN: the token is for the person's own tools.
-        const child = spawn(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId, ...(turn ? [String(turn)] : [])], {
+        const child = spawnWorker(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId, ...(turn ? [String(turn)] : [])], {
           cwd: where.root,
           env: agentEnv(),
           detached: true,

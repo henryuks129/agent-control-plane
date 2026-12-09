@@ -140,8 +140,9 @@ function launch(store: SessionStore, session: Session, deps: SessionDeps): Sessi
   } catch (error) {
     why = `: ${error instanceof Error ? error.message : String(error)}`;
   }
-  if (pid === undefined) store.needsYou(session.id, `ACP could not start its background worker${why}`);
-  else store.setPid(session.id, pid);
+  if (pid === undefined) store.needsYou(session.id, `ACP could not start its background worker${why}`, session.turns);
+  // Only as this turn's worker; one that lost its turn meanwhile is ended.
+  else if (!store.setPid(session.id, pid, session.turns)) deps.stopProcess(pid);
   return store.get(session.id)!;
 }
 
