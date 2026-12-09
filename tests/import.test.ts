@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { parseToml } from '../src/skills/toml.js';
 import { cleanServer } from '../src/skills/mcp.js';
 import { parseJsonc, scanAgents } from '../src/skills/scan.js';
@@ -893,6 +893,35 @@ test('detaching one linked worktree never removes another worktree exclusion', a
  execFileSync('git',['worktree','add','--detach',a],{cwd:root});execFileSync('git',['worktree','add','--detach',b],{cwd:root});
  await attachSkills(a,[skills[0]]);await attachSkills(b,[skills[0]]);await attachSkills(a,[]);
  const target='.claude/skills/'+skills[0].name+'/SKILL.md';assert.equal(execFileSync('git',['check-ignore',target],{cwd:b,encoding:'utf8'}).trim(),target);
+});
+
+test('skipping a skill in one linked worktree keeps another worktree copy ignored', async()=>{
+ const {root,skills}=await attachFixture();
+ execFileSync('git',['add','.'],{cwd:root});execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','initial'],{cwd:root});
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),'acp-skip-exclude-'));const a=path.join(base,'a'),b=path.join(base,'b');
+ execFileSync('git',['worktree','add','--detach',a],{cwd:root});execFileSync('git',['worktree','add','--detach',b],{cwd:root});
+ const name=skills[0].name;
+ await attachSkills(a,[skills[0]]);await attachSkills(b,[skills[0]]);
+ // The project's own skill of that name appears in A, so A skips it.
+ const own=path.join(a,'.claude/skills',name);fs.rmSync(own,{recursive:true,force:true});write(path.join(own,'SKILL.md'),'mine');
+ const result=await attachSkills(a,[skills[0]]);
+ assert.deepEqual(result.skipped,[name]);
+ const target='.claude/skills/'+name+'/SKILL.md';
+ assert.equal(execFileSync('git',['check-ignore',target],{cwd:b,encoding:'utf8'}).trim(),target);
+ // A's own skill is visible to Git again.
+ assert.throws(()=>execFileSync('git',['check-ignore',target],{cwd:a,stdio:'pipe'}));
+});
+
+test('two imports started at once never take over a dead lock', async()=>{
+ const {home,root}=fixture();const lock=path.join(root,'.acp/.import.lock');write(lock,'999999999\n');const ino=fs.statSync(lock).ino;
+ const module=new URL('../src/skills/import.js',import.meta.url).href,scan=new URL('../src/skills/scan.js',import.meta.url).href;
+ const script=`const {importItems}=await import(${JSON.stringify(module)});const {scanAgents}=await import(${JSON.stringify(scan)});`+
+  `const r=importItems(scanAgents({home:${JSON.stringify(home)},root:${JSON.stringify(root)}}),['claude:command:standup'],{root:${JSON.stringify(root)},mode:'copy'});process.stdout.write(JSON.stringify(r));`;
+ const run=()=>new Promise<{imported:string[];refused:string[]}>((resolve,reject)=>{const child=spawn(process.execPath,['--input-type=module','-e',script]);let out='';child.stdout.on('data',d=>out+=d);child.on('error',reject);child.on('close',()=>{try{resolve(JSON.parse(out))}catch(error){reject(error)}})});
+ const reports=await Promise.all([run(),run()]);
+ for(const report of reports){assert.deepEqual(report.imported,[]);assert.match(report.refused.join(' '),/another import/);}
+ assert.equal(fs.statSync(lock).ino,ino);assert.equal(fs.readFileSync(lock,'utf8'),'999999999\n');
+ assert.equal(fs.existsSync(path.join(root,'.acp/skills/standup')),false);
 });
 
 test('a dead import lock is never reclaimed by concurrent contenders',()=>{
