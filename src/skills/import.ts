@@ -412,7 +412,24 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
   if (check.links.length) report.notes.push(`${item.name}: left behind the links ${check.links.join(', ')}, because a link can point anywhere on this computer.`);
   if (check.scripts.length) report.notes.push(`${item.name}: includes scripts (${check.scripts.join(', ')}). An agent that follows this skill may run them, so read them before committing.`);
   if (!licence.name) report.notes.push(`${item.name}: no licence found. Check you may share it before committing .acp/skills/${item.name}.`);
+  if (mode === 'copy') noteIgnoredCopy(root, item.name, report.notes);
   report.imported.push(item.id);
+}
+
+/**
+ * A copy is meant to be committed. If Git still ignores it because of a rule
+ * ACP cannot show it added (an older build's line, or the person's own), the
+ * rule is named, never removed.
+ */
+function noteIgnoredCopy(root: string, name: string, notes: string[]) {
+  if (!gitDirs(root)) return;
+  let out: string;
+  try {
+    out = execFileSync('git', ['check-ignore', '-v', `.acp/skills/${name}/SKILL.md`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return; } // Exit status 1: not ignored.
+  const match = /^(.*):(\d+):(.*)\t/.exec(out);
+  if (!match) return;
+  notes.push(`${name}: Git still ignores it because of \`${match[3]}\` in ${match[1]} (line ${match[2]}). ACP did not add that rule, so it was left in place; remove it to commit this skill.`);
 }
 
 function importCommand(item: FoundItem, root: string, record: Record, report: ImportReport) {
@@ -434,6 +451,7 @@ function importCommand(item: FoundItem, root: string, record: Record, report: Im
     if (earlier?.mode === 'link') removeOwnedLink(root,item.name);
   });
   if (/\$(?:ARGUMENTS|\d)/.test(meta.body)) report.notes.push(`${item.name}: uses $ARGUMENTS or $1-style placeholders. An agent that does not fill them in reads them as text.`);
+  noteIgnoredCopy(root, item.name, report.notes);
   report.imported.push(item.id);
 }
 

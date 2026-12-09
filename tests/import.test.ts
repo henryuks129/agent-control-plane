@@ -1069,3 +1069,14 @@ test('replacing a link with a copy in one worktree keeps another worktree link i
   assert.deepEqual(importItems(scanAgents({ home, root: b }), ['claude:skill:review-helper'], { root: b, mode: 'copy' }).imported, ['claude:skill:review-helper']);
   assert.doesNotMatch(fs.readFileSync(path.join(root, '.git/info/exclude'), 'utf8'), /review-helper/);
 });
+
+test('a copy Git still ignores because of a rule ACP did not add is reported, and the rule is kept', () => {
+  const { home, root } = fixture();
+  const exclude = path.join(root, '.git/info/exclude');
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.appendFileSync(exclude, '/.acp/skills/review-helper/\n');
+  const report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['claude:skill:review-helper']);
+  assert.match(report.notes.join('\n'), /review-helper: Git still ignores it.*\/\.acp\/skills\/review-helper\/.*info[\\/]exclude/);
+  assert.match(fs.readFileSync(exclude, 'utf8'), /^\/\.acp\/skills\/review-helper\/$/m);
+});
