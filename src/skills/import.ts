@@ -10,7 +10,6 @@
 // Git like the rest of `.acp/`, so every agent and every person on the
 // project sees the same skills.
 
-import { gitExcludeFile } from './excludes.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -181,44 +180,73 @@ function licenceOf(dir: string, files: string[], licenceDir?: string): { name: s
   return { name: declared ? `${declared} (stated in SKILL.md)` : '' };
 }
 
-function excludeFile(root: string): string | null {
+interface GitDirs { own: string; common: string; exclude: string }
+
+/**
+ * Where this checkout keeps Git's data, or null outside Git, where there is
+ * nothing to keep a link out of. Any other Git failure is thrown, so a link is
+ * never published believing it is ignored when it is not.
+ */
+function gitDirs(root: string): GitDirs | null {
+  let out: string;
   try {
-    return gitExcludeFile(root);
-  } catch {
-    return null; // Not a Git repository: there is nothing to keep it out of.
+    out = execFileSync('git', ['rev-parse', '--git-dir', '--git-common-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: unknown };
+    if (failure.code === 'ENOENT' || /not a git repository/i.test(String(failure.stderr ?? ''))) return null;
+    throw error;
   }
+  const [own, common] = out.trim().split(/\r?\n/).map(line => path.resolve(root, line));
+  // `info/exclude` is Git's ignore list that is never committed. Linked
+  // worktrees share it, which is why each line records who needs it.
+  return { own, common, exclude: path.join(common, 'info', 'exclude') };
 }
 
 /** Adds a line to Git's own ignore list. Returns whether it was added (so a failure can take it back). */
-function excludeFromGit(root: string, line: string): boolean {
-  const file = excludeFile(root);
-  if (!file) return false;
-  const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+function excludeFromGit(git: GitDirs, line: string): boolean {
+  const existing = fs.existsSync(git.exclude) ? fs.readFileSync(git.exclude, 'utf8') : '';
   if (existing.split('\n').includes(line)) return false;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
+  fs.mkdirSync(path.dirname(git.exclude), { recursive: true });
+  fs.writeFileSync(git.exclude, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
   return true;
 }
 
-function unexclude(root: string, lines: string[]) {
-  const file = excludeFile(root);
-  if (!file || !fs.existsSync(file)) return;
-  const existing = fs.readFileSync(file, 'utf8');
+function unexclude(git: GitDirs, lines: string[]) {
+  if (!fs.existsSync(git.exclude)) return;
+  const existing = fs.readFileSync(git.exclude, 'utf8');
   const kept = existing.split('\n').filter(line => !lines.includes(line));
-  if (kept.length !== existing.split('\n').length) fs.writeFileSync(file, kept.join('\n'));
+  if (kept.length !== existing.split('\n').length) fs.writeFileSync(git.exclude, kept.join('\n'));
 }
 
-function localOwnership(root:string):{file:string;lines:{[name:string]:string}} {
- const dir=path.resolve(root,execFileSync('git',['rev-parse','--git-dir'],{cwd:root,encoding:'utf8'}).trim());
- const file=path.join(dir,'acp-import-exclusions.json');return {file,lines:readJson(file,{})};
+// Each worktree records, in its own Git folder, the ignore lines its links
+// need. A line is taken out only when no worktree records it any more.
+const ownershipFile = (gitDir: string) => path.join(gitDir, 'acp-import-exclusions.json');
+const ownedLines = (gitDir: string) => readJson<{ [name: string]: string }>(ownershipFile(gitDir), {});
+
+function setOwned(git: GitDirs, name: string, line?: string) {
+  const lines = ownedLines(git.own);
+  if (line) lines[name] = line; else delete lines[name];
+  const file = ownershipFile(git.own);
+  const staged = `${file}.${process.pid}.tmp`;
+  try { fs.writeFileSync(staged, JSON.stringify(lines), { flag: 'wx' }); fs.renameSync(staged, file); } finally { fs.rmSync(staged, { force: true }); }
 }
-function setOwned(root:string,name:string,line?:string){
- const state=localOwnership(root);if(line)state.lines[name]=line;else delete state.lines[name];
- const staged=state.file+'.'+process.pid+'.tmp';try{fs.writeFileSync(staged,JSON.stringify(state.lines),{flag:'wx'});fs.renameSync(staged,state.file)}finally{fs.rmSync(staged,{force:true})}
+
+function ownedElsewhere(git: GitDirs, name: string, line: string): boolean {
+  const dirs = [git.common];
+  try { for (const entry of fs.readdirSync(path.join(git.common, 'worktrees'))) dirs.push(path.join(git.common, 'worktrees', entry)); } catch { /* no linked worktrees */ }
+  return dirs.filter(dir => dir !== git.own).some(dir => { const lines = ownedLines(dir); return Object.hasOwn(lines, name) && lines[name] === line; });
 }
-function removeOwnedLink(root:string,name:string){
- const line='/.acp/skills/'+name;const state=localOwnership(root);if(!Object.hasOwn(state.lines,name)||state.lines[name]!==line)return;
- unexclude(root,[line]);try{setOwned(root,name)}catch(error){excludeFromGit(root,line);throw error}
+
+function removeOwnedLink(root: string, name: string) {
+  const git = gitDirs(root);
+  if (!git) return;
+  const line = '/.acp/skills/' + name;
+  const lines = ownedLines(git.own);
+  if (!Object.hasOwn(lines, name) || lines[name] !== line) return;
+  // Another worktree's link still needs the line, so only this claim goes.
+  const shared = ownedElsewhere(git, name, line);
+  if (!shared) unexclude(git, [line]);
+  try { setOwned(git, name); } catch (error) { if (!shared) excludeFromGit(git, line); throw error; }
 }
 
 /**
@@ -280,6 +308,8 @@ function install(root: string, name: string, notes: string[], record: Record, en
   fs.mkdirSync(parent, { recursive: true });
   // A unique folder per import, so cleanup only ever removes this import's own files.
   const work = fs.mkdtempSync(path.join(parent, `.${name}.importing-`));
+  // Hidden from Git before anything is staged in it, a link included.
+  fs.writeFileSync(path.join(work, '.gitignore'), '*\n');
   const earlier = Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
   let keepWork = false;
   let published = false;
@@ -344,18 +374,23 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
     // folders only. ACP records the line only when it added it, so it never
     // later removes a line someone else keeps there.
     const line = `/.acp/skills/${item.name}`;
-    const added = excludeFromGit(root, line);
-    const owned = added ? line : localOwnership(root).lines[item.name]===line ? line : undefined;
-    if (owned) entry.excluded = owned;
+    const git = gitDirs(root);
+    const added = git ? excludeFromGit(git, line) : false;
+    const mine = git ? ownedLines(git.own)[item.name] === line : false;
+    // A line another worktree's link already needs is shared: this worktree
+    // records it too, so neither removes it while the other still needs it.
+    const claim = git ? added || (!mine && ownedElsewhere(git, item.name, line)) : false;
+    if (added || mine || claim) entry.excluded = line;
     try {
-      if(added)setOwned(root,item.name,line);
+      if (git && claim) setOwned(git, item.name, line);
       install(root, item.name, report.notes, record, entry, staged => {
         // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
         fs.symlinkSync(source, staged, 'junction');
       });
     } catch (error) {
       // The earlier folder is back in place; it must not be newly hidden from Git.
-      if (added) {unexclude(root,[line]);setOwned(root,item.name);}
+      if (git && claim) setOwned(git, item.name);
+      if (git && added) unexclude(git, [line]);
       throw error;
     }
     report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);

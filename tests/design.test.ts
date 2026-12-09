@@ -278,13 +278,15 @@ test('a skill file is read only up to the bytes left in the budget', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('attaching twice does not repeat the ignore lines', async () => {
+test('attaching twice keeps the copy hidden from Git and adds no ignore lines', async () => {
   const repo = tempRepo();
   const catalog = tempCatalog();
+  const exclude = path.join(repo, '.git/info/exclude');
+  const before = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
   await attachSkills(repo, [CATALOG[0]], catalog);
   await attachSkills(repo, [CATALOG[0]], catalog);
-  const exclude = fs.readFileSync(path.join(repo, '.git/info/exclude'), 'utf8');
-  assert.equal(exclude.split('\n').filter(line => line === '/.claude/skills/impeccable/').length, 1);
+  assert.equal(fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '', before);
+  assert.equal(execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: repo, encoding: 'utf8' }), '');
 });
 
 test("a skill the project already has under the same name is left alone", async () => {
@@ -422,13 +424,13 @@ test('design:check prints findings as evidence and fails, or says the files are 
  await assert.rejects(attachSkills(repo,[CATALOG[0]],tempCatalog()), /symbolic|link|outside/i);
  assert.deepEqual(fs.readdirSync(outside),[]);
  });
- test('attachment writes exclusions before copies and removes every copy on a later failure',async(t)=>{
- const repo=tempRepo();const catalog=tempCatalog();const write=fs.writeFileSync;let seen=false;
+ test('attachment hides each copy before its files and removes every copy on a later failure',async(t)=>{
+ const repo=tempRepo();const catalog=tempCatalog();const write=fs.writeFileSync;let seen=false;const hidden:boolean[]=[];
  t.mock.method(fs,'writeFileSync',function(this:unknown,to:fs.PathOrFileDescriptor,...args:unknown[]){
- if(String(to).endsWith('SKILL.md')){assert.match(fs.readFileSync(path.join(repo,'.git/info/exclude'),'utf8'),/impeccable/);if(String(to).includes('.agents'))throw new Error('copy failed');seen=true;}
+ if(String(to).split(path.sep).join('/').endsWith('/SKILL.md')){hidden.push(fs.existsSync(path.join(path.dirname(String(to)),'.gitignore')));if(String(to).split(path.sep).join('/').includes('/.agents/'))throw new Error('copy failed');seen=true;}
  return (write as any).call(fs,to,...args);
  });
- await assert.rejects(attachSkills(repo,[CATALOG[0]],catalog),/copy failed/);assert.equal(seen,true);
+ await assert.rejects(attachSkills(repo,[CATALOG[0]],catalog),/copy failed/);assert.equal(seen,true);assert.ok(hidden.length>0&&hidden.every(Boolean));
  for(const folder of ['.claude/skills','.agents/skills'])assert.equal(fs.existsSync(path.join(repo,folder,'impeccable')),false);
  });
  test('attachment escapes literal Git pattern characters in project skill names',async()=>{

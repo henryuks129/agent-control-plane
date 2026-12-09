@@ -10,7 +10,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gitExcludeFile } from '../skills/excludes.js';
 import { readLinkedSkill, writeSkillFile } from '../skills/import.js';
 import { approvedLink, hasRegularManifest, skillFileFilter } from '../skills/files.js';
 
@@ -147,8 +146,18 @@ export function loadDesignSetting(root: string): DesignSetting {
  * Copies skills into a worktree. Never the project folder: the user's own
  * files stay as they are, and the copies are hidden from Git so they cannot
  * end up in a commit or a pull request.
+ *
+ * Each copy carries its own `.gitignore` holding `*`, which hides the folder
+ * and everything in it from Git in this worktree only. No Git setting and no
+ * shared ignore list is changed, so one worktree can never hide or expose
+ * another's files, and nothing has to be taken back from Git later.
+ *
+ * `scope` names the caller. A copy is withdrawn only by the caller that
+ * attached it, so the skills chosen for a turn and the ones picked
+ * automatically for design work never remove each other.
  */
-export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir()): Promise<{ attached: string[]; skipped: string[] }> {
+export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir(), options: { scope?: string } = {}): Promise<{ attached: string[]; skipped: string[] }> {
+  const scope = options.scope ?? 'design';
   const attached: string[] = [];
   const skipped: string[] = [];
   const safe = () => {
@@ -158,36 +167,28 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     }
   };
   safe();
-  const exclude = gitExcludeFile(worktree);
-  const removeRules = (rules: string[]) => {
-    if (!rules.length || !fs.existsSync(exclude)) return;
-    fs.writeFileSync(exclude, fs.readFileSync(exclude, 'utf8').split('\n').filter(line => !rules.includes(line)).join('\n'));
-  };
-  const linesFor = (name: string) => SKILL_FOLDERS.map(folder => `/${folder}/${name.replace(/[\\*?\[\]#! ]/g, character => '\\' + character)}/`);
-  const ownedRules = (target: string): string[] => {
-    try { const metadata = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8')); return Array.isArray(metadata.exclusions) ? metadata.exclusions.filter((line: unknown) => typeof line === 'string' && linesFor(path.basename(target)).includes(line)) : []; } catch { return []; }
-  };
-  const owned = (target:string) => {try{return !fs.lstatSync(target).isSymbolicLink() && fs.lstatSync(path.join(target,MARKER)).isFile()}catch{return false}};
-  const exists = (target:string) => {try{fs.lstatSync(target);return true}catch{return false}};
-  const removeOwned = (target: string) => {
-    if (owned(target)) { const rules = ownedRules(target); fs.rmSync(target, {recursive: true, force: true}); removeRules(rules); }
-  };
+  const owned = (target: string) => { try { return !fs.lstatSync(target).isSymbolicLink() && fs.lstatSync(path.join(target, MARKER)).isFile(); } catch { return false; } };
+  const exists = (target: string) => { try { fs.lstatSync(target); return true; } catch { return false; } };
+  // Markers from earlier builds carry no scope; those copies were automatic.
+  const scopeOf = (target: string) => { try { const data = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8')); return typeof data?.scope === 'string' ? data.scope : 'design'; } catch { return 'design'; } };
+  const removeOwned = (target: string) => { if (owned(target)) fs.rmSync(target, { recursive: true, force: true }); };
   const ownedByProject = (target: string) => exists(target) && !owned(target);
 
-  // A worktree can be used again. A skill ACP attached for an earlier run and
-  // not chosen now is removed, so an agent never finds a copy that is no
-  // longer wanted or approved. Folders without ACP's marker are the project's.
+  // A worktree can be used again. A skill this caller attached for an earlier
+  // run and not chosen now is removed, so an agent never finds a copy that is
+  // no longer wanted. Folders without ACP's marker are the project's.
   const wanted = new Set(skills.map(skill => skill.name));
   for (const folder of SKILL_FOLDERS) {
     const base = path.join(worktree, folder);
     let names: string[];
     try { names = fs.readdirSync(base); } catch { continue; }
     for (const name of names) {
-      if (!wanted.has(name) && fs.existsSync(path.join(base, name, MARKER))) removeOwned(path.join(base, name));
+      const target = path.join(base, name);
+      if (!wanted.has(name) && owned(target) && scopeOf(target) === scope) removeOwned(target);
     }
   }
 
-  const planned: Array<{ skill: DesignSkill; targets: string[]; source: string; files: NonNullable<ReturnType<typeof readLinkedSkill>> }> = [];
+  const planned: Array<{ skill: DesignSkill; targets: string[]; files: NonNullable<ReturnType<typeof readLinkedSkill>> }> = [];
   for (const skill of skills) {
     if (!skill.name || skill.name === '.' || skill.name === '..' || /[\/\\\r\n]/.test(skill.name)) throw new Error('Invalid skill name.');
     const targets = SKILL_FOLDERS.map(folder => path.join(worktree, folder, skill.name));
@@ -206,57 +207,48 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
       skipped.push(skill.name);
       continue;
     }
-    const files=readLinkedSkill(source);
-    if(!files){targets.forEach(removeOwned);skipped.push(skill.name);continue;}
-    planned.push({ skill, targets, source, files });
-  }
-  if (planned.length === 0) return { attached, skipped };
-
-  // Git is told to ignore the copies before any is made, so a copy can never
-  // sit in the worktree where an agent could commit it. `info/exclude` is
-  // Git's ignore list that is itself never committed.
-  const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-  const added = planned.flatMap(({ skill }) => linesFor(skill.name)).filter(line => !existing.split('\n').includes(line));
-  if (added.length) {
-    fs.mkdirSync(path.dirname(exclude), { recursive: true });
-    fs.writeFileSync(exclude, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${added.join('\n')}\n`);
+    const files = readLinkedSkill(source);
+    if (!files) { targets.forEach(removeOwned); skipped.push(skill.name); continue; }
+    planned.push({ skill, targets, files });
   }
 
-  // From here to the copy nothing waits, so the ownership check below cannot
-  // go stale: it runs again because the project may have added its own skill
-  // while Git was being asked.
-  const created:string[]=[];
-  try{
-  for (const { skill, targets, source, files } of planned) {
-    safe();
-    if (targets.some(ownedByProject)) {
-      skipped.push(skill.name);
-      targets.forEach(target => { if (!ownedByProject(target)) removeOwned(target); });
-      removeRules(linesFor(skill.name).filter(line => added.includes(line)));
-      continue;
-    }
-    const exclusions = [...new Set([...targets.flatMap(ownedRules), ...linesFor(skill.name).filter(line => added.includes(line))])];
-    for (const target of targets) {
-      fs.rmSync(target, { recursive: true, force: true });
-      try {
-        // The marker goes in first, so a copy stopped part-way is still known
-        // to be ACP's and is replaced on the next run, never kept as the project's.
+  // Every folder this call creates is listed as soon as it exists, so a
+  // failure removes it even before ACP's marker is in it; a folder left empty
+  // would otherwise look like the project's own and block every retry.
+  const created: string[] = [];
+  try {
+    for (const { skill, targets, files } of planned) {
+      safe();
+      if (targets.some(ownedByProject)) {
+        targets.forEach(target => { if (!ownedByProject(target)) removeOwned(target); });
+        skipped.push(skill.name);
+        continue;
+      }
+      for (const target of targets) {
+        fs.rmSync(target, { recursive: true, force: true });
         fs.mkdirSync(target, { recursive: true });
         created.push(target);
-        fs.writeFileSync(path.join(target, MARKER), JSON.stringify({ source: skill.repository, exclusions }) + '\n');
-        // The filter keeps out credential files and links, as the import does.
-        for(const [file,content] of files){fs.mkdirSync(path.dirname(path.join(target,file)),{recursive:true});writeSkillFile(path.join(target,file),content);}
+        // The marker goes in first, so a copy stopped part-way is still known
+        // to be ACP's and is replaced on the next run. The ignore file follows
+        // before any of the skill's files, so Git never sees one of them.
+        fs.writeFileSync(path.join(target, MARKER), JSON.stringify({ source: skill.repository, scope }) + '\n');
+        fs.writeFileSync(path.join(target, '.gitignore'), '*\n');
+        // The skill's own top-level .gitignore would undo that, so it is left out.
+        for (const [file, content] of files) {
+          if (file === '.gitignore') continue;
+          fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
+          writeSkillFile(path.join(target, file), content);
+        }
         if (!hasRegularManifest(target)) throw new Error(`${skill.name} has no SKILL.md after copying, so it was not attached.`);
-      } catch (error) {
-        for (const sibling of targets) if (!ownedByProject(sibling)) removeOwned(sibling);
-        removeRules(linesFor(skill.name).filter(line => added.includes(line)));
-        throw error;
       }
+      attached.push(skill.name);
     }
-    attached.push(skill.name);
+  } catch (error) {
+    safe();
+    for (const target of created) fs.rmSync(target, { recursive: true, force: true });
+    throw error;
   }
-  }catch(error){safe();created.forEach(removeOwned);removeRules(added);throw error;}
-  return {attached, skipped};
+  return { attached, skipped };
 }
 /**
  * What the agent is told. This is what makes the skills work without the

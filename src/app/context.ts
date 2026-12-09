@@ -136,7 +136,8 @@ export async function placeContext(worktree: string, dataDir: string, context: R
         fs.copyFileSync(payload(dataDir, file.id), destination);
       }
     }
-    if (context.skills.length) await attachSkills(worktree, context.skills);
+    // Its own scope: the worker's automatic design skills never withdraw these.
+    if (context.skills.length) await attachSkills(worktree, context.skills, undefined, { scope: 'chosen' });
   } catch (error) {
     for (const file of placed) fs.rmSync(file, { force: true });
     throw error;

@@ -80,4 +80,4 @@ Older linked imports did not record their verified target. Such links are not tr
 
 Imports fail closed when `.acp/.import.lock` exists, including a lock left after a crash. Stop all ACP import processes first, then remove that lock explicitly and retry. ACP never steals a lock because doing so could let two imports publish conflicting records.
 
-Linked Git worktrees use a worktree-local exclusion file for attached skills. ACP enables Git worktree configuration for that purpose; an existing custom excludes file must be configured explicitly before attachments can proceed.
+Skills copied into a worktree carry their own `.gitignore` holding `*`, so Git ignores them in that worktree only. ACP changes no Git setting for them. A linked skill is kept out of Git with a line in `.git/info/exclude`. Linked worktrees share that file, so each worktree records the lines its links need, and a line is removed only when no worktree needs it any more.
