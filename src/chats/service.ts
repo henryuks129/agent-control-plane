@@ -12,7 +12,7 @@ import path from 'node:path';
 import { redactSecrets } from '../memory/agents-file.js';
 import { rpcSession, type RpcSession } from '../usage/probes.js';
 import { discoverClaude, readClaude } from './claude.js';
-import { discoverCodex, readCodexFile, readCodexThread } from './codex.js';
+import { discoverCodex, isThreadFile, readCodexFile, readCodexThread } from './codex.js';
 import { ChatStore } from './store.js';
 import { cut, type ChatDetail, ChatHit, ChatMessage, ChatSummary, FoundChat, ParsedMessage } from './types.js';
 
@@ -91,9 +91,13 @@ export async function findChats(where: ChatWhere, deps: ChatDeps): Promise<ChatS
   return ordered([...all, ...byId.values()]);
 }
 
-async function readMessages(chat: FoundChat, deps: ChatDeps): Promise<ParsedMessage[]> {
+async function readMessages(chat: FoundChat, roots: string[], deps: ChatDeps): Promise<ParsedMessage[]> {
   if (chat.agent === 'claude') return readClaude(chat.sourcePath);
-  if (chat.sourcePath && fs.existsSync(chat.sourcePath)) return readCodexFile(chat.sourcePath);
+  if (chat.sourcePath && fs.existsSync(chat.sourcePath)) {
+    // The file is checked, not the index that named it: only this thread, from this repository, is read.
+    if (isThreadFile(chat.sourcePath, chat.sourceId, roots)) return readCodexFile(chat.sourcePath);
+    throw new Error(`${chat.sourcePath} does not hold this thread in this repository; Codex's index may be out of date`);
+  }
   if (!deps.rpc) throw new Error(`The file for ${chat.id} is gone, and Codex's app server is needed to read it`);
   return readCodexThread(deps.rpc, chat.sourceId);
 }
@@ -130,7 +134,7 @@ export async function importChats(where: ChatWhere, ids: string[] | 'all', deps:
       const clean = (text: string) => { const cleaned = redactSecrets(text); redacted += cleaned.count; return cleaned.text; };
       const title = clean(chat.title);
       try {
-        const parsed = await readMessages(chat, deps);
+        const parsed = await readMessages(chat, rootsOf(where.root), deps);
         // Secrets are removed from the whole text first; only then is it cut, so a cut cannot leave part of one.
         const messages: ChatMessage[] = parsed.map((message, index) => ({ ...message, n: index + 1, text: cut(clean(message.text)) }));
         result.imported.push(store.save(where.root, { ...chat, title }, messages, redacted, now().toISOString()));

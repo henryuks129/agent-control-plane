@@ -154,9 +154,23 @@ function pretty(text: unknown): string {
 
 /** The messages of one rollout file: the person's words, Codex's replies, tool calls and output, and messages between its agents. */
 export function readCodexFile(file: string): ParsedMessage[] {
+  return messagesOf(readLines(file));
+}
+
+/**
+ * Whether `file` is thread `threadId`, worked on inside one of `roots`. An
+ * index can name a file that now holds another thread; its first line,
+ * Codex's own record of the thread, is the proof.
+ */
+export function isThreadFile(file: string, threadId: string, roots: string[]): boolean {
+  const meta = parse(readHead(file)[0] ?? '');
+  return meta?.type === 'session_meta' && meta.payload?.id === threadId && roots.some(root => inside(root, meta.payload.cwd));
+}
+
+function messagesOf(lines: string[]): ParsedMessage[] {
   const messages: ParsedMessage[] = [];
   const tools = new Map<string, string>();
-  for (const line of readLines(file)) {
+  for (const line of lines) {
     const entry = parse(line);
     if (entry?.type !== 'response_item' || !entry.payload) continue;
     const item = entry.payload;

@@ -431,3 +431,21 @@ test('an import reads one chat at a time, keeps going past a chat it cannot read
   assert.match(cli.output, /Imported 2 chats/);
   assert.match(cli.output, /Could not import 2/);
 });
+
+test('a Codex rollout file is read only if it is that thread, in this repository', async () => {
+  const { root, home, dataDir } = setup();
+  codexChats(home, root);
+  const day = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+  // The app server's index points at a file that now holds another thread, from another folder.
+  const stale = path.join(day, 'rollout-2026-01-02T09-07-00-cx-else.jsonl');
+  fs.appendFileSync(stale, line({ timestamp: '2026-01-02T09:01:00.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'private elsewhere' }] } }));
+  const rpc: ChatDeps['rpc'] = async (_binary, _args, requests) => {
+    const asked = (requests as Array<{ id?: number; method: string }>).find(request => request.id === 2)!;
+    if (asked.method === 'thread/list') return [{ id: 2, result: { data: [{ id: 'cx-indexed', cwd: root, name: 'Indexed', preview: '', path: stale, parentThreadId: null, source: 'cli', createdAt: 1, updatedAt: 2 }], nextCursor: null } }];
+    return [{ id: 2, error: { message: 'no such thread' } }];
+  };
+  const result = await importChats({ root, dataDir }, [chatIdFor('codex', 'cx-indexed')], { home, rpc });
+  assert.equal(result.imported.length, 0);
+  assert.match(result.failed[0].error, /does not hold this thread/);
+  assert.doesNotMatch(JSON.stringify(searchChats({ root, dataDir }, 'private elsewhere')), /private/);
+});
