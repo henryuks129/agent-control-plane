@@ -266,6 +266,18 @@ async function enforceOpenLimit({ github, context, core, dryRun, lists = readLis
   const repo = context.repo;
   const pr = context.payload.pull_request;
   const login = pr.user.login;
+  // Removing keep-open from a closed pull request also fires this; a closed one is under no limit,
+  // and counting it would send a false closure notice.
+  if (pr.state === 'closed') {
+    core.info(`PR #${pr.number}: closed, open limit skipped`);
+    return;
+  }
+  // keep-open is how a maintainer reopens a pull request the limit closed; without this check
+  // the reopened event would close it again.
+  if ((pr.labels ?? []).some((label) => label.name === KEEP_OPEN_LABEL)) {
+    core.info(`PR #${pr.number}: ${KEEP_OPEN_LABEL} label, open limit skipped`);
+    return;
+  }
   const trust = await trustFor(github, repo, login, lists);
   const open = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 });
   const mine = open.filter((item) => item.user.login.toLowerCase() === login.toLowerCase());
@@ -276,14 +288,24 @@ async function enforceOpenLimit({ github, context, core, dryRun, lists = readLis
     return;
   }
   await act(core, dryRun, `close #${pr.number}: ${login} has ${count} open pull requests`, async () => {
+    // Events can wait in the queue while a maintainer restores the exemption.
+    const eligible = async () => {
+      const { data: current } = await github.rest.pulls.get({ ...repo, pull_number: pr.number });
+      if (current.state !== 'open' || (current.labels ?? []).some(label => label.name === KEEP_OPEN_LABEL)) return false;
+      const latest = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 });
+      const currentCount = latest.filter(item => item.user.login.toLowerCase() === login.toLowerCase()).length;
+      return overOpenLimit(trust, currentCount);
+    };
+    if (!await eligible()) return;
     await github.rest.issues.createComment({
       ...repo,
       issue_number: pr.number,
       body:
         `Thanks for the pull request. People outside the team can have ${OPEN_LIMIT} open pull requests at a time, ` +
-        `and you have ${count}. This one is closed; reopen it once one of the others is merged or closed. ` +
+        `and you have ${count}. The limit job will close this pull request if it is still open and not labelled keep-open; reopen it once one of the others is merged or closed. ` +
         'See CONTRIBUTING.md, "How pull requests are triaged".',
     });
+    if (!await eligible()) return;
     await github.rest.pulls.update({ ...repo, pull_number: pr.number, state: 'closed' });
   });
 }

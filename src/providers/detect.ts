@@ -13,6 +13,8 @@ export interface CommandResult {
   missing: boolean;
   /** True when ACP stopped the program because it ran past its time limit. */
   timedOut?: boolean;
+  /** Why ACP refused to start the program, when it did (an unsafe Windows path). */
+  refused?: string;
 }
 
 /**
@@ -50,13 +52,15 @@ export interface AgentStatus {
   models?: Model[];
   /** What the user should do next, when something is missing. */
   next?: string;
+  /** Why ACP will not start this tool. Set only when it is found but refused. */
+  cannotStart?: string;
 }
 
 /**
  * Starts a program in the user's own terminal, so they can answer it: a
  * sign-in asks questions and opens a browser. Nothing it prints reaches ACP.
  */
-export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ code: number | null; missing: boolean }>;
+export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ code: number | null; missing: boolean; refused?: string }>;
 
 /**
  * Stops a program and everything it started. On Windows, killing cmd.exe
@@ -71,16 +75,29 @@ function stopTree(child: ChildProcess): void {
   }
 }
 
-/** The real runner. */
-export const runCommand: CommandRunner = (binary, args, options = {}) =>
+/**
+ * The real runner, with the way a start is planned passed in so tests can
+ * plan one that fails. It never rejects: callers such as `listAgents` read
+ * every outcome from the result.
+ */
+export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner => (binary, args, options = {}) =>
   new Promise(resolve => {
     // No shell: the arguments go to the program exactly as given. A request
     // such as `fix it; rm -rf ~` is therefore just text, never a command.
     // Standard input is opened only when there is something to send. A tool
     // left with an open, empty input can wait on it forever.
     // On Windows an npm-installed tool is a .cmd file, started through cmd.exe.
-    const launch = launchFor(binary, args);
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    let launch: ReturnType<typeof launchFor>;
+    try {
+      launch = plan(binary, args);
+    } catch (error) {
+      // A path or argument cmd.exe cannot carry safely: a failed start, with the reason.
+      const reason = error instanceof Error ? error.message : String(error);
+      resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
+      return;
+    }
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -104,14 +121,26 @@ export const runCommand: CommandRunner = (binary, args, options = {}) =>
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
   });
 
-/** The real interactive runner: the tool shares ACP's terminal until it exits. */
-export const runInteractive: InteractiveRunner = (binary, args) =>
+export const runCommand: CommandRunner = commandRunner();
+
+/** The real interactive runner: the tool shares ACP's terminal until it exits. Never rejects. */
+export const interactiveRunner = (plan: typeof launchFor = launchFor): InteractiveRunner => (binary, args) =>
   new Promise(resolve => {
-    const launch = launchFor(binary, args);
-    const child = spawn(launch.file, launch.args, { stdio: 'inherit', windowsVerbatimArguments: launch.windowsVerbatimArguments });
+    let launch: ReturnType<typeof launchFor>;
+    try {
+      launch = plan(binary, args);
+    } catch (error) {
+      // The caller says why; printing here as well would say it twice.
+      resolve({ code: null, missing: false, refused: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    const child = spawn(launch.file, launch.args, { stdio: 'inherit', env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments });
+
     child.on('error', error => resolve({ code: null, missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => resolve({ code, missing: false }));
   });
+
+export const runInteractive: InteractiveRunner = interactiveRunner();
 
 /** What to type for the agent's own sign-in, said the same way everywhere. */
 export function connectHint(agent: AgentDefinition): string {
@@ -122,6 +151,11 @@ export async function agentStatus(agent: AgentDefinition, run: CommandRunner): P
   const version = await run(agent.binary, agent.versionArgs);
   if (version.missing) {
     return { id: agent.id, name: agent.name, installed: false, signedIn: false, ready: false, detail: 'Not installed', next: `install it: ${agent.install}` };
+  }
+  // Found, but ACP will not start it: not ready, whatever the sign-in, and
+  // the reason is the fix, so it is kept rather than read as "not checked".
+  if (version.refused) {
+    return { id: agent.id, name: agent.name, installed: true, signedIn: null, ready: false, detail: version.refused, cannotStart: version.refused };
   }
   const base = { id: agent.id, name: agent.name, installed: true, version: /\d+\.\d+\.\d+/.exec(version.stdout + version.stderr)?.[0] };
 
@@ -149,4 +183,15 @@ export async function agentStatus(agent: AgentDefinition, run: CommandRunner): P
 export async function listAgents(run: CommandRunner): Promise<AgentStatus[]> {
   // The tools are independent, so ask them all at once.
   return Promise.all(AGENTS.map(agent => agentStatus(agent, run)));
+}
+
+/**
+ * The environment an agent is started with: ACP's own, without
+ * ACP_API_TOKEN, which is for the person's tools and would let an agent
+ * drive the sessions API.
+ */
+export function agentEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  // Matched without case: Windows keeps the casing a variable was set with
+  // but finds it under any casing.
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !['ACP_API_TOKEN', 'ACP_DESKTOP_INSTANCE'].includes(name.toUpperCase())));
 }

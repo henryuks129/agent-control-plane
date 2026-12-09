@@ -29,7 +29,11 @@ own words. A skill never hides one of those words.
 ## What is never copied
 
 - Values of environment variables and HTTP headers in MCP config.
-- Passwords and query strings in an MCP server's address.
+- Passwords, query strings and key-like path parts (long mixes of letters
+  and digits) in an MCP server's address, including an address given as an
+  argument.
+- Header values given as arguments (`--header "Authorization: Bearer …"`,
+  `-H "X-Api-Key: …"`); the header name stays.
 - Arguments that look like a secret (`--token <value>`, `--api-key=<value>`,
   `API_KEY=<value>`, known key formats).
 - Files that hold credentials by convention (`.env`, `*.pem`, `*.key`,

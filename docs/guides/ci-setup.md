@@ -40,8 +40,8 @@ npm run typecheck && npm run build && npm test
 While setting this up, two tests failed. One expected old landing page text,
 which we updated. The other found a real bug: the dashboard's Validate and
 Apply buttons returned an empty result, because the server didn't wait
-(`await`) for the answer. That is fixed in `src/cli/ui.ts`. Now all 31 tests
-pass.
+(`await`) for the answer. That was fixed in `src/cli/ui.ts` (that dashboard
+has since been replaced by the web app). Now all 31 tests pass.
 
 ## Step 2 — Pull request template ✅
 

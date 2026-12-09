@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AgentId, RunMode } from '../providers/registry.js';
-import type { SessionCheckpoint } from './checkpoint.js';
+import { nextStep, type SessionCheckpoint } from './checkpoint.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -36,6 +36,8 @@ export interface Session {
   reason?: string;
   /** The background worker running the current turn. */
   pid?: number;
+  /** The turn a stop was asked for, while ACP waits for its worker to end. */
+  stopping?: number;
   createdAt: string;
   updatedAt: string;
   turns: number;
@@ -49,9 +51,14 @@ export interface Turn {
   endedAt?: string;
   exitCode?: number | null;
   outcome?: SessionStatus;
+  /** The agent that ran this turn; a thread can move to another agent between turns. Unknown for turns recorded before that. */
+  agent?: AgentId;
 }
 
-export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
+/** How a turn was ended, as written. */
+export interface TurnEnd { status: Exclude<SessionStatus, 'working'>; reason?: string }
+
+export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
 
 export class SessionStore {
   private db: DatabaseSync;
@@ -74,6 +81,28 @@ export class SessionStore {
         PRIMARY KEY(session_id, n)
       );
     `);
+    // Added later; older rows leave it empty.
+    const turnColumns = this.db.prepare('PRAGMA table_info(session_turns)').all() as Array<{ name: string }>;
+    if (!turnColumns.some(column => column.name === 'agent')) {
+      // The worker and the server open this file at the same time; the other one may have added it first.
+      try { this.db.exec('ALTER TABLE session_turns ADD COLUMN agent TEXT'); } catch (error) { if (!/duplicate column/i.test(String(error))) throw error; }
+    }
+
+    // Keep ownership apart from status: an older worker can clear the old
+    // PID column before its descendants have released the worktree.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS session_workers (session_id TEXT PRIMARY KEY, pid INTEGER NOT NULL);
+      INSERT OR IGNORE INTO session_workers SELECT id, pid FROM sessions WHERE pid IS NOT NULL;
+      CREATE TRIGGER IF NOT EXISTS remember_session_worker AFTER UPDATE OF pid ON sessions
+        WHEN NEW.pid IS NOT NULL
+        BEGIN INSERT OR REPLACE INTO session_workers(session_id,pid) VALUES(NEW.id,NEW.pid); END;
+    `);
+    // Added after the first release of sessions: older files lack it. Checked
+    // again under the write lock, so two ACPs opening an older file together
+    // do not both add it.
+    const hasStopping = () => (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).some(column => column.name === 'stopping');
+    if (!hasStopping()) this.locked(() => { if (!hasStopping()) this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'); });
+
   }
 
   close() { this.db.close(); }
@@ -105,27 +134,70 @@ export class SessionStore {
     const now = new Date().toISOString();
     return this.locked(() => {
       this.checkRoom(limit);
-      if (this.find(session.project, session.name)) throw new Error(`A session called "${session.name}" already exists in this project.`);
+      if (this.nameTaken(session.project, session.name)) throw new Error(`A session called "${session.name}" already exists in this project.`);
       this.db.prepare(`INSERT INTO sessions(id,name,project,agent,model,mode,files,timeout_minutes,worktree,branch,base,agent_session_id,status,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'working',?,?)`).run(
         session.id, session.name, session.project, session.agent, session.model ?? null, session.mode, JSON.stringify(session.files),
         session.timeoutMinutes ?? null, session.worktree, session.branch, session.base, session.agentSessionId ?? null, now, now);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at) VALUES(?,1,?,?)').run(session.id, request, now);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,1,?,?,?)').run(session.id, request, now, session.agent);
       return this.get(session.id)!;
     });
   }
 
-  /** Records a follow-up and marks the session working. */
-  openTurn(id: string, request: string, limit: number): Session {
+  /**
+   * Records a follow-up and marks the session working. With `agent`, the
+   * session moves to that agent, which starts a conversation of its own:
+   * the other agent's conversation ID means nothing to it.
+   */
+  openTurn(id: string, request: string, limit: number, change: { agent?: AgentId; model?: string } = {}): Session {
     const now = new Date().toISOString();
     return this.locked(() => {
       const session = this.get(id);
       if (!session) throw new Error(`No session "${id}".`);
       if (session.status === 'working') throw new Error(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
       this.checkRoom(limit, id);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at) VALUES(?,?,?,?)').run(id, session.turns + 1, request, now);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent);
       this.db.prepare("UPDATE sessions SET status='working',reason=NULL,pid=NULL,updated_at=? WHERE id=?").run(now, id);
+      if (change.agent) this.db.prepare('UPDATE sessions SET agent=?,model=?,agent_session_id=NULL WHERE id=?').run(change.agent, change.model ?? null, id);
+      // Another model of the same agent carries on the same conversation.
+      else if (change.model) this.db.prepare('UPDATE sessions SET model=? WHERE id=?').run(change.model, id);
       return this.get(id)!;
+    });
+  }
+
+  /**
+   * True while turn `n` is still the session's open turn with no worker yet:
+   * nothing stopped it and no later turn took its place.
+   */
+  private ownsTurn(id: string, n: number): boolean {
+    const session = this.get(id);
+    const turn = this.db.prepare('SELECT ended_at FROM session_turns WHERE session_id=? AND n=?').get(id, n) as { ended_at: string | null } | undefined;
+    return Boolean(session && session.turns === n && session.status === 'working' && session.stopping !== n && session.pid === undefined && turn && !turn.ended_at);
+  }
+
+  /**
+   * Whether turn `n` still owns the session: nothing stopped it and no later
+   * turn took its place. With `pid`, records it as that turn's worker.
+   */
+  claimTurn(id: string, n: number, pid?: number): boolean {
+    return this.locked(() => {
+      if (!this.ownsTurn(id, n)) return false;
+      if (pid !== undefined) this.db.prepare('UPDATE sessions SET pid=? WHERE id=?').run(pid, id);
+      return true;
+    });
+  }
+
+  /**
+   * Takes back a turn opened by `openTurn` that never started, leaving the
+   * session as `before`. Does nothing once the turn was stopped or a later
+   * turn took over: that state belongs to someone else now.
+   */
+  cancelTurn(before: Session) {
+    this.locked(() => {
+      if (!this.ownsTurn(before.id, before.turns + 1)) return;
+      this.db.prepare('DELETE FROM session_turns WHERE session_id=? AND n=?').run(before.id, before.turns + 1);
+      this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,agent_session_id=?,updated_at=? WHERE id=?')
+        .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? null, before.updatedAt, before.id);
     });
   }
 
@@ -136,7 +208,8 @@ export class SessionStore {
 
   /** A session of this project, by its id or its name. */
   find(project: string, ref: string): Session | undefined {
-    const row = this.db.prepare('SELECT id FROM sessions WHERE project=? AND (id=? OR name=?)').get(project, ref, ref) as { id: string } | undefined;
+    const [native, git] = spellings(project);
+    const row = this.db.prepare('SELECT id FROM sessions WHERE project IN (?,?) AND (id=? OR name=?)').get(native, git, ref, ref) as { id: string } | undefined;
     return row ? this.get(row.id) : undefined;
   }
 
@@ -144,7 +217,7 @@ export class SessionStore {
   list(project?: string): Session[] {
     const rows = (project === undefined
       ? this.db.prepare('SELECT id FROM sessions ORDER BY rowid').all()
-      : this.db.prepare('SELECT id FROM sessions WHERE project=? ORDER BY rowid').all(project)) as Array<{ id: string }>;
+      : this.db.prepare('SELECT id FROM sessions WHERE project IN (?,?) ORDER BY rowid').all(...spellings(project))) as Array<{ id: string }>;
     return rows.map(row => this.get(row.id)!);
   }
 
@@ -154,7 +227,7 @@ export class SessionStore {
   }
 
   nameTaken(project: string, name: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE project=? AND name=?').get(project, name));
+    return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE project IN (?,?) AND name=?').get(...spellings(project), name));
   }
 
   turns(id: string): Turn[] {
@@ -165,7 +238,13 @@ export class SessionStore {
       endedAt: row.ended_at ?? undefined,
       exitCode: row.ended_at ? row.exit_code : undefined,
       outcome: row.outcome ?? undefined,
+      agent: row.agent ?? undefined,
     }));
+  }
+
+  workerPid(id: string): number | undefined {
+    const row = this.db.prepare('SELECT pid FROM session_workers WHERE session_id=?').get(id) as { pid: number } | undefined;
+    return row?.pid;
   }
 
   setPid(id: string, pid: number | undefined) {
@@ -176,30 +255,64 @@ export class SessionStore {
     this.db.prepare('UPDATE sessions SET agent_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, new Date().toISOString(), id);
   }
 
+  /** Records that turn `n` is being stopped, so whoever ends it ends it as stopped. */
+  requestStop(id: string, n: number) {
+    // Only while turn n is still open, so a stop that was asked for an
+    // earlier turn cannot overwrite a newer turn's marker.
+    this.db.prepare(`UPDATE sessions SET stopping=? WHERE id=? AND status='working'
+      AND EXISTS (SELECT 1 FROM session_turns WHERE session_id=? AND n=? AND ended_at IS NULL)`).run(n, id, id, n);
+  }
+
+  /** True while turn `n` has not ended. Only one turn is open at a time, so it is also the latest. */
+  turnOpen(id: string, n: number): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM session_turns WHERE session_id=? AND n=? AND ended_at IS NULL').get(id, n));
+  }
+
   /**
-   * Records how a turn ended. The session's status changes only if it is
-   * still working: a session the person stopped stays stopped even when its
-   * agent finishes a moment later.
+   * Ends the open turn (turn `n` only, when given) with `outcome`, and the
+   * session's status with it. Nothing changes when that turn has already
+   * ended: a worker from an earlier turn that finishes late, after a stop and
+   * a follow-up, must not change the newer turn.
    */
-  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }) {
+  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint, expectedPid?: number): TurnEnd | undefined {
     const now = new Date().toISOString();
-    this.locked(() => {
-      this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, end.exitCode, end.status, id, n);
-      this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(end.status, end.reason ?? null, now, id);
-      this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(end.checkpoint), now, id);
+    return this.locked(() => {
+      // A stop asked for this turn decides how it ends, read here under the
+      // lock: a stop recorded while the worker was finishing still counts.
+      const current = this.db.prepare('SELECT stopping, pid, (SELECT COUNT(*) FROM session_turns WHERE session_id=?) AS turns FROM sessions WHERE id=?').get(id, id) as { stopping: number | null; turns: number; pid: number | null } | undefined;
+      if (expectedPid !== undefined && current?.pid !== expectedPid) return undefined;
+      if (current && current.stopping !== null && Number(current.stopping) === (n ?? Number(current.turns))) {
+        outcome = 'stopped';
+        reason = null;
+        if (checkpoint) checkpoint = { ...checkpoint, status: 'stopped', next: nextStep('stopped') };
+      }
+      const ended = n === undefined
+        ? this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(now, exitCode, outcome, id)
+        : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);
+      if (Number(ended.changes) === 0) return undefined;
+      this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(id);
+      this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(outcome, reason, now, id);
+      if (checkpoint) this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(checkpoint), now, id);
+      return { status: outcome, reason: reason ?? undefined };
     });
   }
 
-  /** Marks a working session as needing the person, for example when its worker died. */
-  needsYou(id: string, reason: string) {
-    this.db.prepare("UPDATE sessions SET status='needs you',reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(reason, new Date().toISOString(), id);
-    this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='needs you' WHERE session_id=? AND ended_at IS NULL").run(new Date().toISOString(), id);
+  /**
+   * Records how turn `n` ended, unless it has already ended (it was stopped).
+   * Returns the outcome written, which a recorded stop may have changed.
+   */
+  finishTurn(id: string, n: number, end: { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }): TurnEnd | undefined {
+    return this.endTurn(id, n, end.status, end.reason ?? null, end.exitCode, end.checkpoint);
   }
 
-  stop(id: string) {
-    const now = new Date().toISOString();
-    this.db.prepare("UPDATE sessions SET status='stopped',reason=NULL,pid=NULL,updated_at=? WHERE id=?").run(now, id);
-    this.db.prepare("UPDATE session_turns SET ended_at=?,outcome='stopped' WHERE session_id=? AND ended_at IS NULL").run(now, id);
+  /** Marks a working session as needing the person, for example when its worker died. `n`: only if that turn is still open. */
+  needsYou(id: string, reason: string, n?: number, expectedPid?: number) {
+    this.endTurn(id, n, 'needs you', reason, null, undefined, expectedPid);
+  }
+
+  /** `n`: only if that turn is still open. */
+  stop(id: string, n?: number, expectedPid?: number) {
+    this.endTurn(id, n, 'stopped', null, null, undefined, expectedPid);
   }
 }
 
@@ -220,9 +333,19 @@ function toSession(row: any): Session {
     status: row.status,
     reason: row.reason ?? undefined,
     pid: row.pid ?? undefined,
+    stopping: row.stopping ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     turns: Number(row.turns),
     checkpoint: row.checkpoint ? JSON.parse(row.checkpoint) : undefined,
   };
+}
+
+/**
+ * A project's path as this version stores it, and as Git spells it. Sessions
+ * saved before paths were stored in the system's own spelling hold Git's
+ * (forward slashes on Windows), so both are looked up.
+ */
+function spellings(project: string): [string, string] {
+  return [project, project.replace(/\\/g, '/')];
 }

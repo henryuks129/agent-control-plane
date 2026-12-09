@@ -6,17 +6,14 @@
 //   - only instruction files are shipped, never scripts, programs or media;
 //   - a digest of the files is recorded, so an unreviewed edit fails a test.
 
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { gitExcludeFile } from '../skills/excludes.js';
 import { readLinkedSkill, writeSkillFile } from '../skills/import.js';
 import { approvedLink, hasRegularManifest, skillFileFilter } from '../skills/files.js';
 
-const exec = promisify(execFile);
 
 export interface DesignSkill {
   name: string;
@@ -161,8 +158,6 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     }
   };
   safe();
-  const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
-  safe();
   const exclude = gitExcludeFile(worktree);
   const removeRules = (rules: string[]) => {
     if (!rules.length || !fs.existsSync(exclude)) return;
@@ -172,10 +167,12 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   const ownedRules = (target: string): string[] => {
     try { const metadata = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8')); return Array.isArray(metadata.exclusions) ? metadata.exclusions.filter((line: unknown) => typeof line === 'string' && linesFor(path.basename(target)).includes(line)) : []; } catch { return []; }
   };
+  const owned = (target:string) => {try{return !fs.lstatSync(target).isSymbolicLink() && fs.lstatSync(path.join(target,MARKER)).isFile()}catch{return false}};
+  const exists = (target:string) => {try{fs.lstatSync(target);return true}catch{return false}};
   const removeOwned = (target: string) => {
-    if (fs.existsSync(path.join(target, MARKER))) { const rules = ownedRules(target); fs.rmSync(target, {recursive: true, force: true}); removeRules(rules); }
+    if (owned(target)) { const rules = ownedRules(target); fs.rmSync(target, {recursive: true, force: true}); removeRules(rules); }
   };
-  const ownedByProject = (target: string) => fs.existsSync(target) && !fs.existsSync(path.join(target, MARKER));
+  const ownedByProject = (target: string) => exists(target) && !owned(target);
 
   // A worktree can be used again. A skill ACP attached for an earlier run and
   // not chosen now is removed, so an agent never finds a copy that is no
@@ -228,6 +225,8 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   // From here to the copy nothing waits, so the ownership check below cannot
   // go stale: it runs again because the project may have added its own skill
   // while Git was being asked.
+  const created:string[]=[];
+  try{
   for (const { skill, targets, source, files } of planned) {
     safe();
     if (targets.some(ownedByProject)) {
@@ -243,6 +242,7 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
         // The marker goes in first, so a copy stopped part-way is still known
         // to be ACP's and is replaced on the next run, never kept as the project's.
         fs.mkdirSync(target, { recursive: true });
+        created.push(target);
         fs.writeFileSync(path.join(target, MARKER), JSON.stringify({ source: skill.repository, exclusions }) + '\n');
         // The filter keeps out credential files and links, as the import does.
         for(const [file,content] of files){fs.mkdirSync(path.dirname(path.join(target,file)),{recursive:true});writeSkillFile(path.join(target,file),content);}
@@ -255,6 +255,7 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     }
     attached.push(skill.name);
   }
+  }catch(error){safe();created.forEach(removeOwned);removeRules(added);throw error;}
   return {attached, skipped};
 }
 /**

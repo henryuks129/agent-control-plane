@@ -47,7 +47,10 @@ export function windowName(minutes: number): string {
   return `${minutes}m`;
 }
 
-const isoFromSeconds = (seconds: unknown) => (typeof seconds === 'number' && Number.isFinite(seconds) ? new Date(seconds * 1000).toISOString() : undefined);
+// Codex's log is read from the end on every refresh, so one date that cannot
+// be read must not throw: it would block every older reading behind it.
+const isoDate = (date: Date): string | undefined => (Number.isNaN(date.getTime()) ? undefined : date.toISOString());
+const isoFromSeconds = (seconds: unknown) => (typeof seconds === 'number' && Number.isFinite(seconds) ? isoDate(new Date(seconds * 1000)) : undefined);
 const object = (value: unknown): Record<string, unknown> | undefined => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined);
 
 function percentReading(agentId: string, used: unknown, minutes: unknown, resetsAt: unknown, from: string, checkedAt: string, plan?: unknown): UsageReading | undefined {
@@ -83,7 +86,8 @@ export function codexLogReadings(line: string): UsageReading[] {
   const payload = object(event?.payload);
   const limits = object(payload?.rate_limits);
   if (!limits || payload?.type !== 'token_count' || typeof event?.timestamp !== 'string') return [];
-  const checkedAt = new Date(event.timestamp).toISOString();
+  const checkedAt = isoDate(new Date(event.timestamp));
+  if (!checkedAt) return [];
   return [limits.primary, limits.secondary]
     .map(object)
     .map(window => window && percentReading('codex', window.used_percent, window.window_minutes, window.resets_at, 'Codex session log', checkedAt, limits.plan_type))
