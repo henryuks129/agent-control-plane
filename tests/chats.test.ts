@@ -14,6 +14,7 @@ import { redactSecrets } from '../src/memory/agents-file.js';
 import { runChatsCommand } from '../src/chats/cli.js';
 import { findChats, importChats, searchChats, showChat, type ChatDeps } from '../src/chats/service.js';
 import type { SessionDeps } from '../src/sessions/service.js';
+import { chatId as chatIdFor } from '../src/chats/files.js';
 
 // ---- A repository, and the folders the agents keep their chats in ----
 
@@ -164,7 +165,7 @@ test('asks the Codex app server for threads, then reads the rollout file it name
   // Read from Codex's index as it is: the default scan also repairs it, which writes to Codex's files.
   assert.equal(listParams[0].useStateDbOnly, true);
 
-  const [imported] = await importChats({ root, dataDir }, [found[0].id], { home, rpc });
+  const { imported: [imported] } = await importChats({ root, dataDir }, [found[0].id], { home, rpc });
   assert.ok(showChat({ root, dataDir }, imported.id)!.messages.some(message => message.kind === 'tool_call' && message.tool === 'exec_command'));
 });
 
@@ -177,7 +178,7 @@ test('imports only the chats picked, keeps messages, tool calls and results, rem
   const before = snapshot(home);
   const found = await findChats({ root, dataDir }, { home, rpc: noAppServer });
   const main = found.find(chat => chat.agent === 'claude' && chat.kind === 'main')!;
-  const [chat] = await importChats({ root, dataDir }, [main.id], { home, rpc: noAppServer });
+  const { imported: [chat] } = await importChats({ root, dataDir }, [main.id], { home, rpc: noAppServer });
   assert.equal(snapshot(home), before, 'the agents\' own folders are unchanged');
 
   assert.equal(chat.imported, true);
@@ -209,7 +210,7 @@ test('imports a Codex thread with its tool calls and results, and links a helper
   const { root, home, dataDir } = setup();
   codexChats(home, root);
   const found = await findChats({ root, dataDir }, { home, rpc: noAppServer });
-  const imported = await importChats({ root, dataDir }, found.map(chat => chat.id), { home, rpc: noAppServer });
+  const { imported } = await importChats({ root, dataDir }, found.map(chat => chat.id), { home, rpc: noAppServer });
   const main = imported.find(chat => chat.sourceId === 'cx-main')!;
   const detail = showChat({ root, dataDir }, main.id)!;
   assert.deepEqual(detail.messages.map(message => [message.role, message.kind, message.tool ?? null]), [
@@ -384,4 +385,49 @@ test('acp chats removes terminal control characters from tool names and paths to
   const shown = await runChatsCommand([chat.id], { root, dataDir }, deps);
   assert.doesNotMatch(shown.output, /[\u0007\u001b]/);
   assert.match(shown.output, /Bad.*Tool/);
+});
+
+test('a search snippet shows the match even when the text was stored in decomposed form', async () => {
+  const { root, home, dataDir } = setup();
+  const folder = path.join(home, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'nfd-1.jsonl'), line({ cwd: root, sessionId: 'nfd-1', timestamp: '2026-01-01T10:00:00.000Z', type: 'user', uuid: 'u1', message: { role: 'user', content: `${'e\u0301'.repeat(200)}NEEDLE` } }));
+  await importChats({ root, dataDir }, 'all', { home, rpc: noAppServer });
+  const [hit] = searchChats({ root, dataDir }, 'needle');
+  assert.match(hit.snippet, /NEEDLE/);
+});
+
+test('a Claude Code helper that worked outside this repository is left out', async () => {
+  const { root, home, dataDir } = setup();
+  const { folder } = claudeChats(home, root);
+  fs.writeFileSync(path.join(folder, 'main-1', 'subagents', 'agent-away.jsonl'), line({ cwd: path.join(os.tmpdir(), 'elsewhere'), sessionId: 'main-1', agentId: 'away', timestamp: '2026-01-01T10:00:00.000Z', type: 'user', uuid: 'x1', message: { role: 'user', content: 'Somewhere else' } }));
+  fs.writeFileSync(path.join(folder, 'main-1', 'subagents', 'agent-nocwd.jsonl'), line({ sessionId: 'main-1', agentId: 'nocwd', type: 'summary', summary: 'no folder recorded' }));
+  const found = (await findChats({ root, dataDir }, { home, rpc: noAppServer })).filter(chat => chat.kind === 'helper');
+  assert.deepEqual(found.map(chat => chat.sourceId).sort(), ['abc123', 'nocwd']);
+});
+
+test('an import reads one chat at a time, keeps going past a chat it cannot read, and says which', async () => {
+  const { root, home, dataDir } = setup();
+  codexChats(home, root);
+  let open = 0;
+  let most = 0;
+  const rpc: ChatDeps['rpc'] = async (_binary, _args, requests) => {
+    const asked = (requests as Array<{ id?: number; method: string; params?: Record<string, unknown> }>).find(request => request.id === 2)!;
+    open++; most = Math.max(most, open);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    open--;
+    if (asked.method === 'thread/list') {
+      const gone = (id: string) => ({ id, cwd: root, name: id, preview: '', path: path.join(root, `${id}.jsonl`), parentThreadId: null, source: 'cli', createdAt: 1, updatedAt: 2 });
+      return [{ id: 2, result: { data: [gone('cx-gone-1'), gone('cx-gone-2')], nextCursor: null } }];
+    }
+    return [{ id: 2, error: { message: 'no such thread' } }];
+  };
+  const result = await importChats({ root, dataDir }, 'all', { home, rpc });
+  assert.deepEqual(result.imported.map(chat => chat.sourceId).sort(), ['cx-helper', 'cx-main']);
+  assert.deepEqual(result.failed.map(failure => failure.id).sort(), [chatIdFor('codex', 'cx-gone-1'), chatIdFor('codex', 'cx-gone-2')].sort());
+  assert.equal(most, 1, 'never two app servers at once');
+  const cli = await runChatsCommand(['--import', 'all'], { root, dataDir }, { home, rpc });
+  assert.equal(cli.exitCode, 1);
+  assert.match(cli.output, /Imported 2 chats/);
+  assert.match(cli.output, /Could not import 2/);
 });

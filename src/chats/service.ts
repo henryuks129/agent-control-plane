@@ -98,11 +98,23 @@ async function readMessages(chat: FoundChat, deps: ChatDeps): Promise<ParsedMess
   return readCodexThread(deps.rpc, chat.sourceId);
 }
 
+export interface ImportResult {
+  imported: ChatSummary[];
+  /** Chats that could not be read; the others are imported all the same. */
+  failed: Array<{ id: string; title: string; error: string }>;
+}
+
 /**
  * Imports the chats named by `ids` (or every one found, for `'all'`) into
  * ACP's store. Importing a chat again replaces its earlier copy.
+ *
+ * One chat at a time: each is read, cleaned and saved before the next is
+ * read, so a large batch holds one transcript in memory and never starts
+ * more than one Codex app server. A chat that cannot be read is reported
+ * and the rest still go in; each chat is saved in its own transaction, so
+ * what is reported as imported is exactly what is stored.
  */
-export async function importChats(where: ChatWhere, ids: string[] | 'all', deps: ChatDeps, now: () => Date = () => new Date()): Promise<ChatSummary[]> {
+export async function importChats(where: ChatWhere, ids: string[] | 'all', deps: ChatDeps, now: () => Date = () => new Date()): Promise<ImportResult> {
   const found = await discover(where, deps);
   const byId = new Map(found.map(chat => [chat.id, chat]));
   const picked = ids === 'all' ? found : ids.map(id => {
@@ -110,17 +122,28 @@ export async function importChats(where: ChatWhere, ids: string[] | 'all', deps:
     if (!chat) throw new Error(`No chat called ${id} for this repository. Run acp chats to see the ones found`);
     return chat;
   });
-  const prepared = await Promise.all(picked.map(async chat => {
-    let redacted = 0;
-    const clean = (text: string) => { const result = redactSecrets(text); redacted += result.count; return result.text; };
-    const parsed = await readMessages(chat, deps);
-    const title = clean(chat.title);
-    // Secrets are removed from the whole text first; only then is it cut, so a cut cannot leave part of one.
-    const messages: ChatMessage[] = parsed.map((message, index) => ({ ...message, n: index + 1, text: cut(clean(message.text)) }));
-    return { chat: { ...chat, title }, messages, redacted };
-  }));
-  const at = now().toISOString();
-  return withStore(where.dataDir, store => prepared.map(({ chat, messages, redacted }) => store.save(where.root, chat, messages, redacted, at)));
+  const result: ImportResult = { imported: [], failed: [] };
+  const store = new ChatStore(where.dataDir);
+  try {
+    for (const chat of picked) {
+      let redacted = 0;
+      const clean = (text: string) => { const cleaned = redactSecrets(text); redacted += cleaned.count; return cleaned.text; };
+      const title = clean(chat.title);
+      try {
+        const parsed = await readMessages(chat, deps);
+        // Secrets are removed from the whole text first; only then is it cut, so a cut cannot leave part of one.
+        const messages: ChatMessage[] = parsed.map((message, index) => ({ ...message, n: index + 1, text: cut(clean(message.text)) }));
+        result.imported.push(store.save(where.root, { ...chat, title }, messages, redacted, now().toISOString()));
+      } catch (error) {
+        result.failed.push({ id: chat.id, title, error: error instanceof Error ? error.message : String(error) });
+      }
+      // Lets the server answer other requests between chats.
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  } finally {
+    store.close();
+  }
+  return result;
 }
 
 export function showChat(where: ChatWhere, id: string): ChatDetail | undefined {

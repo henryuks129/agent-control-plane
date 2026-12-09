@@ -62,15 +62,17 @@ export function ChatsPage() {
     setBusy(true);
     setError(null);
     try {
-      const { imported } = await api.importChats([...picked]);
+      const { imported, failed } = await api.importChats([...picked]);
       const removed = imported.reduce((sum, chat) => sum + chat.redacted, 0);
       setDone(`Imported ${imported.length} chat${imported.length === 1 ? '' : 's'}.${removed ? ` Removed ${removed} secret${removed === 1 ? '' : 's'} first.` : ''}`);
+      if (failed.length) setError(`Could not import ${failed.map(failure => `${failure.title} (${failure.error})`).join('; ')}`);
       setPicked(new Set());
-      setRevision(next => next + 1);
-      await load();
     } catch (failure) {
       setError(message(failure));
     } finally {
+      // Refreshed whatever happened, so the list always shows what is stored.
+      setRevision(next => next + 1);
+      await load();
       setBusy(false);
     }
   };

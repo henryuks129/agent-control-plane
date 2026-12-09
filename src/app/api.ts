@@ -560,7 +560,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         if (area === 'chats' && ref === 'import' && !action) {
           const ids = input.ids;
           if (ids !== 'all' && !(Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string'))) throw new HttpError(400, 'ids must be a list of chat ids, or "all"');
-          return json(response, 200, { imported: await importChats(chatWhere, ids as ImportChatsRequest['ids'], shared.chats) } satisfies ImportChatsResponse), true;
+          return json(response, 200, await importChats(chatWhere, ids as ImportChatsRequest['ids'], shared.chats) satisfies ImportChatsResponse), true;
         }
         if (area === 'usage' && ref === 'refresh') {
           await refreshUsage({ dataDir: where.dataDir }, { rpc: rpcSession, now: () => new Date() });

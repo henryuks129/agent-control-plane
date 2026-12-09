@@ -59,6 +59,8 @@ export function discoverClaude(home: string, roots: string[]): FoundChat[] {
         if (!helper.isFile() || !match) continue;
         const helperPath = path.join(helpers, helper.name);
         const info = readHeadInfo(helperPath);
+        // Where a helper records its own folder, that folder decides, as for any chat; one that records none worked in its parent's.
+        if (info.cwd && !roots.some(root => inside(root, info.cwd))) continue;
         found.push({
           id: chatId('claude', match[1]), agent: 'claude', sourceId: match[1], kind: 'helper', parentId: id,
           title: info.title || titleOf(info.firstPrompt ?? '') || `Helper ${match[1]}`,

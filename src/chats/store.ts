@@ -84,7 +84,9 @@ export class ChatStore {
 /** Unicode case folding close enough for search: composed form, then lower case. */
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
-function snippet(text: string, query: string): string {
+function snippet(source: string, query: string): string {
+  // Cut from the same composed form the match was found in, so the offset points at the match.
+  const text = source.normalize('NFC');
   const at = Math.max(0, fold(text).indexOf(fold(query)));
   const start = Math.max(0, at - 60);
   const piece = text.slice(start, at + query.length + 60).replace(/\s+/g, ' ').trim();
