@@ -229,9 +229,10 @@ function removeOwnedLink(root:string,name:string){
  *
  * The lock is created whole: the process id is written to a file of this
  * import's own, which is then hard-linked to the lock's name. Linking fails if
- * the name exists, so no import ever sees a lock without its id. A lock whose
- * process has ended is taken over; release removes the lock only while it is
- * still this import's own file.
+ * the name exists, so no import ever sees a lock without its id. A lock left
+ * behind is never taken over automatically: two imports could both judge it
+ * stale and both proceed. The person removes it after stopping every import.
+ * Release removes the lock only while it is still this import's own file.
  */
 function lockImports(root: string): () => void {
   const dir = path.join(root, '.acp');

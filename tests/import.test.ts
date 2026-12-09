@@ -727,7 +727,8 @@ test("an import never removes staging it does not own, and waits for another imp
   write(lockFile, '');
   report = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
   assert.match(report.refused.join('\n'), /another import/);
-  // A lock left by a process that has ended is taken over, and removed after.
+  // A lock left by a process that has ended is not taken over; it stays until
+  // the person removes it, and then imports work again.
   write(lockFile, '999999999\n');
   report = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
   assert.deepEqual(report.imported, []);
