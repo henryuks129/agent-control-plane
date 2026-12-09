@@ -13,7 +13,7 @@ import { useApp } from '../state';
 const AGENT = { claude: 'Claude Code', codex: 'Codex' } as const;
 const message = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
-function Search() {
+function Search({ revision }: { revision: number }) {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<ChatHit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +27,8 @@ function Search() {
       api.searchChats(query.trim()).then(next => { if (active) setHits(next.hits); }, failure => { if (active) setError(message(failure)); });
     }, 250);
     return () => { active = false; clearTimeout(timer); };
-  }, [query]);
+  // Searched again after an import, so newly imported messages show without retyping.
+  }, [query, revision]);
   return (
     <>
       <div className="row" style={{ marginBottom: 14 }}><Icon name="search" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search imported chats" aria-label="Search imported chats" style={{ width: 320 }} /></div>
@@ -52,6 +53,7 @@ export function ChatsPage() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   const load = useCallback(() => api.chats().then(next => setChats(next.chats), failure => { noteOffline(failure); setError(message(failure)); }), [noteOffline]);
   useEffect(() => { void load(); }, [load]);
 
@@ -64,6 +66,7 @@ export function ChatsPage() {
       const removed = imported.reduce((sum, chat) => sum + chat.redacted, 0);
       setDone(`Imported ${imported.length} chat${imported.length === 1 ? '' : 's'}.${removed ? ` Removed ${removed} secret${removed === 1 ? '' : 's'} first.` : ''}`);
       setPicked(new Set());
+      setRevision(next => next + 1);
       await load();
     } catch (failure) {
       setError(message(failure));
@@ -75,7 +78,7 @@ export function ChatsPage() {
   return (
     <Page crumb={overview?.project.name} title="Chats">
       <div className="page-head"><div><h2>Chats</h2><p>Your Claude Code and Codex chats in this project. Pick the ones to copy into ACP; their files are only read.</p></div></div>
-      <Search />
+      <Search revision={revision} />
       {error && <Banner tone="bad" icon="alert">{error}</Banner>}
       {done && <Banner tone="ok" icon="check">{done}</Banner>}
       {!chats && !error && <Skeleton rows={5} />}
@@ -130,7 +133,7 @@ export function ChatPage({ id }: { id: string }) {
       {detail && (
         <>
           <div className="page-head"><div><h2>{detail.chat.title}</h2>
-            <p>{AGENT[detail.chat.agent]} · {detail.chat.kind === 'helper' ? <>helper of <Link to={`/chats/${detail.chat.parentId}`}>its main chat</Link></> : 'main chat'} · {detail.messages.length} messages{detail.chat.redacted ? ` · ${detail.chat.redacted} secrets removed` : ''}</p></div></div>
+            <p>{AGENT[detail.chat.agent]} · {detail.chat.kind === 'helper' ? (detail.parent ? <>helper of <Link to={`/chats/${detail.parent.id}`}>{detail.parent.title}</Link></> : 'helper of a chat not imported yet') : 'main chat'} · {detail.messages.length} messages{detail.chat.redacted ? ` · ${detail.chat.redacted} secrets removed` : ''}</p></div></div>
           <p className="notice">Imported text, shown as data. ACP does not act on it. <span className="mono">{detail.chat.sourcePath}</span></p>
           {detail.helpers.length > 0 && <p className="sm">Helpers: {detail.helpers.map((helper, index) => <span key={helper.id}>{index ? ', ' : ''}<Link to={`/chats/${helper.id}`}>{helper.title}</Link></span>)}</p>}
           {detail.messages.map(entry => <Message key={entry.n} entry={entry} />)}

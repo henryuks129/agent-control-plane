@@ -34,6 +34,7 @@ export class ChatStore {
         PRIMARY KEY(project, chat_id, n)
       );
     `);
+    this.db.function('acp_fold', { deterministic: true }, (value: unknown) => fold(String(value ?? '')));
   }
 
   close() { this.db.close(); }
@@ -70,18 +71,21 @@ export class ChatStore {
       .map(row => ({ n: row.n, role: row.role, kind: row.kind, ...(row.tool ? { tool: row.tool } : {}), text: row.text, ...(row.at ? { at: row.at } : {}) }));
   }
 
-  /** Messages holding `text`, ignoring case. `%` and `_` are matched as themselves. */
+  /** Messages holding `text`, ignoring case in any script. Matched as plain text: no character is special. */
   search(project: string, text: string, limit = 50): ChatHit[] {
-    const pattern = `%${text.replace(/[\\%_]/g, char => `\\${char}`)}%`;
+    // SQLite's own LIKE folds only ASCII letters, so both sides go through fold().
     const rows = this.db.prepare(`SELECT m.chat_id, m.n, m.role, m.text, c.title, c.agent FROM chat_messages m
       JOIN chats c ON c.project = m.project AND c.id = m.chat_id
-      WHERE m.project = ? AND m.text LIKE ? ESCAPE '\\' ORDER BY c.updated_at DESC, m.n LIMIT ?`).all(project, pattern, limit) as Row[];
+      WHERE m.project = ? AND instr(acp_fold(m.text), acp_fold(?)) > 0 ORDER BY c.updated_at DESC, m.n LIMIT ?`).all(project, text, limit) as Row[];
     return rows.map(row => ({ chatId: row.chat_id, title: row.title, agent: row.agent, n: row.n, role: row.role, snippet: snippet(row.text, text) }));
   }
 }
 
+/** Unicode case folding close enough for search: composed form, then lower case. */
+const fold = (text: string) => text.normalize('NFC').toLowerCase();
+
 function snippet(text: string, query: string): string {
-  const at = text.toLowerCase().indexOf(query.toLowerCase());
+  const at = Math.max(0, fold(text).indexOf(fold(query)));
   const start = Math.max(0, at - 60);
   const piece = text.slice(start, at + query.length + 60).replace(/\s+/g, ' ').trim();
   return `${start > 0 ? '…' : ''}${piece}${at + query.length + 60 < text.length ? '…' : ''}`;

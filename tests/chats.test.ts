@@ -222,7 +222,8 @@ test('imports a Codex thread with its tool calls and results, and links a helper
   ]);
   assert.doesNotMatch(JSON.stringify(detail), /ghp_b|environment_context|system rules/);
   assert.deepEqual(detail.helpers.map(helper => helper.sourceId), ['cx-helper']);
-  assert.equal(showChat({ root, dataDir }, imported.find(chat => chat.sourceId === 'cx-helper')!.id)!.chat.parentId, main.id);
+  assert.equal(showChat({ root, dataDir }, imported.find(chat => chat.sourceId === 'cx-helper')!.id)!.parent?.id, main.id);
+  assert.equal(detail.parent, null);
 });
 
 test('refuses an id it did not find for this repository', async () => {
@@ -327,4 +328,60 @@ test('the app API lists, imports, shows and searches chats, behind the access to
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+// ---- Review fixes ----
+
+test('a secret that runs past the length limit is removed before the text is cut', async () => {
+  const { root, home, dataDir } = setup();
+  const folder = path.join(home, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(folder, { recursive: true });
+  const common = { cwd: root, sessionId: 'long-1', timestamp: '2026-01-01T10:00:00.000Z' };
+  const token = `ghp_${'d'.repeat(36)}`;
+  fs.writeFileSync(path.join(folder, 'long-1.jsonl'), [
+    line({ ...common, type: 'user', uuid: 'u1', message: { role: 'user', content: `${'x'.repeat(70)} ${token}` } }),
+    line({ ...common, type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: `${'y'.repeat(20_000 - 10)} ${token}` }] } }),
+  ].join(''));
+  const [found] = await findChats({ root, dataDir }, { home, rpc: noAppServer });
+  assert.doesNotMatch(found.title, /ghp_d/);
+  await importChats({ root, dataDir }, [found.id], { home, rpc: noAppServer });
+  const detail = showChat({ root, dataDir }, found.id)!;
+  assert.doesNotMatch(JSON.stringify(detail), /ghp_d/);
+});
+
+test('a helper of a helper is listed under it', async () => {
+  const { root, home, dataDir } = setup();
+  codexChats(home, root);
+  const day = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+  fs.writeFileSync(path.join(day, 'rollout-2026-01-02T09-08-00-cx-grand.jsonl'), line({ timestamp: '2026-01-02T09:08:00.000Z', type: 'session_meta', payload: { id: 'cx-grand', cwd: root, source: { subagent: { thread_spawn: { parent_thread_id: 'cx-helper' } } } } }));
+  const found = (await findChats({ root, dataDir }, { home, rpc: noAppServer })).filter(chat => chat.agent === 'codex');
+  assert.deepEqual(found.map(chat => chat.sourceId), ['cx-main', 'cx-helper', 'cx-grand']);
+});
+
+test('search folds case beyond plain letters', async () => {
+  const { root, home, dataDir } = setup();
+  const folder = path.join(home, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'fr-1.jsonl'), line({ cwd: root, sessionId: 'fr-1', timestamp: '2026-01-01T10:00:00.000Z', type: 'user', uuid: 'u1', message: { role: 'user', content: 'Échec du test' } }));
+  const found = await findChats({ root, dataDir }, { home, rpc: noAppServer });
+  await importChats({ root, dataDir }, 'all', { home, rpc: noAppServer });
+  assert.equal(searchChats({ root, dataDir }, 'échec').length, 1);
+  assert.equal(found.length, 1);
+});
+
+test('acp chats removes terminal control characters from tool names and paths too', async () => {
+  const { root, home, dataDir } = setup();
+  const folder = path.join(home, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(folder, { recursive: true });
+  const common = { cwd: root, sessionId: 'esc-1', timestamp: '2026-01-01T10:00:00.000Z' };
+  fs.writeFileSync(path.join(folder, 'esc-1.jsonl'), [
+    line({ ...common, type: 'user', uuid: 'u1', message: { role: 'user', content: 'hi' } }),
+    line({ ...common, type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bad\u001b]0;owned\u0007Tool', input: {} }] } }),
+  ].join(''));
+  const deps = { home, rpc: noAppServer };
+  const [chat] = await findChats({ root, dataDir }, deps);
+  await importChats({ root, dataDir }, [chat.id], deps);
+  const shown = await runChatsCommand([chat.id], { root, dataDir }, deps);
+  assert.doesNotMatch(shown.output, /[\u0007\u001b]/);
+  assert.match(shown.output, /Bad.*Tool/);
 });

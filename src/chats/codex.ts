@@ -10,8 +10,8 @@
 
 import path from 'node:path';
 import type { RpcSession } from '../usage/probes.js';
-import { cut, titleFrom, type FoundChat, type ParsedMessage } from './types.js';
-import { chatId, inside, isoTime, listDir, modified, parse, readHead, readLines } from './files.js';
+import type { FoundChat, ParsedMessage } from './types.js';
+import { chatId, inside, titleOf, isoTime, listDir, modified, parse, readHead, readLines } from './files.js';
 
 const APP_SERVER_TIMEOUT_MS = 20_000;
 const PAGE = 100;
@@ -33,7 +33,7 @@ async function ask(rpc: RpcSession, method: string, params: object): Promise<Rec
 function fromThread(thread: Record<string, any>): FoundChat {
   const parent = typeof thread.parentThreadId === 'string' && thread.parentThreadId ? thread.parentThreadId : null;
   const title = [thread.name, thread.agentNickname].find(value => typeof value === 'string' && value.trim())
-    ?? titleFrom(typeof thread.preview === 'string' ? thread.preview : '');
+    ?? titleOf(typeof thread.preview === 'string' ? thread.preview : '');
   return {
     id: chatId('codex', thread.id), agent: 'codex', sourceId: thread.id, kind: parent ? 'helper' : 'main',
     parentId: parent ? chatId('codex', parent) : null, title: title || thread.id, cwd: String(thread.cwd ?? ''),
@@ -110,7 +110,7 @@ function listFromFiles(codexHome: string, roots: string[]): FoundChat[] {
     found.push({
       id: chatId('codex', payload.id), agent: 'codex', sourceId: payload.id, kind: parent ? 'helper' : 'main',
       parentId: parent ? chatId('codex', parent) : null,
-      title: names.get(payload.id) || titleFrom(firstPrompt) || (typeof nickname === 'string' ? nickname : '') || payload.id,
+      title: names.get(payload.id) || titleOf(firstPrompt) || (typeof nickname === 'string' ? nickname : '') || payload.id,
       cwd: payload.cwd, sourcePath: file, startedAt: isoTime(payload.timestamp ?? meta?.timestamp), updatedAt: modified(file),
     });
   }
@@ -162,20 +162,20 @@ export function readCodexFile(file: string): ParsedMessage[] {
     const item = entry.payload;
     const at = isoTime(entry.timestamp) ?? undefined;
     if (item.type === 'message' && item.role === 'user') {
-      for (const text of userTexts(item.content)) messages.push({ role: 'user', kind: 'text', text: cut(text), at });
+      for (const text of userTexts(item.content)) messages.push({ role: 'user', kind: 'text', text: text, at });
     } else if (item.type === 'message' && item.role === 'assistant') {
       const text = outputText(item.content);
-      if (text.trim()) messages.push({ role: 'assistant', kind: 'text', text: cut(text), at });
+      if (text.trim()) messages.push({ role: 'assistant', kind: 'text', text: text, at });
     } else if (item.type === 'function_call' || item.type === 'custom_tool_call') {
       const tool = String(item.name ?? 'tool');
       if (typeof item.call_id === 'string') tools.set(item.call_id, tool);
-      messages.push({ role: 'assistant', kind: 'tool_call', tool, text: cut(pretty(item.type === 'function_call' ? item.arguments : item.input)), at });
+      messages.push({ role: 'assistant', kind: 'tool_call', tool, text: pretty(item.type === 'function_call' ? item.arguments : item.input), at });
     } else if (item.type === 'function_call_output' || item.type === 'custom_tool_call_output') {
       const tool = typeof item.call_id === 'string' ? tools.get(item.call_id) : undefined;
-      messages.push({ role: 'tool', kind: 'tool_result', ...(tool ? { tool } : {}), text: cut(outputText(item.output)), at });
+      messages.push({ role: 'tool', kind: 'tool_result', ...(tool ? { tool } : {}), text: outputText(item.output), at });
     } else if (item.type === 'agent_message') {
       const text = outputText(item.content);
-      if (text.trim()) messages.push({ role: 'agent', kind: 'text', text: cut(`${item.author ?? '?'} → ${item.recipient ?? '?'}\n${text}`), at });
+      if (text.trim()) messages.push({ role: 'agent', kind: 'text', text: `${item.author ?? '?'} → ${item.recipient ?? '?'}\n${text}`, at });
     }
   }
   return messages;
@@ -187,15 +187,15 @@ export async function readCodexThread(rpc: RpcSession, threadId: string): Promis
   const messages: ParsedMessage[] = [];
   for (const turn of Array.isArray(result.thread?.turns) ? result.thread.turns : []) {
     for (const item of Array.isArray(turn?.items) ? turn.items : []) {
-      if (item.type === 'userMessage') for (const text of userTexts(item.content)) messages.push({ role: 'user', kind: 'text', text: cut(text) });
-      else if (item.type === 'agentMessage' && typeof item.text === 'string') messages.push({ role: 'assistant', kind: 'text', text: cut(item.text) });
+      if (item.type === 'userMessage') for (const text of userTexts(item.content)) messages.push({ role: 'user', kind: 'text', text: text });
+      else if (item.type === 'agentMessage' && typeof item.text === 'string') messages.push({ role: 'assistant', kind: 'text', text: item.text });
       else if (item.type === 'commandExecution') {
-        messages.push({ role: 'assistant', kind: 'tool_call', tool: 'shell', text: cut(String(item.command ?? '')) });
-        if (typeof item.aggregatedOutput === 'string') messages.push({ role: 'tool', kind: 'tool_result', tool: 'shell', text: cut(item.aggregatedOutput) });
+        messages.push({ role: 'assistant', kind: 'tool_call', tool: 'shell', text: String(item.command ?? '') });
+        if (typeof item.aggregatedOutput === 'string') messages.push({ role: 'tool', kind: 'tool_result', tool: 'shell', text: item.aggregatedOutput });
       } else if (item.type === 'mcpToolCall') {
         const tool = `${item.server}.${item.tool}`;
-        messages.push({ role: 'assistant', kind: 'tool_call', tool, text: cut(pretty(item.arguments)) });
-        if (item.result !== undefined && item.result !== null) messages.push({ role: 'tool', kind: 'tool_result', tool, text: cut(outputText(item.result)) });
+        messages.push({ role: 'assistant', kind: 'tool_call', tool, text: pretty(item.arguments) });
+        if (item.result !== undefined && item.result !== null) messages.push({ role: 'tool', kind: 'tool_result', tool, text: outputText(item.result) });
       }
     }
   }

@@ -5,8 +5,8 @@
 // so a folder is only a candidate; the `cwd` written in its entries decides.
 
 import path from 'node:path';
-import { cut, titleFrom, type FoundChat, type ParsedMessage } from './types.js';
-import { chatId, inside, isoTime, listDir, modified, parse, readHead, readLines } from './files.js';
+import type { FoundChat, ParsedMessage } from './types.js';
+import { chatId, inside, titleOf, isoTime, listDir, modified, parse, readHead, readLines } from './files.js';
 
 const encode = (folder: string) => folder.replace(/[^A-Za-z0-9]/g, '-');
 
@@ -50,7 +50,7 @@ export function discoverClaude(home: string, roots: string[]): FoundChat[] {
       const id = chatId('claude', sourceId);
       found.push({
         id, agent: 'claude', sourceId, kind: 'main', parentId: null,
-        title: head.title || titleFrom(head.firstPrompt ?? '') || sourceId,
+        title: head.title || titleOf(head.firstPrompt ?? '') || sourceId,
         cwd: head.cwd!, sourcePath, startedAt: head.startedAt, updatedAt: modified(sourcePath),
       });
       const helpers = path.join(dir, sourceId, 'subagents');
@@ -61,7 +61,7 @@ export function discoverClaude(home: string, roots: string[]): FoundChat[] {
         const info = readHeadInfo(helperPath);
         found.push({
           id: chatId('claude', match[1]), agent: 'claude', sourceId: match[1], kind: 'helper', parentId: id,
-          title: info.title || titleFrom(info.firstPrompt ?? '') || `Helper ${match[1]}`,
+          title: info.title || titleOf(info.firstPrompt ?? '') || `Helper ${match[1]}`,
           cwd: info.cwd ?? head.cwd!, sourcePath: helperPath, startedAt: info.startedAt, updatedAt: modified(helperPath),
         });
       }
@@ -91,20 +91,20 @@ export function readClaude(file: string): ParsedMessage[] {
     const content = entry.message?.content;
     const role = entry.type === 'assistant' ? 'assistant' : 'user';
     if (typeof content === 'string') {
-      if (content.trim()) messages.push({ role, kind: 'text', text: cut(content), at });
+      if (content.trim()) messages.push({ role, kind: 'text', text: content, at });
       continue;
     }
     if (!Array.isArray(content)) continue;
     for (const block of content) {
-      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) messages.push({ role, kind: 'text', text: cut(block.text), at });
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) messages.push({ role, kind: 'text', text: block.text, at });
       else if (block?.type === 'image') messages.push({ role, kind: 'text', text: '[image]', at });
       else if (block?.type === 'tool_use') {
         const tool = String(block.name ?? 'tool');
         if (typeof block.id === 'string') tools.set(block.id, tool);
-        messages.push({ role: 'assistant', kind: 'tool_call', tool, text: cut(JSON.stringify(block.input ?? {}, null, 2)), at });
+        messages.push({ role: 'assistant', kind: 'tool_call', tool, text: JSON.stringify(block.input ?? {}, null, 2), at });
       } else if (block?.type === 'tool_result') {
         const tool = typeof block.tool_use_id === 'string' ? tools.get(block.tool_use_id) : undefined;
-        messages.push({ role: 'tool', kind: 'tool_result', ...(tool ? { tool } : {}), text: cut(resultText(block.content)), at });
+        messages.push({ role: 'tool', kind: 'tool_result', ...(tool ? { tool } : {}), text: resultText(block.content), at });
       }
     }
   }

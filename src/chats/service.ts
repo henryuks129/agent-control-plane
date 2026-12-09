@@ -14,7 +14,7 @@ import { rpcSession, type RpcSession } from '../usage/probes.js';
 import { discoverClaude, readClaude } from './claude.js';
 import { discoverCodex, readCodexFile, readCodexThread } from './codex.js';
 import { ChatStore } from './store.js';
-import type { ChatDetail, ChatHit, ChatMessage, ChatSummary, FoundChat, ParsedMessage } from './types.js';
+import { cut, type ChatDetail, ChatHit, ChatMessage, ChatSummary, FoundChat, ParsedMessage } from './types.js';
 
 export interface ChatWhere {
   /** The repository's root folder. */
@@ -54,12 +54,26 @@ async function discover(where: ChatWhere, deps: ChatDeps): Promise<FoundChat[]> 
   return [...claude, ...codex];
 }
 
-/** Newest main chats first, each followed by its helpers. */
+/** Newest main chats first, each followed by its helpers, and theirs, at any depth. */
 function ordered(chats: ChatSummary[]): ChatSummary[] {
   const newest = (a: ChatSummary, b: ChatSummary) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
+  const oldest = (a: ChatSummary, b: ChatSummary) => (a.startedAt ?? '').localeCompare(b.startedAt ?? '');
   const ids = new Set(chats.map(chat => chat.id));
-  const tops = chats.filter(chat => !chat.parentId || !ids.has(chat.parentId)).sort(newest);
-  return tops.flatMap(top => [top, ...chats.filter(chat => chat.parentId === top.id && chat !== top).sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''))]);
+  const children = new Map<string, ChatSummary[]>();
+  for (const chat of chats) if (chat.parentId && ids.has(chat.parentId)) children.set(chat.parentId, [...(children.get(chat.parentId) ?? []), chat]);
+  const out: ChatSummary[] = [];
+  const seen = new Set<string>();
+  const visit = (chat: ChatSummary) => {
+    // Each once, even if the agents' records ever made a loop.
+    if (seen.has(chat.id)) return;
+    seen.add(chat.id);
+    out.push(chat);
+    for (const child of (children.get(chat.id) ?? []).sort(oldest)) visit(child);
+  };
+  for (const top of chats.filter(chat => !chat.parentId || !ids.has(chat.parentId)).sort(newest)) visit(top);
+  // A loop has no top; such chats still show.
+  for (const chat of chats.sort(newest)) visit(chat);
+  return out;
 }
 
 /** The conversations found for this repository, imported or not, and any imported ones whose source is gone. */
@@ -101,7 +115,8 @@ export async function importChats(where: ChatWhere, ids: string[] | 'all', deps:
     const clean = (text: string) => { const result = redactSecrets(text); redacted += result.count; return result.text; };
     const parsed = await readMessages(chat, deps);
     const title = clean(chat.title);
-    const messages: ChatMessage[] = parsed.map((message, index) => ({ ...message, n: index + 1, text: clean(message.text) }));
+    // Secrets are removed from the whole text first; only then is it cut, so a cut cannot leave part of one.
+    const messages: ChatMessage[] = parsed.map((message, index) => ({ ...message, n: index + 1, text: cut(clean(message.text)) }));
     return { chat: { ...chat, title }, messages, redacted };
   }));
   const at = now().toISOString();
@@ -112,7 +127,7 @@ export function showChat(where: ChatWhere, id: string): ChatDetail | undefined {
   return withStore(where.dataDir, store => {
     const chat = store.get(where.root, id);
     if (!chat) return undefined;
-    return { chat, messages: store.messages(where.root, id), helpers: store.list(where.root).filter(other => other.parentId === id) };
+    return { chat, messages: store.messages(where.root, id), helpers: store.list(where.root).filter(other => other.parentId === id), parent: chat.parentId ? store.get(where.root, chat.parentId) ?? null : null };
   });
 }
 

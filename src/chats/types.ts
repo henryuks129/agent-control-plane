@@ -56,6 +56,8 @@ export interface ChatDetail {
   messages: ChatMessage[];
   /** Helper chats this one started that are imported too. */
   helpers: ChatSummary[];
+  /** The chat that started this helper, when that one is imported too. */
+  parent: ChatSummary | null;
 }
 
 export interface ChatHit {

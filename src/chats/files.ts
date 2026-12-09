@@ -4,7 +4,11 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ChatAgent } from './types.js';
+import { redactSecrets } from '../memory/agents-file.js';
+import { titleFrom, type ChatAgent } from './types.js';
+
+/** A title from the first words of `text`, with secrets removed before it is shortened, so a cut can never leave part of one. */
+export const titleOf = (text: string) => titleFrom(redactSecrets(text).text);
 
 /** ACP's id for a chat: the same each time it is found, so it can be picked before it is imported. */
 export function chatId(agent: ChatAgent, sourceId: string): string {

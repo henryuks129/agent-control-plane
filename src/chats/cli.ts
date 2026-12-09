@@ -36,6 +36,12 @@ function message(entry: ChatMessage): string {
 }
 
 export async function runChatsCommand(args: string[], where: ChatWhere, deps: ChatDeps): Promise<Result> {
+  const result = await run(args, where, deps);
+  // Every part of what is printed comes partly from the agents' files (titles, tool names, paths), so all of it is cleaned; JSON is data and stays as it is.
+  return args[0] === '--json' && result.exitCode === 0 ? result : { ...result, output: plain(result.output) };
+}
+
+async function run(args: string[], where: ChatWhere, deps: ChatDeps): Promise<Result> {
   try {
     if (args[0] === '--search') {
       const query = args.slice(1).join(' ').trim();
