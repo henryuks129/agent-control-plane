@@ -51,7 +51,7 @@ import { readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
-import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
+import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, syncChosenSkills, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
 import { loadMcp, loadRecord } from '../skills/import.js';
@@ -574,9 +574,10 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
               agent: optionalString(input.agent, 'agent'),
               model: optionalString(input.model, 'model'),
               // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
+              // A turn without context chose no skills, so an earlier turn's go.
               prepare: context ? async session => {
                 await prepareTurnContext(session.worktree, where.dataDir, session.id, session.turns, context, text.trim());
-              } : undefined,
+              } : async session => { await syncChosenSkills(session.worktree, []); },
             });
           };
           const queued = approvals.then(followUp, followUp);

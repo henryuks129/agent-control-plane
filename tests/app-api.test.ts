@@ -819,6 +819,24 @@ test('a message carries attached files, folders, skills and MCP servers to the a
   });
 });
 
+test('a skill chosen for one turn is withdrawn when a follow-up chooses none', async () => {
+  const project = tempProject();
+  const { loadCatalog } = await import('../src/design/skills.js');
+  const shipped = loadCatalog()[0].name;
+  const deps = fakeDeps(fakeAgents());
+  await withApp(project, deps, async url => {
+    const created = await post(url, '/api/app/threads', { agent: 'codex', request: 'Fix the typo', mode: 'edit', context: { skills: [shipped] } });
+    assert.equal(created.status, 201);
+    const thread = await created.json() as ThreadSummary;
+    const detail = await get<ThreadDetail>(url, `/api/app/threads/${thread.id}`);
+    const copy = path.join(detail.worktree, '.claude', 'skills', shipped);
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run: fakeAgents() });
+    assert.ok(fs.existsSync(copy), 'the worker keeps the skill chosen for the turn');
+    assert.equal((await post(url, `/api/app/threads/${thread.id}/messages`, { text: 'Now the heading' })).status, 200);
+    assert.equal(fs.existsSync(copy), false, 'the next turn chose no skills');
+  });
+});
+
 test('context that does not exist or points outside the project is refused before anything starts', async () => {
   const project = tempProject();
   const { deps } = { deps: fakeDeps(fakeAgents()) };

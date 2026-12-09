@@ -1080,3 +1080,17 @@ test('a copy Git still ignores because of a rule ACP did not add is reported, an
   assert.match(report.notes.join('\n'), /review-helper: Git still ignores it.*\/\.acp\/skills\/review-helper\/.*info[\\/]exclude/);
   assert.match(fs.readFileSync(exclude, 'utf8'), /^\/\.acp\/skills\/review-helper\/$/m);
 });
+
+test('a skill chosen for the turn and picked automatically stays until neither wants it', async () => {
+  const { worktree, pick } = await attachFixture();
+  const copy = path.join(worktree, '.claude/skills/review-helper/SKILL.md');
+  await attachSkills(worktree, [pick('review-helper')], undefined, { scope: 'chosen' });
+  await attachSkills(worktree, [pick('review-helper')]);
+  await attachSkills(worktree, []);
+  assert.ok(fs.existsSync(copy), 'still chosen for the turn');
+  await attachSkills(worktree, [pick('review-helper')]);
+  await attachSkills(worktree, [], undefined, { scope: 'chosen' });
+  assert.ok(fs.existsSync(copy), 'still picked automatically');
+  await attachSkills(worktree, []);
+  assert.equal(fs.existsSync(copy), false);
+});

@@ -152,9 +152,10 @@ export function loadDesignSetting(root: string): DesignSetting {
  * shared ignore list is changed, so one worktree can never hide or expose
  * another's files, and nothing has to be taken back from Git later.
  *
- * `scope` names the caller. A copy is withdrawn only by the caller that
- * attached it, so the skills chosen for a turn and the ones picked
- * automatically for design work never remove each other.
+ * `scope` names the caller. The marker lists every caller that wants the
+ * copy, and a copy is removed only when none of them does, so the skills
+ * chosen for a turn and the ones picked automatically for design work never
+ * remove each other.
  */
 export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir(), options: { scope?: string } = {}): Promise<{ attached: string[]; skipped: string[] }> {
   const scope = options.scope ?? 'design';
@@ -169,8 +170,15 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   safe();
   const owned = (target: string) => { try { return !fs.lstatSync(target).isSymbolicLink() && fs.lstatSync(path.join(target, MARKER)).isFile(); } catch { return false; } };
   const exists = (target: string) => { try { fs.lstatSync(target); return true; } catch { return false; } };
-  // Markers from earlier builds carry no scope; those copies were automatic.
-  const scopeOf = (target: string) => { try { const data = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8')); return typeof data?.scope === 'string' ? data.scope : 'design'; } catch { return 'design'; } };
+  // Markers from earlier builds carry no scopes; those copies were automatic.
+  const scopesOf = (target: string): string[] => {
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8'));
+      if (Array.isArray(data?.scopes)) return data.scopes.filter((item: unknown): item is string => typeof item === 'string');
+      return [typeof data?.scope === 'string' ? data.scope : 'design'];
+    } catch { return ['design']; }
+  };
+  const writeMarker = (target: string, source: string | undefined, scopes: string[]) => fs.writeFileSync(path.join(target, MARKER), JSON.stringify({ source, scopes }) + '\n');
   const removeOwned = (target: string) => { if (owned(target)) fs.rmSync(target, { recursive: true, force: true }); };
   const ownedByProject = (target: string) => exists(target) && !owned(target);
 
@@ -184,7 +192,12 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     try { names = fs.readdirSync(base); } catch { continue; }
     for (const name of names) {
       const target = path.join(base, name);
-      if (!wanted.has(name) && owned(target) && scopeOf(target) === scope) removeOwned(target);
+      if (wanted.has(name) || !owned(target)) continue;
+      const scopes = scopesOf(target);
+      if (!scopes.includes(scope)) continue;
+      const others = scopes.filter(item => item !== scope);
+      if (others.length) { const data = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8')); writeMarker(target, data?.source, others); }
+      else removeOwned(target);
     }
   }
 
@@ -224,6 +237,8 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
         skipped.push(skill.name);
         continue;
       }
+      // Other callers that want this copy keep their claim on the new one.
+      const scopes = [...new Set([...targets.filter(owned).flatMap(scopesOf), scope])];
       for (const target of targets) {
         fs.rmSync(target, { recursive: true, force: true });
         fs.mkdirSync(target, { recursive: true });
@@ -231,7 +246,7 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
         // The marker goes in first, so a copy stopped part-way is still known
         // to be ACP's and is replaced on the next run. The ignore file follows
         // before any of the skill's files, so Git never sees one of them.
-        fs.writeFileSync(path.join(target, MARKER), JSON.stringify({ source: skill.repository, scope }) + '\n');
+        writeMarker(target, skill.repository, scopes);
         fs.writeFileSync(path.join(target, '.gitignore'), '*\n');
         // The skill's own top-level .gitignore would undo that, so it is left out.
         for (const [file, content] of files) {

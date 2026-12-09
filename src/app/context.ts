@@ -107,6 +107,11 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
 }
 
 /** Copies the files and skills into the worktree, hidden from Git there. */
+/** The skills chosen for this turn, and only those, are in the worktree. */
+export async function syncChosenSkills(worktree: string, skills: DesignSkill[]): Promise<void> {
+  await attachSkills(worktree, skills, undefined, { scope: 'chosen' });
+}
+
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {
   // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
   const placed: string[] = [];
@@ -136,8 +141,10 @@ export async function placeContext(worktree: string, dataDir: string, context: R
         fs.copyFileSync(payload(dataDir, file.id), destination);
       }
     }
-    // Its own scope: the worker's automatic design skills never withdraw these.
-    if (context.skills.length) await attachSkills(worktree, context.skills, undefined, { scope: 'chosen' });
+    // Every turn sets the chosen skills, none included, so a skill chosen for
+    // an earlier turn does not stay. Its own scope keeps the worker's
+    // automatic design skills from withdrawing these.
+    await syncChosenSkills(worktree, context.skills);
   } catch (error) {
     for (const file of placed) fs.rmSync(file, { force: true });
     throw error;
