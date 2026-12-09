@@ -355,3 +355,13 @@ export interface SlashEntry {
   kind: 'command' | 'skill';
   source: string | null;
 }
+
+// ---- Chats imported from the agents (src/chats/) ----
+
+export type { ChatAgent, ChatSummary, ChatMessage, ChatDetail, ChatHit, MessageRole, MessageKind } from '../chats/types.js';
+
+export interface ChatsResponse { chats: import('../chats/types.js').ChatSummary[] }
+export interface ChatSearchResponse { hits: import('../chats/types.js').ChatHit[] }
+/** `ids` are chat ids from the list, or `'all'`. */
+export interface ImportChatsRequest { ids: string[] | 'all' }
+export interface ImportChatsResponse { imported: import('../chats/types.js').ChatSummary[] }

@@ -1,0 +1,123 @@
+// Finding, importing, showing and searching the conversations the person
+// already had with their agents in this repository.
+//
+// Read-only towards the agents: their files are opened for reading only, and
+// only the conversations the person picks are read in full. Every message is
+// checked for secrets, which are removed before anything is stored. The text
+// is kept as data to read and search; nothing here hands it to an agent.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { redactSecrets } from '../memory/agents-file.js';
+import { rpcSession, type RpcSession } from '../usage/probes.js';
+import { discoverClaude, readClaude } from './claude.js';
+import { discoverCodex, readCodexFile, readCodexThread } from './codex.js';
+import { ChatStore } from './store.js';
+import type { ChatDetail, ChatHit, ChatMessage, ChatSummary, FoundChat, ParsedMessage } from './types.js';
+
+export interface ChatWhere {
+  /** The repository's root folder. */
+  root: string;
+  dataDir: string;
+}
+
+export interface ChatDeps {
+  /** The person's home folder, where the agents keep their records. */
+  home: string;
+  /** Codex's folder; `~/.codex` unless set. */
+  codexHome?: string;
+  /** Talks to Codex's app server. Without it, Codex's files are read directly. */
+  rpc?: RpcSession;
+}
+
+export function realChatDeps(env: NodeJS.ProcessEnv = process.env): ChatDeps {
+  return { home: os.homedir(), codexHome: env.CODEX_HOME || undefined, rpc: rpcSession };
+}
+
+/** The repository's folder as given and as the system spells it: agents record either. */
+function rootsOf(root: string): string[] {
+  let real = root;
+  try { real = fs.realpathSync.native(root); } catch { /* not there: only the given spelling */ }
+  return [...new Set([root, real])];
+}
+
+function withStore<T>(dataDir: string, work: (store: ChatStore) => T): T {
+  const store = new ChatStore(dataDir);
+  try { return work(store); } finally { store.close(); }
+}
+
+async function discover(where: ChatWhere, deps: ChatDeps): Promise<FoundChat[]> {
+  const roots = rootsOf(where.root);
+  const codexHome = deps.codexHome ?? path.join(deps.home, '.codex');
+  const [claude, codex] = await Promise.all([discoverClaude(deps.home, roots), discoverCodex(codexHome, roots, deps.rpc)]);
+  return [...claude, ...codex];
+}
+
+/** Newest main chats first, each followed by its helpers. */
+function ordered(chats: ChatSummary[]): ChatSummary[] {
+  const newest = (a: ChatSummary, b: ChatSummary) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
+  const ids = new Set(chats.map(chat => chat.id));
+  const tops = chats.filter(chat => !chat.parentId || !ids.has(chat.parentId)).sort(newest);
+  return tops.flatMap(top => [top, ...chats.filter(chat => chat.parentId === top.id && chat !== top).sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''))]);
+}
+
+/** The conversations found for this repository, imported or not, and any imported ones whose source is gone. */
+export async function findChats(where: ChatWhere, deps: ChatDeps): Promise<ChatSummary[]> {
+  const found = await discover(where, deps);
+  const imported = withStore(where.dataDir, store => store.list(where.root));
+  const byId = new Map(imported.map(chat => [chat.id, chat]));
+  const all: ChatSummary[] = found.map(chat => {
+    const stored = byId.get(chat.id);
+    byId.delete(chat.id);
+    // The title shown is the stored, checked one once a chat is imported.
+    return stored ? { ...chat, title: stored.title, imported: true, importedAt: stored.importedAt, messages: stored.messages, redacted: stored.redacted }
+      : { ...chat, title: redactSecrets(chat.title).text, imported: false, importedAt: null, messages: null, redacted: 0 };
+  });
+  return ordered([...all, ...byId.values()]);
+}
+
+async function readMessages(chat: FoundChat, deps: ChatDeps): Promise<ParsedMessage[]> {
+  if (chat.agent === 'claude') return readClaude(chat.sourcePath);
+  if (chat.sourcePath && fs.existsSync(chat.sourcePath)) return readCodexFile(chat.sourcePath);
+  if (!deps.rpc) throw new Error(`The file for ${chat.id} is gone, and Codex's app server is needed to read it`);
+  return readCodexThread(deps.rpc, chat.sourceId);
+}
+
+/**
+ * Imports the chats named by `ids` (or every one found, for `'all'`) into
+ * ACP's store. Importing a chat again replaces its earlier copy.
+ */
+export async function importChats(where: ChatWhere, ids: string[] | 'all', deps: ChatDeps, now: () => Date = () => new Date()): Promise<ChatSummary[]> {
+  const found = await discover(where, deps);
+  const byId = new Map(found.map(chat => [chat.id, chat]));
+  const picked = ids === 'all' ? found : ids.map(id => {
+    const chat = byId.get(id);
+    if (!chat) throw new Error(`No chat called ${id} for this repository. Run acp chats to see the ones found`);
+    return chat;
+  });
+  const prepared = await Promise.all(picked.map(async chat => {
+    let redacted = 0;
+    const clean = (text: string) => { const result = redactSecrets(text); redacted += result.count; return result.text; };
+    const parsed = await readMessages(chat, deps);
+    const title = clean(chat.title);
+    const messages: ChatMessage[] = parsed.map((message, index) => ({ ...message, n: index + 1, text: clean(message.text) }));
+    return { chat: { ...chat, title }, messages, redacted };
+  }));
+  const at = now().toISOString();
+  return withStore(where.dataDir, store => prepared.map(({ chat, messages, redacted }) => store.save(where.root, chat, messages, redacted, at)));
+}
+
+export function showChat(where: ChatWhere, id: string): ChatDetail | undefined {
+  return withStore(where.dataDir, store => {
+    const chat = store.get(where.root, id);
+    if (!chat) return undefined;
+    return { chat, messages: store.messages(where.root, id), helpers: store.list(where.root).filter(other => other.parentId === id) };
+  });
+}
+
+export function searchChats(where: ChatWhere, query: string): ChatHit[] {
+  const text = query.trim();
+  if (!text) return [];
+  return withStore(where.dataDir, store => store.search(where.root, text));
+}

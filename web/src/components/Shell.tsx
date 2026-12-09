@@ -44,6 +44,7 @@ function Sidebar({ open, onClose, onHide }: { open: boolean; onClose: () => void
         {nav('/review', 'review', 'Review', waiting)}
         {nav('/agents', 'agents', 'Agents')}
         {nav('/memory', 'memory', 'Memory')}
+        {nav('/chats', 'file', 'Chats')}
         {nav('/library', 'library', 'Library')}
         {nav('/saved', 'bookmark', 'Saved')}
       </nav>
