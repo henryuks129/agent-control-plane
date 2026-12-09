@@ -1,3 +1,0 @@
-import { execCommand } from '../core/launch.js';
-export interface EvidenceResult {tool:string;ok:boolean;exitCode:number;stdout:string;stderr:string;}
-export async function runCommand(command:string,cwd:string):Promise<EvidenceResult>{const parts=command.match(/(?:[^\s"]+|"[^"]*")+/g)??[];const [bin,...args]=parts.map(x=>x.replace(/^"|"$/g,''));try{const r=await execCommand(bin,args,{cwd,maxBuffer:8*1024*1024});return {tool:command,ok:true,exitCode:0,stdout:String(r.stdout),stderr:String(r.stderr)};}catch(err){const e=err as {code?:number;stdout?:string;stderr?:string;message?:string};return {tool:command,ok:false,exitCode:Number(e.code??1),stdout:e.stdout??'',stderr:e.stderr||e.message||''};}}

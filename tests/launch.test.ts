@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { launchFor } from '../src/core/launch.js';
+import { launchFor } from '../src/process/launch.js';
 import { runCommand } from '../src/providers/detect.js';
-import { runCommand as runEvidence } from '../src/reviews/evidence.js';
 
 // npm installs every command-line tool on Windows, npm itself included, as a
 // `.cmd` file. These tests describe a Windows computer to `launchFor`, so they
@@ -97,12 +96,6 @@ test('stopping a .cmd agent that ran too long also stops the program it started'
   } finally { agent.restore(); }
 });
 
-test('review evidence runs npm on Windows, and a quoted path with spaces stays one program', windowsOnly, async () => {
-  const npm = await runEvidence('npm --version', process.cwd());
-  assert.equal(npm.ok, true, npm.stderr);
-  const node = await runEvidence(`"${process.execPath}" -e "process.exit(0)"`, process.cwd());
-  assert.equal(node.ok, true, node.stderr);
-});
 
 // ---- A start cmd.exe cannot carry is a failed start, not a crash ----
 

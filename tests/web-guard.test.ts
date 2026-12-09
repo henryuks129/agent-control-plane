@@ -21,7 +21,7 @@ function send(port: number, options: { method?: string; path: string; host?: str
 }
 
 async function withUi(env: NodeJS.ProcessEnv, work: (port: number) => Promise<void>) {
-  const server = startUi({ config: { worktreeDir: 'worktrees', dataDir: '.data' } } as any, 0, '127.0.0.1', {...env, ACP_API_TOKEN:'web-guard-test-access-token'});
+  const server = startUi({ worktreeDir: 'worktrees', dataDir: '.data' }, 0, '127.0.0.1', {...env, ACP_API_TOKEN:'web-guard-test-access-token'});
   await new Promise<void>(resolve => server.once('listening', () => resolve()));
   try { await work((server.address() as { port: number }).port); }
   finally { await new Promise<void>(resolve => server.close(() => resolve())); }

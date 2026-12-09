@@ -44,10 +44,10 @@ is missing from your copy, your copy predates the protection.
 | Attack | Protection | Where |
 |---|---|---|
 | Web page reads or drives the server | Every `/api/` request, including streams, requires the instance bearer token. Host checks and same-origin JSON write checks remain additional protections; they do not replace authentication. The static app shell and health check contain no project data. | `src/app/access.ts`, `src/cli/guard.ts` |
-| Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/core/config.ts`, `compose.yaml` |
-| Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/core/launch.ts` |
+| Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/cli/config.ts`, `compose.yaml` |
+| Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/process/launch.ts` |
 | A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
-| An agent's patch reaching outside its task | Every path a patch names or `git apply` would touch, rename sources and quoted names included, is checked against the task scope; `src/**` covers `src/` only, not `src-private/`. A patch whose headers cannot be read is refused. Patches need a person's approval before they are applied. | `src/git/worktrees.ts`, `src/agents/orchestrator.ts` |
+| An agent's changes reaching the project unreviewed | Each session works in a Git worktree of its own. Its changes reach the project only when a person approves the exact revision they reviewed, and approval is refused while something blocks it, such as a secret in the added lines or your own uncommitted edits to the same files. | `src/app/api.ts`, `src/git/worktrees.ts` |
 | A read-only request that edits | `ask` mode uses each agent's own read-only mode. Agents with no read-only mode run only for edits. Every run gets its own worktree. | `src/providers/registry.ts` |
 | Secrets in memory, rules or agent checkpoints | Proposed rules and the checkpoints agents write to `.acp/local/checkpoints/` are scanned before they are written, and refused. `.acp/knowledge.md` is scanned on sync: sync writes nothing to `AGENTS.md` or `CLAUDE.md` while it holds a secret. | `src/memory/local.ts`, `src/memory/agents-file.ts` |
 | Secrets in imported configs | Every `env` and header value is dropped. Secret-looking arguments and header argument values are removed. In addresses, given as `url` or as an argument, passwords, queries, fragments and key-like path parts are removed, and an address that still looks like it holds a key, as written or after cleaning, is removed whole. Credential files are left behind. A skill holding a secret that matches one of the scan's patterns is refused. The scan is a safety net, not a guarantee: a short value such as `password=abc123` passes, so read a skill before sharing it. A skill linked with `--link` reaches worktrees as a copy of the same files, never as the link. | `src/skills/mcp.ts`, `src/skills/import.ts`, `src/design/skills.ts` |
@@ -71,10 +71,9 @@ fixed by default:
   that approve every tool (Amp, Cline, Goose, Aider with `--yes-always`), an
   agent can run any command as the user. Prompt injection can turn that
   into running an attacker's commands.
-- **Agent output is stored as is.** Session logs in `.data/sessions/`, the
-  session checkpoint's last message, and task checkpoints saved in
-  `.data/acp.sqlite` (`addCheckpoint` in `src/storage/db.ts`) are not scanned
-  and can hold whatever an agent printed, secrets included.
+- **Agent output is stored as is.** Session logs in `.data/sessions/` and
+  the session checkpoint's last message are not scanned and can hold
+  whatever an agent printed, secrets included.
 - **Local files use the default permissions.** On a shared server, make
   `.data/` and the worktrees folder private to the user (`chmod 700`).
 - **Imported skills can carry scripts.** The import names them. A person

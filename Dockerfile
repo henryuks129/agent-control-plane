@@ -13,7 +13,6 @@ FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production \
     ACP_DATA_DIR=/var/lib/acp \
-    ACP_ARTIFACTS_DIR=/var/lib/acp/artifacts \
     ACP_WORKTREE_DIR=/var/lib/acp/worktrees \
     ACP_UI_HOST=0.0.0.0 \
     ACP_UI_PORT=4317
