@@ -33,8 +33,9 @@ License: [MIT](LICENSE)
    starts a fresh conversation with earlier requests and shared project memory;
    the original conversation's full context is not restored. Planned: another agent
    takes over from the latest checkpoint, not the whole chat.
-4. **You approve every change.** Each change is tested and scanned and
-   arrives with a report. Tool results are evidence; AI comments are marked
+4. **You approve every change.** Each change arrives for review with a
+   report: a secret scan, whether it applies cleanly to your project, and
+   the files it touches. Tool results are evidence; AI comments are marked
    as opinion.
 
 ## What makes ACP different
@@ -59,39 +60,74 @@ License: [MIT](LICENSE)
 - **Evidence-first review.** Every change passes the same checks, whichever
   model wrote it, and merges one at a time.
 
-## Quick start
+## Run acp
 
-With Docker (step by step in [docs/guides/docker.md](docs/guides/docker.md)):
+acp has three faces that share one server: the **web app** in your browser,
+the **desktop app**, and the **`acp` command**. Install once, then use
+whichever you like.
+
+You need Git and Node.js 22.15 or newer on the 22.x line, or 23.10 and newer.
+
+### Install
 
 ```bash
 git clone https://github.com/henryuks129/agent-control-plane.git
 cd agent-control-plane
+npm install
+npm run build   # builds the server, the command and the web app
+npm link        # once: makes the `acp` command available everywhere
+```
+
+Without `npm link`, run `node dist/src/cli/main.js <word>` from this folder
+instead of `acp <word>`.
+
+### The web app
+
+From the project you want to work on:
+
+```bash
+acp start
+```
+
+acp prints the address it listens on, `http://127.0.0.1:4317` unless you
+change it. Open it in your browser. If the page asks for an access token,
+copy it from the `api-token` file in acp's data folder (`.data/` in that
+project). `acp doctor` shows the folder, host and port in use.
+
+To run it in Docker instead, see [docs/guides/docker.md](docs/guides/docker.md):
+
+```bash
 docker compose up -d
 # open http://127.0.0.1:4317
 ```
 
-From source (Node.js 22.15 or newer on the 22.x line, or 23.10 and newer):
+### The desktop app
+
+The desktop app is the same web app in its own window, with acp's server
+running inside it. It lives in `desktop/` and is still in review, so it is
+not in this branch yet. Once it lands, run it from the repository root
+after the install steps above:
 
 ```bash
-npm install
-npm run build
-npm link        # once: makes the `acp` command available everywhere
-acp doctor
-acp start
+cd desktop
+npm ci
+npm start
 ```
 
-Everyday commands are one word after `acp`. `acp help` lists them all. In
-the app's message box, type `/` and the same word. Without `npm link`,
-`node dist/src/cli/main.js doctor` does the same.
+It asks for a project folder the first time. `desktop/README.md` will
+explain how to build the installers for each operating system.
+
+### The `acp` command
+
+Everyday commands are one word after `acp`; `acp help` lists them all.
 
 | Command | What it does |
 |---|---|
-| `acp connect <agent> [--again]` | Open the agent’s own sign-in and check its connection |
-| `acp follow <session>` | Stream a session’s output while it works |
 | `acp agents` | Each agent: installed, signed in, its models, what to fix |
+| `acp connect <agent> [--again]` | Open the agent's own sign-in and check its connection |
 | `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree |
 | `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
-| `acp sessions` / `acp send` / `acp stop` | List sessions, send a follow-up in the same conversation, stop one (its worktree is kept) |
+| `acp sessions` / `acp send` / `acp follow` / `acp stop` | List sessions, send a follow-up in the same conversation, stream a session's output, stop one (its worktree is kept) |
 | `acp usage` | How much of each agent's plan is left |
 | `acp runs` / `acp clean` / `acp remove` | Runs still on this computer; remove ones that changed nothing, or one by name |
 | `acp init` / `acp memory <files>` / `acp sync` | Start project memory, see what an agent would be told, copy the summary into `AGENTS.md` and `CLAUDE.md` |
@@ -100,18 +136,29 @@ the app's message box, type `/` and the same word. Without `npm link`,
 | `acp skills` / `acp check <files>` | Design skills a request would get; look for design mistakes |
 | `acp start` / `acp mcp` / `acp doctor` | Start ACP and print its URL, run it as an MCP server, show settings |
 
-Guides: [agents](docs/guides/agents.md), [free models](docs/guides/free-models.md),
-[memory](docs/guides/memory.md), [import](docs/guides/import.md),
-[MCP](docs/guides/mcp.md), [design skills](docs/guides/design-skills.md),
-[Docker](docs/guides/docker.md).
+In the app, typing `/` in the message box opens a menu of these words and
+your agents' skills and commands. Picking one only adds it to your message
+for the agent; the app does not run it as an `acp` command. Use the terminal
+for that.
 
-Settings are optional and go in a `.env` file you create; the Docker guide
-lists them. Verify that your `.env` is ignored and untracked before putting credentials in it.
+### Settings
+
+Settings are optional and go in a `.env` file you create in the project;
+the Docker guide lists them. Verify that your `.env` is ignored and
+untracked before putting credentials in it.
+
+## Guides
+
+- [Agents](docs/guides/agents.md): connecting each agent and what it can do
+- [Free models](docs/guides/free-models.md): free or local models through OpenCode
+- [Memory](docs/guides/memory.md): the memory layers and how agents read them
+- [Import](docs/guides/import.md): bringing in skills and MCP servers from your other agents
+- [MCP](docs/guides/mcp.md): running acp as an MCP server for another agent
+- [Design skills](docs/guides/design-skills.md): the built-in design skills
+- [Docker](docs/guides/docker.md): running acp in Docker, and every setting
 
 ## More
 
-- The older two-word task engine (`acp task`, `acp patch`, `acp upgrade`)
-  is described in [docs/guides/task-engine.md](docs/guides/task-engine.md).
 - Decisions and their reasons are in [docs/decisions](docs/decisions);
   ADR-0008 holds the build order.
 - To help, read [CONTRIBUTING.md](CONTRIBUTING.md).
