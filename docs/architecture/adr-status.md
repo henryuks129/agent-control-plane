@@ -8,8 +8,11 @@ were amended. Rows those changes touch are updated below.
 
 > **The task engine has since been removed** (`acp task …`, `src/agents/`,
 > `src/core/`, `src/models/`, `src/reviews/`, `src/storage/` and the rest).
-> Rows that cite those files describe the earlier code; the web app's review
-> and approval (`src/app/`) and sessions replaced them.
+> Rows that cite those files describe the earlier code. The web app's review
+> and approval (`src/app/`) and sessions took over the job, but not the same
+> checks: the old review ran typecheck, build and tests, while the web review
+> scans for secrets, checks the change applies, and reports the project's
+> tests as not run.
 
 How to read this page:
 

@@ -1,8 +1,9 @@
 // Turns what the user typed into the command name the rest of ACP uses.
 //
 // The everyday commands are one word, so they are easy to remember. In a
-// terminal they follow `acp` (`acp memory`); in the app's message box the
-// same word follows a slash (`/memory`), and the box lists them as you type.
+// terminal they follow `acp` (`acp memory`). The app's message box lists the
+// same words in its `/` menu, but picking one only puts it into the message
+// for the agent; the app does not run it as an acp command.
 // The internal names (`memory:show`) are never shown to the user, so the
 // words can change without touching the code that carries each one out.
 
@@ -62,7 +63,7 @@ export function slashMenu(): Array<{ label: string; about: string }> {
 export function usage(version: string): string {
   const width = Math.max(...WORDS.map(entry => entry.word.length));
   const lines = WORDS.map(entry => `  acp ${entry.word.padEnd(width)}  ${entry.about}${entry.hint ? `\n  ${' '.repeat(width + 6)}${entry.word} ${entry.hint}` : ''}`);
-  return `ACP v${version}\n\nCommands (in the app, type / and the same word):\n${lines.join('\n')}\n`;
+  return `ACP v${version}\n\nCommands:\n${lines.join('\n')}\n`;
 }
 
 export function resolveCommand(argv: string[]): { command: string; args: string[] } {

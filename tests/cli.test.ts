@@ -12,8 +12,11 @@ import { WORDS, resolveCommand, shown, slashMenu, usage } from '../src/cli/comma
 // run straight from the TypeScript sources.
 const main = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli', 'main.js');
 const built = fs.existsSync(main);
-const acp = (args: string[], options: { input?: string; cwd?: string } = {}) =>
-  spawnSync(process.execPath, [main, ...args], { encoding: 'utf8', input: options.input, cwd: options.cwd ?? os.tmpdir() });
+const acp = (args: string[], options: { input?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
+  spawnSync(process.execPath, [main, ...args], { encoding: 'utf8', input: options.input, cwd: options.cwd ?? os.tmpdir(), env: options.env ?? process.env });
+// The default-settings check must not pick up ACP_* settings exported in the
+// shell that runs the tests.
+const withoutAcpSettings = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ACP_')));
 
 test('commands that do not use the database print no warning about it', { skip: !built }, () => {
   for (const command of [['skills'], ['memory', 'a.ts'], ['runs'], ['doctor']]) {
@@ -26,7 +29,7 @@ test('commands that do not use the database print no warning about it', { skip: 
 test('doctor shows the settings in use and opens no database', { skip: !built }, () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-doctor-'));
   try {
-    const result = acp(['doctor'], { cwd });
+    const result = acp(['doctor'], { cwd, env: withoutAcpSettings() });
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(result.stdout);
     assert.equal(report.dataDir, path.join(fs.realpathSync(cwd), '.data'));
@@ -43,6 +46,12 @@ test('help lists the everyday commands as acp and one word', { skip: !built }, (
   }
   assert.doesNotMatch(stdout, /acp \//, 'no command is shown as acp /word');
   assert.doesNotMatch(stdout, /^\s+acp [a-z]+:[a-z]/m, 'no command is shown with a colon');
+});
+
+test('help does not claim the app runs a typed /word', () => {
+  // The app's `/` menu only puts the word into the message for the agent;
+  // nothing in acp runs it as a command.
+  assert.doesNotMatch(usage('0'), /in the app, type \/ and the same word/i);
 });
 
 test('the mcp command speaks the protocol on standard output and nothing else', { skip: !built }, () => {
