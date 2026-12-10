@@ -163,3 +163,13 @@ export function searchChats(where: ChatWhere, query: string): ChatHit[] {
   if (!text) return [];
   return withStore(where.dataDir, store => store.search(where.root, text));
 }
+
+/**
+ * Drops ACP's copies of the chats imported for this repository. Imported
+ * chats are filed by folder, so they would otherwise pass to whatever
+ * repository is later added at the same folder. The agents' own records are
+ * not touched, so the chats can be imported again.
+ */
+export function forgetChats(where: ChatWhere): void {
+  withStore(where.dataDir, store => store.forget(where.root));
+}

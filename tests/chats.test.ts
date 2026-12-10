@@ -449,3 +449,40 @@ test('a Codex rollout file is read only if it is that thread, in this repository
   assert.match(result.failed[0].error, /does not hold this thread/);
   assert.doesNotMatch(JSON.stringify(searchChats({ root, dataDir }, 'private elsewhere')), /private/);
 });
+
+test('removing a project forgets the chats imported for it, so a repository added later at that path starts empty', async () => {
+  const { base: tmp, root, home, dataDir, worktreeDir } = setup();
+  const other = path.join(tmp, 'other-app');
+  fs.mkdirSync(other);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: other });
+  claudeChats(home, other);
+  const sessionDeps = { run: async () => ({ code: null, stdout: '', stderr: '', missing: true }), startWorker: () => 1, stopProcess: () => {}, isAlive: () => false } as unknown as SessionDeps;
+  const api = createAppApi({ root, worktreeDir, dataDir, version: '0.0.0' }, sessionDeps, new Set(), { home, rpc: noAppServer });
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (where: string, body: unknown) => fetch(`${base}${where}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const added = await (await post('/api/app/projects', { path: other })).json() as { id: string };
+    const { chats } = await (await fetch(`${base}/api/app/chats?project=${added.id}`)).json() as { chats: Array<{ id: string; kind: string }> };
+    const main = chats.find(chat => chat.kind === 'main')!;
+    assert.equal((await post(`/api/app/chats/import?project=${added.id}`, { ids: [main.id] })).status, 200);
+    assert.equal((await fetch(`${base}/api/app/chats/${main.id}?project=${added.id}`)).status, 200);
+
+    assert.equal((await post(`/api/app/projects/${added.id}/remove`, {})).status, 200);
+    // Another repository now takes the same folder and is added again.
+    const again = await (await post('/api/app/projects', { path: other })).json() as { id: string };
+    assert.equal((await fetch(`${base}/api/app/chats/${main.id}?project=${again.id}`)).status, 404);
+    const listed = await (await fetch(`${base}/api/app/chats?project=${again.id}`)).json() as { chats: Array<{ imported: boolean }> };
+    assert.ok(listed.chats.every(chat => !chat.imported));
+    const { hits } = await (await fetch(`${base}/api/app/chats?project=${again.id}&q=login`)).json() as { hits: unknown[] };
+    assert.equal(hits.length, 0);
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'projects')), 'the agents\' own files stay');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

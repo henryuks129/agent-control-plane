@@ -57,6 +57,19 @@ export class ChatStore {
     return this.get(project, chat.id)!;
   }
 
+  /** Removes every chat imported for `project`, with its messages, in one transaction. */
+  forget(project: string) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM chat_messages WHERE project = ?').run(project);
+      this.db.prepare('DELETE FROM chats WHERE project = ?').run(project);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   list(project: string): ChatSummary[] {
     return (this.db.prepare('SELECT * FROM chats WHERE project = ? ORDER BY COALESCE(updated_at, imported_at) DESC').all(project) as Row[]).map(toSummary);
   }

@@ -67,7 +67,7 @@ import {
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
 } from './contracts.js';
 import { markApplying, withDecisions } from './decisions.js';
-import { findChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
+import { findChats, forgetChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
 
 export { markApplying };
 
@@ -727,6 +727,8 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
           if (!entry) throw new HttpError(404, 'No such project on the list');
           if (entry.current) throw new HttpError(400, 'The folder acp ui runs in stays on the list');
           withRegistry(where.dataDir, registry => registry.remove(ref));
+          // Imported chats leave with the project: kept, they would show in a different repository added later at this folder.
+          forgetChats({ root: entry.root, dataDir: where.dataDir });
           return json(response, 200, { projects: await projects() }), true;
         }
         return false;
