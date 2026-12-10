@@ -74,6 +74,13 @@ fixed by default:
 - **Agent output is stored as is.** Session logs in `.data/sessions/` and
   the session checkpoint's last message are not scanned and can hold
   whatever an agent printed, secrets included.
+- **Old task checkpoints stay on disk after upgrading.** The task engine is
+  removed, but if an earlier version ran tasks, the `checkpoints` table in
+  `.data/acp.sqlite` still holds what they saved. Those checkpoints were
+  not scanned and can hold secrets. Upgrading does not delete them, and
+  `acp purge-legacy-auth` removes only the old sign-in data. The same file
+  holds current sessions, so do not delete it; delete that table's rows,
+  and any copies of the file, once you no longer need the old tasks.
 - **Local files use the default permissions.** On a shared server, make
   `.data/` and the worktrees folder private to the user (`chmod 700`).
 - **Imported skills can carry scripts.** The import names them. A person

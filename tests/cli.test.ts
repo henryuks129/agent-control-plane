@@ -15,8 +15,9 @@ const built = fs.existsSync(main);
 const acp = (args: string[], options: { input?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
   spawnSync(process.execPath, [main, ...args], { encoding: 'utf8', input: options.input, cwd: options.cwd ?? os.tmpdir(), env: options.env ?? process.env });
 // The default-settings check must not pick up ACP_* settings exported in the
-// shell that runs the tests.
-const withoutAcpSettings = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ACP_')));
+// shell that runs the tests. Windows reads environment names in any case,
+// so `acp_ui_port` counts too.
+const withoutAcpSettings = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('ACP_')));
 
 test('commands that do not use the database print no warning about it', { skip: !built }, () => {
   for (const command of [['skills'], ['memory', 'a.ts'], ['runs'], ['doctor']]) {
