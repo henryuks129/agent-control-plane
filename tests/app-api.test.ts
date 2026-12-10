@@ -1236,7 +1236,8 @@ test('a follow-up can change the model and stay in the same conversation', async
   });
 });
 
-test('sessions saved with Git\'s spelling of the project path are still found', async () => {
+// Windows only: elsewhere a backslash is part of a name, not a separator.
+test('sessions saved with Git\'s spelling of the project path are still found', { skip: process.platform !== 'win32' }, async () => {
   const { SessionStore } = await import('../src/sessions/store.js');
   const store = new SessionStore(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-spell-')));
   try {

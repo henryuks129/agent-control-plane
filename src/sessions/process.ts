@@ -34,7 +34,6 @@ export function workerLaunch(sessionId: string, host: { execPath: string; execAr
 }
 
 export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses): SessionDeps {
-
   return {
     run: runCommand,
     settle: () => settleOwnGroup(),
@@ -49,11 +48,11 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
         // exits, and leads its own process group, so stopping the group also
         // stops the agent it started. execArgv carries a loader such as tsx
         // when ACP runs from its sources.
+        // Without ACP_API_TOKEN: the token is for the person's own tools.
         const launch = workerLaunch(sessionId, { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: agentEnv(), electron: Boolean(process.versions.electron) });
         const child = spawn(launch.file, [...launch.args, ...(turn ? [String(turn)] : [])], {
           cwd: where.root,
           env: launch.env,
-
           detached: true,
           stdio: ['ignore', 'ignore', errors],
           windowsHide: true,

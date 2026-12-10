@@ -84,22 +84,81 @@ function looksLikeText(buffer: Buffer): boolean {
   return !buffer.subarray(0, 8000).includes(0);
 }
 
+// Skills are instructions and small helpers. The checked bytes are held in
+// memory until they are written, so a folder far past this is refused.
+const MAX_SKILL_BYTES = 32 * 1024 * 1024;
+
+/** A kept file: the bytes that were checked, and its permission bits. */
+export interface SkillFile { bytes: Buffer; mode: number }
+
+/**
+ * Reads a file, but never more than `budget` bytes: undefined when it holds
+ * more. The limit is checked against what is read, so a file that grows
+ * after it was listed cannot get past it. The mode comes from the same open
+ * file.
+ */
+export function readWithin(file: string, budget: number): SkillFile | undefined {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const mode = fs.fstatSync(fd).mode & 0o777;
+    // Read in chunks, so a small file costs little; one byte past the budget
+    // shows the file is over it.
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for (;;) {
+      const chunk = Buffer.alloc(Math.min(64 * 1024, budget + 1 - size));
+      const read = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      chunks.push(chunk.subarray(0, read));
+      size += read;
+      if (size > budget) return undefined;
+    }
+    return { bytes: Buffer.concat(chunks, size), mode };
+  } finally { fs.closeSync(fd); }
+}
+
 /** What a skill folder holds, and whether it can come in. */
-function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; secret?: string } {
+function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; contents: Map<string, SkillFile>; secret?: string } {
   const keep: string[] = [];
+  const contents = new Map<string, SkillFile>();
+  let total = 0;
   const left: string[] = [];
   const scripts: string[] = [];
   for (const file of filesIn(dir)) {
     if (CREDENTIAL_FILE.test(path.basename(file))) { left.push(file); continue; }
-    const buffer = fs.readFileSync(path.join(dir, file));
+    // A size is checked before anything is held, then the read itself is bounded.
+    if (total + fs.statSync(path.join(dir, file)).size > MAX_SKILL_BYTES) return { keep, left, scripts, contents, secret: 'the skill is larger than 32 MB' };
+    const read = readWithin(path.join(dir, file), MAX_SKILL_BYTES - total);
+    if (!read) return { keep, left, scripts, contents, secret: 'the skill is larger than 32 MB' };
+    total += read.bytes.length;
+    const buffer = read.bytes;
     if (looksLikeText(buffer)) {
       const kinds = findSecrets(buffer.toString('utf8'));
-      if (kinds.length) return { keep, left, scripts, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
+      if (kinds.length) return { keep, left, scripts, contents, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
     }
     if (SCRIPT.test(file) || file.split(path.sep)[0] === 'scripts') scripts.push(file);
     keep.push(file);
+    contents.set(file, read);
   }
-  return { keep, left, scripts };
+  return { keep, left, scripts, contents };
+}
+
+/**
+ * The files of a linked skill that may reach a worktree, the same ones a
+ * copy-mode import keeps, with the bytes that were checked: the copy is made
+ * from these, so a change to the source after the check cannot slip in.
+ * Undefined when a file now looks like a secret.
+ */
+export function readLinkedSkill(dir: string): Map<string, SkillFile> | undefined {
+  const check = inspectSkill(dir);
+  return check.secret ? undefined : check.contents;
+}
+
+/** Writes a checked file with its own permission bits, so scripts still run. */
+export function writeSkillFile(target: string, file: SkillFile) {
+  fs.writeFileSync(target, file.bytes);
+  // The mode given on creation is narrowed by the umask; chmod sets it as it was.
+  fs.chmodSync(target, file.mode);
 }
 
 function licenceOf(dir: string, files: string[], licenceDir?: string): { name: string; copyFrom?: string } {
@@ -148,7 +207,7 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
   } else {
     for (const file of check.keep) {
       fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
-      fs.copyFileSync(path.join(source, file), path.join(dest, file));
+      writeSkillFile(path.join(dest, file), check.contents.get(file)!);
     }
     if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(dest, path.basename(licence.copyFrom)));
   }

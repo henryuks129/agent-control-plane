@@ -158,6 +158,7 @@ function sessionAgent(id: string) {
 async function checkReady(agent: ReturnType<typeof sessionAgent>, run: CommandRunner) {
   const status = await agentStatus(agent, run);
   if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
+  if (status.cannotStart) throw new Error(`${agent.name} cannot be started: ${status.cannotStart}`);
   // Ready, not only signed in: OpenCode's free models need no sign-in.
   if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
 }

@@ -21,6 +21,7 @@ import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
 const exec = promisify(execFile);
+const GIT_TIMEOUT_MS = 30_000;
 
 export function outputFile(dataDir: string, sessionId: string): string {
   return path.join(dataDir, 'sessions', sessionId, 'output.log');
@@ -110,17 +111,24 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
 }
 
-async function gitState(session: Session): Promise<{ changed: string[]; commits: number }> {
-  try {
-    const status = (await exec('git', ['status', '--porcelain', '-uall'], { cwd: session.worktree })).stdout;
-    const commits = Number((await exec('git', ['rev-list', '--count', 'HEAD', `^${session.base}`], { cwd: session.worktree })).stdout.trim());
-    const committed = (await exec('git', ['diff', '--name-only', '-z', session.base, '--', '.', ':(exclude).acp/local/**'], { cwd: session.worktree })).stdout.split('\0').filter(Boolean);
-    const changed = [...new Set([...committed, ...status.split('\n').filter(line => line.startsWith('?? ')).map(line => line.slice(3))])].sort();
-    return { changed, commits };
-  } catch {
-    // The worktree was removed by hand. The checkpoint still records the rest.
-    return { changed: [], commits: 0 };
-  }
+export async function gitState(session: Session, inspect: (args: string[]) => Promise<string> = async args => (await exec('git', args, { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout): Promise<{ changed: string[]; commits: number; gitInspection: { changed: boolean; commits: boolean } }> {
+  // Independent measurements: one unavailable command must not erase the other.
+  const [status, count, committed] = await Promise.allSettled([
+    inspect(['status', '--porcelain', '-uall']),
+    inspect(['rev-list', '--count', 'HEAD', '^' + session.base]),
+    // Every path that differs from the base, committed or not; ACP's private inputs never count.
+    inspect(['diff', '--name-only', '-z', session.base, '--', '.', ':(exclude).acp/local/**']),
+  ]);
+  const commits = count.status === 'fulfilled' ? Number(count.value.trim()) : NaN;
+  const untracked = status.status === 'fulfilled' ? status.value.split('\n').filter(line => line.startsWith('?? ')).map(line => line.slice(3)) : [];
+  const changed = status.status === 'fulfilled' && committed.status === 'fulfilled'
+    ? [...new Set([...committed.value.split('\0').filter(Boolean), ...untracked])].sort()
+    : status.status === 'fulfilled' ? status.value.split('\n').filter(Boolean).map(line => line.slice(3)).sort() : [];
+  return {
+    changed,
+    commits: Number.isFinite(commits) ? commits : 0,
+    gitInspection: { changed: status.status === 'fulfilled', commits: Number.isFinite(commits) },
+  };
 }
 
 export interface TurnDeps {
@@ -160,7 +168,8 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
         const state = await gitState(session);
         const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
         const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
-        if (ended) { emit?.('status', ended.reason ?? ended.status, ended.status); append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`); }
+        if (ended) { try { emit?.('status', ended.reason ?? ended.status, ended.status); append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`); } catch { /* The recorded outcome stands if its log cannot be written. */ } }
+
       }
 
     }
@@ -247,7 +256,10 @@ async function work(store: SessionStore, session: Session, n: number, request: s
 
   let status: Exclude<SessionStatus, 'working'> = 'done';
   let reason: string | undefined;
-  if (result.missing) {
+  if (result.refused) {
+    status = 'needs you';
+    reason = `${agent.name} was not started: ${result.refused}`;
+  } else if (result.missing) {
     status = 'needs you';
     reason = `${agent.name} is not installed. To install it, run: ${agent.install}`;
   } else if (result.timedOut) {
@@ -267,7 +279,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
 
   // Asked to stop while the agent was finishing: finishTurn ends the turn as
   // stopped. If the stop already ended it, finishTurn changes nothing.
-  const { changed, commits } = await gitState(session);
+  const { changed, commits, gitInspection } = await gitState(session);
+
   const goal = earlier[0] ?? request;
   const checkpoint: SessionCheckpoint = {
     session: session.id,
@@ -283,6 +296,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     branch: session.branch,
     changed,
     commits,
+    gitInspection,
     lastMessage: shorten(lastMessage),
     next: nextStep(status, reason),
     at: new Date().toISOString(),
@@ -292,5 +306,6 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
     emit('status', ended.reason ?? ended.status, ended.status);
   }
+
 
 }

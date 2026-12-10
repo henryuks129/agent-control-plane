@@ -17,6 +17,11 @@ import { prepareEnvironment } from '../core/search-path.js';
 // Desktop launches opt into discovery; terminal and service PATHs stay curated.
 prepareEnvironment();
 const VERSION='0.3.1';
+if(process.argv[2]==='purge-legacy-auth'){
+ if(process.argv.slice(3).join(' ')!=='--confirm-stopped'){console.error('Stop every older ACP process first. This permanently deletes saved legacy GitHub credentials. Run acp purge-legacy-auth --confirm-stopped to confirm.');process.exit(1)}
+ const {Store}=await import('../storage/db.js');const store=new Store(loadConfig().dataDir);try{store.purgeLegacyAuth()}finally{store.close()}console.log('Legacy sign-in data removed.');process.exit(0)
+}
+
 function usage(){console.log(commandList(VERSION))}
 // The typed form (`/memory show`) becomes ACP's own name for the command here,
 // once, so everything below reads one name per command.
