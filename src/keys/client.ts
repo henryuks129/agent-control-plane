@@ -1,0 +1,163 @@
+// Talks to an API-key model service: its model list, a key check, and one
+// chat. Everything it needs to know about a service comes from the
+// service's definition in ./providers.ts, so nothing here names a service.
+//
+// Every error passes through `ProviderError`, which removes the key and any
+// extra setting from its text before anyone sees it (AGENTS.md rule 11).
+
+import type { ApiProvider, AuthStyle } from './providers.js';
+import { ProviderError } from './redact.js';
+
+/** `fetch`, passed in so tests can answer without a network. */
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface Credentials {
+  key?: string;
+  /** Extra settings by variable name, such as an account ID. */
+  extra?: Record<string, string>;
+}
+
+export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string }
+export interface ChatResult { text: string; usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } }
+
+const LIST_TIMEOUT_MS = 20_000;
+const CHAT_TIMEOUT_MS = 10 * 60_000;
+// Gemini pages its list; a runaway page token must not loop forever.
+const MAX_PAGES = 20;
+
+const secretsOf = (credentials: Credentials) => [credentials.key, ...Object.values(credentials.extra ?? {})];
+
+const addCommand = (provider: ApiProvider) => `acp keys add ${provider.id}`;
+
+/** Fills `{NAME}` in an address with that extra setting, or says which one is missing. */
+function fill(address: string, provider: ApiProvider, credentials: Credentials): string {
+  return address.replace(/\{([A-Z][A-Z0-9_]*)\}/g, (_, name: string) => {
+    const value = credentials.extra?.[name];
+    if (!value) throw new ProviderError(`${provider.name} needs ${name} as well as the key. Add both with: ${addCommand(provider)}`, secretsOf(credentials));
+    // An account ID goes into the path; anything that could change the path is refused.
+    return encodeURIComponent(value);
+  });
+}
+
+/** The service's base address, with a local server's override applied. */
+export function baseUrlOf(provider: ApiProvider, credentials: Credentials = {}, env: NodeJS.ProcessEnv = process.env): string {
+  const override = provider.baseUrlEnv ? env[provider.baseUrlEnv]?.trim() : undefined;
+  return fill(override || provider.baseUrl, provider, credentials).replace(/\/+$/, '');
+}
+
+function needKey(provider: ApiProvider, credentials: Credentials): void {
+  if (provider.keyRequired && !credentials.key) throw new ProviderError(`No key is saved for ${provider.name}. Add one with: ${addCommand(provider)}`, []);
+}
+
+function headers(style: AuthStyle, key: string | undefined, json = false): Record<string, string> {
+  const result: Record<string, string> = { accept: 'application/json' };
+  if (json) result['content-type'] = 'application/json';
+  if (key) {
+    if (style === 'goog-header') result['x-goog-api-key'] = key;
+    else result.Authorization = `Bearer ${key}`;
+  }
+  return result;
+}
+
+function addressOf(route: string, provider: ApiProvider, credentials: Credentials, env: NodeJS.ProcessEnv): URL {
+  const address = /^https?:\/\//.test(route) ? fill(route, provider, credentials) : `${baseUrlOf(provider, credentials, env)}${route}`;
+  return new URL(address);
+}
+
+async function call(provider: ApiProvider, credentials: Credentials, url: URL, init: RequestInit, fetch: FetchLike, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+  const secrets = secretsOf(credentials);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(url.toString(), { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  } catch (error) {
+    const reason = error instanceof Error ? (error.name === 'TimeoutError' ? `no answer in ${Math.round(timeoutMs / 1000)} seconds` : error.message) : String(error);
+    // Only the host: a path or query could hold an account ID or more.
+    const where = provider.local ? ` Is it running at ${url.host}?` : '';
+    throw new ProviderError(`Could not reach ${provider.name} (${url.host}): ${reason}.${where}`, secrets);
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    const hint = response.status === 401 || response.status === 403 ? ` The key was refused; add a new one with: ${addCommand(provider)}` : '';
+    throw new ProviderError(`${provider.name} answered ${response.status}: ${text.slice(0, 500).trim()}${hint}`, secrets, response.status);
+  }
+  try { return JSON.parse(text); } catch { throw new ProviderError(`${provider.name} answered with something that is not JSON: ${text.slice(0, 200)}`, secrets, response.status); }
+}
+
+/** The models the service offers now, by the name its chat route takes. */
+export async function listModels(provider: ApiProvider, credentials: Credentials, fetch: FetchLike = globalThis.fetch, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const { models } = provider;
+  if (!models.route) return [...(models.fixed ?? [])];
+  needKey(provider, credentials);
+  const url = addressOf(models.route, provider, credentials, env);
+  for (const [name, value] of Object.entries(models.query ?? {})) url.searchParams.set(name, value);
+  const init: RequestInit = { method: 'GET', headers: headers(models.auth ?? provider.auth, credentials.key) };
+
+  if (models.format === 'gemini') {
+    const found: string[] = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const body = await call(provider, credentials, url, init, fetch, LIST_TIMEOUT_MS) as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>; nextPageToken?: string };
+      for (const model of body.models ?? []) {
+        if (typeof model.name === 'string' && model.supportedGenerationMethods?.includes('generateContent')) found.push(model.name.replace(/^models\//, ''));
+      }
+      if (!body.nextPageToken) break;
+      url.searchParams.set('pageToken', body.nextPageToken);
+    }
+    return found;
+  }
+
+  const body = await call(provider, credentials, url, init, fetch, LIST_TIMEOUT_MS);
+  if (models.format === 'cloudflare') {
+    const result = (body as { result?: Array<{ name?: string; id?: string }> }).result ?? [];
+    return result.map(model => model.name ?? model.id).filter((name): name is string => typeof name === 'string');
+  }
+  const data = (body as { data?: Array<{ id?: string }> }).data ?? [];
+  return data.map(model => model.id).filter((id): id is string => typeof id === 'string');
+}
+
+export type TestResult =
+  | { ok: true; models: string[]; /** Set when the service has no route that checks a key without spending. */ unchecked?: string }
+  | { ok: false; error: string; status?: number };
+
+/** Checks the key with the cheapest documented call, and lists the models. */
+export async function testProvider(provider: ApiProvider, credentials: Credentials, fetch: FetchLike = globalThis.fetch, env: NodeJS.ProcessEnv = process.env): Promise<TestResult> {
+  try {
+    needKey(provider, credentials);
+    if (provider.keyCheck) {
+      await call(provider, credentials, addressOf(provider.keyCheck, provider, credentials, env), { method: 'GET', headers: headers(provider.auth, credentials.key) }, fetch, LIST_TIMEOUT_MS);
+    }
+    const models = await listModels(provider, credentials, fetch, env);
+    // A fixed list proves nothing about the key, and the only other check
+    // would be a chat that costs money, so the result says so.
+    if (!provider.models.route && !provider.keyCheck) return { ok: true, models, unchecked: `${provider.name} has no route that checks a key without a paid request; the key is saved but not checked.` };
+    return { ok: true, models };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: new ProviderError(message, secretsOf(credentials)).message, ...(error instanceof ProviderError && error.status ? { status: error.status } : {}) };
+  }
+}
+
+/** One chat turn on the service's OpenAI-compatible route. */
+export async function chat(
+  provider: ApiProvider,
+  credentials: Credentials,
+  model: string,
+  messages: ChatMessage[],
+  options: { fetch?: FetchLike; timeoutMs?: number; signal?: AbortSignal; maxTokens?: number; env?: NodeJS.ProcessEnv } = {},
+): Promise<ChatResult> {
+  needKey(provider, credentials);
+  const env = options.env ?? process.env;
+  const url = addressOf(provider.chatRoute, provider, credentials, env);
+  const body = JSON.stringify({ model, messages, stream: false, ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}) });
+  const answer = await call(provider, credentials, url, { method: 'POST', headers: headers(provider.auth, credentials.key, true), body }, options.fetch ?? globalThis.fetch, options.timeoutMs ?? CHAT_TIMEOUT_MS, options.signal) as {
+    choices?: Array<{ message?: { content?: unknown } }>;
+    usage?: ChatResult['usage'];
+  };
+  const content = answer.choices?.[0]?.message?.content;
+  // Some services send the answer as a list of text parts.
+  const text = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : '')).join('')
+    : '';
+  if (!answer.choices?.length) throw new ProviderError(`${provider.name} sent no answer for ${model}.`, secretsOf(credentials));
+  return { text, ...(answer.usage ? { usage: answer.usage } : {}) };
+}
