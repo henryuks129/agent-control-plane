@@ -5,10 +5,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { navigation, permissionAllowed } from '../desktop/src/core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest } from '../desktop/src/core/policy.js';
 import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
 import { freePort, waitForHealth } from '../desktop/src/core/server.js';
-import { serverEnvironment, serverLaunch } from '../desktop/src/core/server.js';
+import { serverEnvironment, serverLaunch, serverBootstrap } from '../desktop/src/core/server.js';
 import { parseShellPath, shellPathCommand } from '../desktop/src/core/shell-path.js';
 import { menuTemplate, type MenuItem } from '../desktop/src/core/menu.js';
 import { rememberProject } from '../desktop/src/core/recent.js';
@@ -253,4 +253,19 @@ test('desktop readiness rejects a health response from another instance', async 
     globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'x-acp-instance': 'ours' } });
     await waitForHealth('http://127.0.0.1:12345', { instance: 'ours' });
   } finally { globalThis.fetch = original; }
+});
+
+test('desktop authentication is restricted to its own window and current server origin',()=>{
+ assert.equal(authorizeDesktopRequest(ORIGIN+'/api/access',ORIGIN,7,7),true);
+ assert.equal(authorizeDesktopRequest(ORIGIN+'/api/access',ORIGIN,8,7),false);
+ assert.equal(authorizeDesktopRequest('https://example.test/api/access',ORIGIN,7,7),false);
+ assert.equal(authorizeDesktopRequest(ORIGIN+'/api/access',undefined,7,7),false);
+ assert.equal(authorizeDesktopRequest(ORIGIN+'/api/access',ORIGIN,7,undefined),false);
+ assert.equal(authorizeDesktopRequest('http://user:secret@127.0.0.1:51234/api/access',ORIGIN,7,7),false);
+});
+
+test('the utility bootstrap restores empty variables without carrying credential values',()=>{
+ const message=serverBootstrap('/app/main.js',['ui'],{GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'user.name',GIT_CONFIG_VALUE_0:'',API_KEY:'synthetic-value',ABSENT:undefined});
+ assert.deepEqual(message,{entry:'/app/main.js',args:['ui'],emptyEnvironment:['GIT_CONFIG_VALUE_0']});
+ assert.equal(JSON.stringify(message).includes('synthetic-value'),false);
 });

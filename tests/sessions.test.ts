@@ -973,3 +973,20 @@ test('a Claude follow-up without a native session ID warns that only prior reque
  assert.match(result.output,/earlier requests/);
 
 });
+
+test('a follow-up whose worker throws releases only its own turn', async () => {
+ const project=tempProject(); const {run}=fakeAgents(); const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'codex',request:'first',mode:'ask'},deps);
+ await runTurn({dataDir:project.dataDir},session.id,{run});
+ const next=await sendFollowUp(where(project),session.name,'next',{...deps,startWorker:()=>{throw new Error('EMFILE: synthetic startup failure')}});
+ assert.equal(next.status,'needs you');assert.match(next.reason!,/EMFILE/);
+ const store=new SessionStore(project.dataDir);try{assert.equal(store.turns(session.id).at(-1)?.outcome,'needs you');}finally{store.close();}
+});
+test('POSIX project matching does not equate a backslash with a separator',{skip:process.platform==='win32'},async()=>{
+ const project=tempProject();const {run}=fakeAgents();const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'codex',request:'first',mode:'ask'},deps);
+ const store=new SessionStore(project.dataDir);try{
+ const other=session.project.replace(/\//g,'\\');
+ assert.equal(store.find(other,session.name),undefined);assert.deepEqual(store.list(other),[]);assert.equal(store.nameTaken(other,session.name),false);
+ }finally{store.close();}
+});

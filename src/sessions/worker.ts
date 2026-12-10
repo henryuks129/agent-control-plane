@@ -114,7 +114,9 @@ async function gitState(session: Session): Promise<{ changed: string[]; commits:
   try {
     const status = (await exec('git', ['status', '--porcelain', '-uall'], { cwd: session.worktree })).stdout;
     const commits = Number((await exec('git', ['rev-list', '--count', 'HEAD', `^${session.base}`], { cwd: session.worktree })).stdout.trim());
-    return { changed: status.split('\n').filter(Boolean).map(line => line.slice(3)).sort(), commits };
+    const committed = (await exec('git', ['diff', '--name-only', '-z', session.base, '--', '.', ':(exclude).acp/local/**'], { cwd: session.worktree })).stdout.split('\0').filter(Boolean);
+    const changed = [...new Set([...committed, ...status.split('\n').filter(line => line.startsWith('?? ')).map(line => line.slice(3))])].sort();
+    return { changed, commits };
   } catch {
     // The worktree was removed by hand. The checkpoint still records the rest.
     return { changed: [], commits: 0 };

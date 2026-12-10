@@ -91,11 +91,11 @@ export function commandProgram(command: string): string {
   return `$ ${/^[\w.+-]+$/.test(name) ? name : 'command'} …`;
 }
 
-/** An address without its query, fragment or sign-in part. */
+/** Only the origin is safe to persist: a path can carry a credential too. */
 function bareAddress(value: string): string {
   try {
     const url = new URL(value);
-    return `${url.protocol}//${url.host}${url.pathname}`;
+    return url.origin;
   } catch {
     return '';
   }

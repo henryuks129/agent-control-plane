@@ -70,20 +70,23 @@ function parseNumstat(text: string): Array<{ path: string; added: number; remove
 export interface Expected { path: string; mode: string; sha: string | null }
 
 /** `--raw -z --no-abbrev`: the result the change leaves for every path it touches, and its submodule pointers. */
-function parseRaw(text: string): { result: Expected[]; gitlinks: string[] } {
+function parseRaw(text: string): { result: Expected[]; before: Expected[]; gitlinks: string[] } {
   const result: Expected[] = [];
+  const before: Expected[] = [];
   const gitlinks: string[] = [];
   const fields = text.split('\0');
   for (let i = 0; i < fields.length && fields[i];) {
-    const [srcMode, dstMode, , dstSha, status] = fields[i++].slice(1).split(' ');
+    const [srcMode, dstMode, srcSha, dstSha, status] = fields[i++].slice(1).split(' ');
     const paths = status[0] === 'R' || status[0] === 'C' ? [fields[i++], fields[i++]] : [fields[i++]];
     const target = paths.at(-1)!;
+    if (status[0] === 'R') before.push({path: paths[0], mode: srcMode, sha: srcSha}, {path: target, mode: '000000', sha: null});
+    else before.push({path: target, mode: srcMode, sha: srcMode === '000000' ? null : srcSha});
     if (srcMode === '160000' || dstMode === '160000') { gitlinks.push(target); continue; }
     // A rename's old name is gone afterwards; a copy's stays as it was.
     if (status[0] === 'R') result.push({ path: paths[0], mode: '000000', sha: null });
     result.push(status[0] === 'D' ? { path: target, mode: '000000', sha: null } : { path: target, mode: dstMode, sha: dstSha });
   }
-  return { result, gitlinks };
+  return { result, before, gitlinks };
 }
 
 /** Paths go over a UTF-8 JSON API; refuse names it cannot represent without changing them. */
@@ -103,11 +106,13 @@ export interface FullChange {
   gitlinks: string[];
   /** What the project must hold once this change is in it. */
   result: Expected[];
+  /** The complete preimage every touched path must still match before approval. */
+  before: Expected[];
 }
 
 export async function readChanges(worktree: string, base: string, branch: string): Promise<FullChange> {
   const empty: Changes = { revision: null, base, branch, files: [], added: 0, removed: 0, diff: '', truncated: false, available: false };
-  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [] };
+  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [], before: [] };
 
   const index = path.resolve(worktree, (await git(worktree, ['rev-parse', '--git-path', 'index'])).trim());
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-index-'));
@@ -117,7 +122,7 @@ export async function readChanges(worktree: string, base: string, branch: string
     const env = { GIT_INDEX_FILE: copy };
     // One snapshot: `add -A` once (it follows .gitignore), then every read
     // below comes from that same index.
-    await git(worktree, ['add', '-A'], env);
+    await git(worktree, ['add', '-A', '--', '.', ':(exclude).acp/local/**'], env);
     // Private inputs remain private even if the agent force-staged them.
     const paths = ['--', '.', ':(exclude).acp/local/**'];
     const args = (extra: string[]) => ['diff', '--cached', '--no-textconv', '--no-color', '-M', ...extra, base, ...paths];
@@ -128,7 +133,7 @@ export async function readChanges(worktree: string, base: string, branch: string
       metadata(['--name-status', '-z']),
       metadata(['--raw', '-z', '--no-abbrev']),
       diff([]),
-      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '-M', '--binary', '--full-index', base, ...paths], env),
+      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
     ]);
     const statusOf = parseNameStatus(names);
     const files: ChangedFile[] = parseNumstat(numstat).map(file => ({
@@ -151,7 +156,7 @@ export async function readChanges(worktree: string, base: string, branch: string
       },
       patch,
       fullDiff,
-      ...(({ result, gitlinks }) => ({ result, gitlinks }))(parseRaw(raw)),
+      ...parseRaw(raw),
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -219,7 +224,8 @@ async function withPatchFile<T>(patch: Buffer, use: (file: string) => Promise<T>
 const firstLine = (error: unknown, fallback: string) => ((error as { stderr?: string }).stderr ?? String(error)).trim().split('\n')[0] || fallback;
 
 /** Whether the patch applies to the project as it is now; the reason when it does not. */
-export async function checkApplies(root: string, patch: Buffer): Promise<string | null> {
+export async function checkApplies(root: string, patch: Buffer, before?: Expected[]): Promise<string | null> {
+  if (before && !await holdsResult(root, before)) return 'The project no longer matches the reviewed input contents or file modes';
   return withPatchFile(patch, async file => {
     try {
       await git(root, ['apply', '--check', '--binary', ...KEEP_BYTES, file]);
@@ -246,7 +252,7 @@ async function stateNow(root: string, file: string, fileModes: boolean): Promise
   if (stat.isSymbolicLink()) {
     const sha = await new Promise<string>((resolve, reject) => {
       const child = execFile('git', ['hash-object', '--stdin'], { cwd: root }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
-      child.stdin?.end(fs.readlinkSync(full));
+      child.stdin?.end(fs.readlinkSync(full, {encoding: 'buffer'}));
     });
     return { path: file, mode: '120000', sha };
   }

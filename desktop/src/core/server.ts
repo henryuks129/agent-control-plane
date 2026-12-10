@@ -56,3 +56,8 @@ export async function waitForHealth(origin: string, { timeoutMs = 20_000, interv
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
 }
+
+/** Electron's utility environment drops empty values; restore their names before loading ACP. */
+export function serverBootstrap(entry: string, args: string[], env: Env) {
+ return {entry,args,emptyEnvironment:Object.keys(env).filter(name=>env[name]==='')};
+}

@@ -23,3 +23,8 @@ export function navigation(target: string, origin: string): Navigation {
 export function permissionAllowed(_permission: string): boolean {
   return false;
 }
+
+/** Only the app's current renderer may use its instance credential. */
+export function authorizeDesktopRequest(target: string, origin: string | undefined, sender: number | undefined, window: number | undefined): boolean {
+ return Boolean(origin && window !== undefined && sender === window && navigation(target, origin) === 'allow');
+}

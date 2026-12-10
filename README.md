@@ -87,7 +87,6 @@ From source (Node.js 22.15+ (or 23.10+ for Node 23)):
 ```bash
 npm install
 npm run build   # builds the server and the web UI
-npm run web:build
 npm link        # once: makes the `acp` command available everywhere
 acp doctor
 acp start       # the web app, at http://127.0.0.1:4317
@@ -100,6 +99,24 @@ the app's message box, type `/` and the same word. Without `npm link`,
 
 Settings are optional and go in a `.env` file you create; the Docker guide
 lists them. `.env` is never committed.
+
+## Run the desktop app
+
+Contributors can run the native desktop window from this checkout. Use Node.js 22.15 or newer on the 22.x line, or 23.10 and newer, and install the agent tools you want to use on your own computer.
+
+From the repository root:
+
+```bash
+npm ci
+npm run build
+cd desktop
+npm ci
+npm start
+```
+
+Choose a local Git project folder when the window opens. The desktop app starts its own local ACP server and displays the same web UI. It uses the installed agents' own sign-ins; it does not import previous conversations or sign you into another person's server. To check an agent, run `acp agents` and `acp connect <agent>` from a terminal after the source setup above. Without `npm link`, run `node dist/src/cli/main.js agents` from the repository root instead.
+
+Packaging and smoke-check instructions are in [desktop/README.md](desktop/README.md). Local installers are unsigned and written to `desktop/release/`; they are separate from running the app in development.
 
 ## Capabilities so far (v0.3–v0.5)
 

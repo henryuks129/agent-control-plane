@@ -247,8 +247,13 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   return withStore(where.dataDir, store => {
     if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
     if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
-    const pid = deps.startWorker(opened.id, opened.turns);
-    if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
+    let pid: number | undefined;
+    try { pid = deps.startWorker(opened.id, opened.turns); }
+    catch (error) {
+      store.needsYou(opened.id, `ACP could not start its background worker: ${error instanceof Error ? error.message : String(error)}`, opened.turns);
+      return store.get(opened.id)!;
+    }
+    if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker', opened.turns); return store.get(opened.id)!; }
     if (!store.claimTurn(opened.id, opened.turns, pid)) { deps.stopProcess(pid); throw stopped(); }
     return store.get(opened.id)!;
   });

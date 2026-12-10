@@ -347,5 +347,5 @@ function toSession(row: any): Session {
  * (forward slashes on Windows), so both are looked up.
  */
 function spellings(project: string): [string, string] {
-  return [project, project.replace(/\\/g, '/')];
+  return [project, process.platform === 'win32' ? project.replace(/\\/g, '/') : project];
 }

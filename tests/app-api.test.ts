@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { createAppApi } from '../src/app/api.js';
 import type { AgentsResponse, Attachment, Capabilities, Changes, FolderListing, MemoryResponse, Overview, ProjectEntry, ResolvedMemory, Review, RunEvent, SlashEntry, ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
-import { readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
+import { readAgentEvents, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import type { SessionDeps } from '../src/sessions/service.js';
 import { readEvents, runTurn } from '../src/sessions/worker.js';
 import { UsageLedger } from '../src/usage/ledger.js';
@@ -987,7 +987,7 @@ test('commands an agent runs are logged by program only, so a secret in their ar
   ] } }));
   const codex = readAgentLine('codex', JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: `bash -lc 'export TOKEN=${secret}; npm test'` } }));
   for (const event of [...claude, codex]) assert.ok(!event.text!.includes(secret), event.text);
-  assert.deepEqual(claude.map(event => event.text), ['$ gh …', '$ curl …', '[WebFetch] https://x.example/p']);
+  assert.deepEqual(claude.map(event => event.text), ['$ gh …', '$ curl …', '[WebFetch] https://x.example']);
   // The agent's own description of a step is free text, so it can hold a token too: it is not logged.
   const described = readAgentEvents('claude', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'gh auth status', description: `Check ${secret} works` } }] } }));
   assert.deepEqual(described.map(event => event.text), ['$ gh …']);
@@ -1359,3 +1359,100 @@ test('a delayed worker reserved for an older turn cannot execute the replacement
   await runTurn({dataDir:where.dataDir},id,{run:async()=>{calls++;return {code:0,stdout:'',stderr:'',missing:false};}},1);
   assert.equal(calls,0);
 });
+
+test('tool event descriptions omit credentials carried in URL paths',()=>{
+ const secret='SYNTHETIC_PATH_CREDENTIAL';
+ const events=readAgentEvents('claude',JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'WebFetch',input:{url:'https://example.test/reset/'+secret}}]}}));
+ assert.deepEqual(events.map(event=>event.text),['[WebFetch] https://example.test']);
+ assert.ok(!JSON.stringify(events).includes(secret));
+});
+
+
+test('private inputs are excluded before Git writes review blobs', async () => {
+ const {readChanges}=await import('../src/app/changes.js'); const project=tempProject();const base=project.git('rev-parse','HEAD').trim();
+ const file=path.join(project.root,'.acp/local/attachments/private.txt');fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'synthetic private upload not for Git');
+ fs.writeFileSync(path.join(project.root,'.gitignore'),'!.acp/\n!.acp/local/\n!.acp/local/attachments/\n');
+ const sha=project.git('hash-object',file).trim();await readChanges(project.root,base,'main');
+ assert.throws(()=>project.git('cat-file','-e',sha),'review must not write the attachment blob');
+});
+
+test('approval patch ignores display prefix preferences',async()=>{
+ const {readChanges,checkApplies}=await import('../src/app/changes.js');const project=tempProject();const base=project.git('rev-parse','HEAD').trim();
+ project.git('config','diff.noprefix','true');fs.writeFileSync(path.join(project.root,'README.md'),'edited\n');const full=await readChanges(project.root,base,'main');
+ project.git('checkout','--','README.md');assert.equal(await checkApplies(project.root,full.patch),null);
+});
+
+test('approval refuses independently committed content outside the edited hunk',async()=>{
+ const lines=Array.from({length:40},(_,i)=>'line '+i+'\n');
+ await threadThatEdits(project=>fs.writeFileSync(path.join(project.root,'a.txt'),lines.join('')),cwd=>fs.writeFileSync(path.join(cwd,'a.txt'),lines.map((l,i)=>i===1?'agent edit\n':l).join('')),async(base,project,id)=>{
+ const original=lines.map((l,i)=>i===35?'project edit\n':l).join('');fs.writeFileSync(path.join(project.root,'a.txt'),original);project.git('add','a.txt');project.git('commit','-qm','independent change');
+ assert.equal((await approve(base,id)).status,409);assert.equal(fs.readFileSync(path.join(project.root,'a.txt'),'utf8'),original);
+ const {DecisionStore}=await import('../src/app/decisions.js');const store=new DecisionStore(project.dataDir);try{assert.equal(store.pending(id),null);}finally{store.close();}
+ });
+});
+
+test('approval refuses an independently committed mode change before writing', {skip:process.platform==='win32'},async()=>{
+ await threadThatEdits(project=>fs.writeFileSync(path.join(project.root,'a.txt'),'before\n'),cwd=>fs.writeFileSync(path.join(cwd,'a.txt'),'after\n'),async(base,project,id)=>{
+ project.git('config','core.fileMode','true');fs.chmodSync(path.join(project.root,'a.txt'),0o755);project.git('add','a.txt');project.git('commit','-qm','mode change');
+ assert.equal((await approve(base,id)).status,409);assert.equal(fs.readFileSync(path.join(project.root,'a.txt'),'utf8'),'before\n');
+ });
+});
+
+test('recorded recovery settles before inspecting an invalid worktree', async()=>{
+ const {project,run,deps}=editingProject();
+ await withApp(project,deps,async base=>{const thread=await(await post(base,'/api/app/threads',{agent:'codex',request:'edit',mode:'edit'})).json() as ThreadSummary;await runTurn({dataDir:project.dataDir},thread.id,{run});await beginApproval(base,project,thread.id);
+ const detail=await get<ThreadDetail>(base,'/api/app/threads/'+thread.id);fs.writeFileSync(path.join(detail.worktree,'.git'),'gitdir: /missing-acp-test-git-directory');
+ await fetch(base+'/api/app/threads/'+thread.id+'/review');const {DecisionStore}=await import('../src/app/decisions.js');const store=new DecisionStore(project.dataDir);try{assert.equal(store.pending(thread.id),null);}finally{store.close();}
+ });
+});
+
+test('selected context folders must exist in the destination checkout',async()=>{
+ const {placeContext}=await import('../src/app/context.js');const project=tempProject();
+ await assert.rejects(placeContext(project.root,project.dataDir,{folders:['missing-notes'],attachments:[],skills:[],mcp:[]}),/thread checkout/);
+});
+
+test('encoded upload bodies over sixteen MiB receive 413',async()=>{
+ const project=tempProject();await withApp(project,fakeDeps(fakeAgents()),async base=>{
+ const result=await post(base,'/api/app/attachments',{name:'large',data:'A'.repeat(16*1024*1024+1)});assert.equal(result.status,413);assert.match((await result.json()).error,/10 MB/);
+ });
+});
+
+ test('an oversized streaming upload gets a response before its body finishes',async()=>{
+ const project=tempProject();await withApp(project,fakeDeps(fakeAgents()),async base=>{
+ await new Promise<void>((resolve,reject)=>{const request=http.request(base+'/api/app/attachments',{method:'POST',headers:{'content-type':'application/json'}},response=>{try{assert.equal(response.statusCode,413);response.resume();request.destroy();resolve();}catch(e){reject(e);}});request.on('error',reject);request.write('A'.repeat(17*1024*1024));});
+ });
+ });
+
+ test('declared oversized uploads are refused without waiting for any body bytes',async()=>{
+ const project=tempProject();await withApp(project,fakeDeps(fakeAgents()),async base=>{
+ await new Promise<void>((resolve,reject)=>{const request=http.request(base+'/api/app/attachments',{method:'POST',headers:{'content-type':'application/json','content-length':20*1024*1024}},response=>{try{assert.equal(response.statusCode,413);response.resume();request.destroy();resolve();}catch(e){reject(e);}});request.setTimeout(2000,()=>request.destroy(new Error('No rejection before body upload')));request.on('error',reject);request.flushHeaders();});
+ });
+ });
+
+ test('event readers resume after complete lines and do not reread idle history',async()=>{
+ const {createEventReader}=await import('../src/app/api.js');const dir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-event-reader-'));const file=path.join(dir,'events.jsonl');
+ const one=JSON.stringify({seq:1,text:'one'});const two=JSON.stringify({seq:2,text:'two'});fs.writeFileSync(file,one+'\n'+two.slice(0,8));
+ const read=createEventReader(file);assert.deepEqual((await read(0)).map(e=>e.seq),[1]);
+ const old=fs.readFileSync;fs.readFileSync=((...args:any[])=>{throw new Error('sync log reread');}) as any;
+ try{assert.deepEqual(await read(1),[]);}finally{fs.readFileSync=old;}
+ fs.appendFileSync(file,two.slice(8)+'\n');assert.deepEqual((await read(1)).map(e=>e.seq),[2]);assert.deepEqual(await read(2),[]);
+ });
+
+test('concurrent event polls cannot consume the same bytes twice',async()=>{
+ const {createEventReader}=await import('../src/app/api.js');const bytes=Buffer.from(JSON.stringify({seq:1,text:'one'})+'\n');const original=fs.promises.open;
+ fs.promises.open=(async()=>({stat:async()=>({dev:1,ino:1,size:bytes.length}),read:async(buffer:Buffer,offset:number,length:number,position:number)=>{await Promise.resolve();const count=bytes.copy(buffer,offset,position,position+length);return {bytesRead:count,buffer}},close:async()=>{}})) as any;
+ try{const read=createEventReader('synthetic-event-log');const polls=await Promise.all([read(0),read(0)]);assert.deepEqual(polls.flat().map(e=>e.seq),[1]);}finally{fs.promises.open=original}
+});
+
+test('a clean committed agent change remains visible to the review queue',async()=>{
+ await threadThatEdits(()=>{},cwd=>{fs.writeFileSync(path.join(cwd,'README.md'),'agent committed change\n');execFileSync('git',['add','README.md'],{cwd});execFileSync('git',['commit','-qm','agent change'],{cwd});},async(base,_project,id)=>{
+  const detail=await get<ThreadDetail>(base,'/api/app/threads/'+id);assert.equal(detail.changedFiles,1);assert.deepEqual(detail.checkpoint?.changed,['README.md']);
+  const review=await get<Review>(base,'/api/app/threads/'+id+'/review');assert.deepEqual(review.changes.files.map(f=>f.path),['README.md']);
+ });
+});
+
+ test('a committed edit restored in the worktree has no net review changes',async()=>{
+ await threadThatEdits(()=>{},cwd=>{const original=fs.readFileSync(path.join(cwd,'README.md'));fs.writeFileSync(path.join(cwd,'README.md'),'temporary committed change\n');execFileSync('git',['add','README.md'],{cwd});execFileSync('git',['commit','-qm','temporary edit'],{cwd});fs.writeFileSync(path.join(cwd,'README.md'),original);},async(base,_project,id)=>{
+ const detail=await get<ThreadDetail>(base,'/api/app/threads/'+id);assert.equal(detail.changedFiles,0);assert.deepEqual(detail.checkpoint?.changed,[]);
+ });
+ });

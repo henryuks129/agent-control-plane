@@ -13,9 +13,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
-import { navigation, permissionAllowed } from './core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
-import { freePort, serverEnvironment, serverLaunch, waitForHealth } from './core/server.js';
+import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 
@@ -23,6 +23,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
 // Only for CI: start, load the page, save a screenshot and quit.
 const SMOKE = process.env.ACP_DESKTOP_SMOKE === '1';
+// Smoke runs must never replace a developer's recent projects or app settings.
+if (SMOKE) app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'acp-desktop-smoke-')));
 
 app.setName('acp');
 // Every renderer is sandboxed, including any created by mistake later.
@@ -90,7 +92,8 @@ async function startServer(project: string) {
   env.ACP_API_TOKEN = token;
   const log = serverLog();
   log.write(`\n--- ${new Date().toISOString()} starting acp in ${project} on ${origin}\n`);
-  const child = utilityProcess.fork(launch.entry, launch.args, { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
+  const child = utilityProcess.fork(path.join(here, 'server-bootstrap.cjs'), [], { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
+  child.postMessage(serverBootstrap(launch.entry, launch.args, env));
   const current: NonNullable<typeof server> = { process: child, origin, project, token };
   server = current;
   child.stdout?.pipe(log, { end: false });
@@ -125,6 +128,13 @@ function lockDown() {
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((_contents, permission, callback) => callback(permissionAllowed(permission)));
   ses.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission));
+  // The credential stays in the main process, including across page reloads.
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (!server || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
+    const headers = {...details.requestHeaders};
+    for (const name of Object.keys(headers)) if (name.toLowerCase() === 'authorization') delete headers[name];
+    callback({requestHeaders: {...headers, Authorization: `Bearer ${server.token}`}});
+  });
   ses.webRequest.onHeadersReceived((details, callback) => {
     // Only acp's own answers get the policy; the window shows nothing else.
     if (!server || !details.url.startsWith(`${server.origin}/`)) return callback({});
@@ -152,7 +162,7 @@ function openWindow() {
   window = new BrowserWindow(windowOptions(process.platform, path.join(here, 'preload.cjs')));
   window.once('ready-to-show', () => { if (!SMOKE) window?.show(); });
   window.on('closed', () => { window = undefined; });
-  if (server) void window.loadURL(`${server.origin}/#acp-token=${encodeURIComponent(server.token)}`);
+  if (server) void window.loadURL(`${server.origin}/`);
   if (server && process.platform === 'darwin') window.setRepresentedFilename(server.project);
   return window;
 }
@@ -168,7 +178,7 @@ async function openProject(project: string) {
       const started = await startServer(project);
       if (!window) openWindow();
       else {
-        await window.loadURL(`${started.origin}/#acp-token=${encodeURIComponent(started.token)}`);
+        await window.loadURL(`${started.origin}/`);
         if (process.platform === 'darwin') window.setRepresentedFilename(project);
       }
       return;
@@ -256,12 +266,15 @@ async function smoke() {
   const desktop = await shown.webContents.executeJavaScript('JSON.stringify(window.acpDesktop)');
   // Which agents acp found with the PATH the app gave it.
   const agents = await fetch(`${server?.origin}/api/app/agents`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json() as Promise<{ agents?: Array<{ id: string; installed: boolean }> }>).then(body => body.agents?.filter(agent => agent.installed).map(agent => agent.id) ?? null, () => null);
+  const overview = await fetch(`${server?.origin}/api/app/overview`, {headers:{Authorization:`Bearer ${server?.token}`}}).then(response=>response.json()) as {project?:{root?:string;problem?:string}};
   const shot = process.env.ACP_DESKTOP_SMOKE_SHOT;
   if (shot) fs.writeFileSync(shot, (await shown.webContents.capturePage()).toPNG());
-  console.log(`ACP_DESKTOP_SMOKE ${JSON.stringify({ url: shown.webContents.getURL().split('#')[0], title, text, cspBlocked: blocked, nodeInPage: hasNode, agentsFound: agents, acpDesktop: desktop, platform: process.platform, arch: process.arch })}`);
+  console.log(`ACP_DESKTOP_SMOKE ${JSON.stringify({ url: shown.webContents.getURL().split('#')[0], title, text, cspBlocked: blocked, nodeInPage: hasNode, agentsFound: agents, project: overview.project, acpDesktop: desktop, platform: process.platform, arch: process.arch })}`);
   if (hasNode) throw new Error('The page can reach Node');
   if (blocked.length) throw new Error('The Content Security Policy blocked part of the page');
   if (!text) throw new Error('The web app drew nothing');
+  if (!overview.project?.root) throw new Error(overview.project?.problem ?? 'The app could not read its project');
+  if (/Connect to acp|Instance access token/.test(text)) throw new Error('Desktop reload lost authenticated access');
   await stopServer();
   app.exit(0);
 }

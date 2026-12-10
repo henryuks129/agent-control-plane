@@ -1,3 +1,4 @@
+import { needsThreadDetail, mergeThreadSummary } from '../thread-state';
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -129,6 +130,7 @@ export function ThreadPage({ id }: { id: string }) {
   const [nextAgent, setNextAgent] = useState<string | null>(null);
   // Loads can finish out of order; only the latest one is shown.
   const generation = useRef(0);
+  const loadedTurns = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     const mine = ++generation.current;
@@ -136,6 +138,7 @@ export function ThreadPage({ id }: { id: string }) {
     try {
       const next = await api.thread(id);
       if (!latest()) return;
+      loadedTurns.current = next.turnsList.length;
       setThread(next);
       setError(null);
       api.changes(id).then(found => { if (latest()) setChanges(found); }, () => { if (latest()) setChanges(null); });
@@ -147,6 +150,7 @@ export function ThreadPage({ id }: { id: string }) {
   }, [id, noteOffline]);
 
   useEffect(() => {
+    loadedTurns.current = null;
     setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null);
     void load();
     let lastStatus = '';
@@ -155,8 +159,8 @@ export function ThreadPage({ id }: { id: string }) {
         setEvents(current => (current.some(event => event.seq === message.event.seq) ? current : [...current, message.event]));
       } else {
         const key = `${message.thread.status}|${message.thread.turns}`;
-        setThread(current => (current ? { ...current, ...message.thread } : current));
-        if (lastStatus && key !== lastStatus) { void load(); void reloadThreads(); }
+        setThread(current => mergeThreadSummary(current, message.thread));
+        if (needsThreadDetail(loadedTurns.current, message.thread.turns) || (lastStatus && key !== lastStatus)) { void load(); void reloadThreads(); }
         lastStatus = key;
       }
     }, setLive);
@@ -201,7 +205,7 @@ export function ThreadPage({ id }: { id: string }) {
     }
   };
   const stop = async () => {
-    try { setThread({ ...thread, ...(await api.stop(id)) }); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
+    try { const summary = await api.stop(id); setThread(current => mergeThreadSummary(current, summary)); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
   };
 
   return (
