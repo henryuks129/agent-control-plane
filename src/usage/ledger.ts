@@ -50,18 +50,26 @@ export class UsageLedger {
     this.reader = options.mode === 'read' || options.lookup === true;
     if (this.reader) {
       const open = (db: DatabaseSync | undefined) => {
-        // `readOnly` is ignored before Node 22.12, which package.json still
-        // allows; query_only makes SQLite refuse writes on every version.
-        db?.exec(`PRAGMA query_only = ON; PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
+        try {
+          // `readOnly` is ignored before Node 22.12, which package.json still
+          // allows; query_only makes SQLite refuse writes on every version.
+          db?.exec(`PRAGMA query_only = ON; PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
+          this.hasTable = Boolean(db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_usage'").get());
+        } catch (error) {
+          // A constructor that throws hands the caller nothing to close, so a
+          // failed setup (a lock taken between attempts, say) closes its own
+          // handle rather than leave it on the shared database.
+          db?.close();
+          throw error;
+        }
         this.db = db;
-        this.hasTable = Boolean(db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_usage'").get());
       };
       if (options.lookup) { open(openExisting(file)); return; }
       const readOnly = fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined;
       try {
         open(readOnly);
       } catch (error) {
-        readOnly?.close();
+        // `open` has already closed the read-only handle.
         // A writer that died mid-write leaves a hot journal, which a read-only
         // connection cannot roll back (SQLITE_READONLY_ROLLBACK). The
         // non-creating open can: SQLite restores the last committed state,

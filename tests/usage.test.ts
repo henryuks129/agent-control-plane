@@ -696,3 +696,23 @@ test('a usage report still reads the last committed readings after a writer died
   assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name='filler'").get(), undefined);
   check.close();
 });
+
+test('a reader that fails while setting up closes the connection it opened', { skip: !fs.existsSync('/dev/fd') && 'needs /dev/fd to count open files' }, async () => {
+  // The same setup runs on the hot-journal recovery connection; a failure
+  // there must not leave a handle on the shared database for the runtime.
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).close();
+  const before = fs.readdirSync('/dev/fd').length;
+  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  try {
+    assert.throws(() => new UsageLedger(dataDir, () => NOW, { lookup: true }), /locked|busy/i);
+  } finally {
+    holder.exec('ROLLBACK');
+    holder.close();
+  }
+  // Counted once the holder is gone: SQLite defers closing a file while
+  // another connection in the process still holds locks on it.
+  assert.equal(fs.readdirSync('/dev/fd').length, before, 'the failed reader left its connection open');
+});
