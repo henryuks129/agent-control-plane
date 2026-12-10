@@ -31,6 +31,8 @@
 //   GET  /memory                       the layers and their files
 //   GET  /memory/resolve?file=…        what a task on that file would receive
 //   GET  /slash                        the `/` menu
+//   GET  /keys, POST /keys/:id[/test|/remove], GET /models
+//                                      API keys and their models (src/keys/api.ts); a key is never sent back
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -62,6 +64,8 @@ import {
   type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
 } from './contracts.js';
 import { markApplying, withDecisions } from './decisions.js';
+import { keysApi, KeysApiError, type KeysApiDeps } from '../keys/api.js';
+import { defaultKeyStore } from '../keys/store.js';
 
 export { markApplying };
 
@@ -602,7 +606,11 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
  * handler of the project named by `?project=<id>`, or of the folder `acp ui`
  * started in when none is named.
  */
-export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set()) {
+export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), keys?: KeysApiDeps) {
+  // Keys belong to the person, not to one project: the system keychain, or
+  // the .env of the folder acp ui started in.
+  let keyDeps = keys;
+  const keysFor = () => (keyDeps ??= { store: defaultKeyStore(where.root) });
   let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
   const shared: Shared = {
     trusted,
@@ -686,8 +694,20 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
 
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     if (!url.pathname.startsWith(`${API_PREFIX}/`)) return false;
-    const [area, ref, action] = url.pathname.slice(API_PREFIX.length + 1).split('/').filter(Boolean).map(decodeURIComponent);
+    const parts = url.pathname.slice(API_PREFIX.length + 1).split('/').filter(Boolean).map(decodeURIComponent);
+    const [area, ref, action] = parts;
     try {
+      if (area === 'keys' || area === 'models') {
+        let input: Record<string, unknown> = {};
+        if (request.method === 'POST') {
+          const refusal = writeRefusal(request, trusted);
+          if (refusal) return json(response, refusal[0], { error: refusal[1] }), true;
+          input = await readBody(request);
+        }
+        const answer = await keysApi(request.method ?? 'GET', parts, input, url.searchParams, where.dataDir, keysFor());
+        if (answer === undefined) return false;
+        return json(response, 200, answer), true;
+      }
       if (area === 'projects' || area === 'attachments' || (area === 'folders' && url.searchParams.get('scope') !== 'project')) {
         if (request.method === 'GET' && area === 'projects' && !ref) return json(response, 200, { projects: await projects() }), true;
         if (request.method === 'GET' && area === 'folders') return json(response, 200, browse(url.searchParams.get('path') ?? '')), true;
@@ -719,7 +739,7 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
       return await handlerFor(root)(request, response, url);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : 400, { error: message });
+      json(response, error instanceof HttpError || error instanceof ContextError || error instanceof KeysApiError ? error.status : 400, { error: message });
       return true;
     }
   };

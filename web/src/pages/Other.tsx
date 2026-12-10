@@ -6,6 +6,7 @@ import { useTheme, type Theme } from '../theme';
 import { Empty, Lockup } from '../components/ui';
 import { Icon } from '../icons';
 import { useApp } from '../state';
+import { KeysSection } from './Keys';
 
 export function SettingsPage() {
   const [theme, setTheme] = useTheme();
@@ -21,6 +22,7 @@ export function SettingsPage() {
         {row('Changes need your approval', 'Always on. Approval writes files into your project; acp never commits, pushes or merges.', <span className="muted"><Icon name="lock" /></span>)}
         {row('Planner and plan first', 'Not built into the app yet.', <span className="soon">soon</span>)}
       </div>
+      <KeysSection />
       <div className="section-title">This workspace</div>
       <div className="list">
         {row('Project folder', '', <span className="mono xs secondary" style={{ wordBreak: 'break-all' }}>{overview?.project.root ?? 'unknown'}</span>)}

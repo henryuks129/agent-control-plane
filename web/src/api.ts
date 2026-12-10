@@ -5,6 +5,7 @@ import type {
   Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
+  ApiModelsResponse, KeysResponse, KeyInfo, KeyTestResponse, SaveKeyRequest,
 } from '../../src/app/contracts';
 
 export type * from '../../src/app/contracts';
@@ -25,7 +26,7 @@ export function setProject(id: string | null) {
 
 /** Adds ?project= to a project route. Project list, uploads and folder browsing are not per project. */
 function scoped(path: string): string {
-  if (!project || /^\/(projects|attachments)\b/.test(path) || (path.startsWith('/folders') && !path.includes('scope=project'))) return path;
+  if (!project || /^\/(projects|attachments|keys|models)\b/.test(path) || (path.startsWith('/folders') && !path.includes('scope=project'))) return path;
   return `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(project)}`;
 }
 
@@ -70,6 +71,12 @@ export const api = {
   resolve: (file: string) => call<ResolvedMemory>(`/memory/resolve?file=${enc(file)}`),
   slash: () => call<{ entries: SlashEntry[] }>('/slash'),
   capabilities: () => call<Capabilities>('/capabilities'),
+  keys: () => call<KeysResponse>('/keys'),
+  /** The key is sent once and never comes back. */
+  saveKey: (id: string, request: SaveKeyRequest) => post<KeyTestResponse>(`/keys/${enc(id)}`, request),
+  testKey: (id: string) => post<KeyTestResponse>(`/keys/${enc(id)}/test`),
+  removeKey: (id: string) => post<{ provider: KeyInfo }>(`/keys/${enc(id)}/remove`),
+  apiModels: (refresh = false) => call<ApiModelsResponse>(`/models${refresh ? '?refresh=1' : ''}`),
   projects: () => call<{ projects: ProjectEntry[] }>('/projects'),
   addProject: (path: string) => post<ProjectEntry>('/projects', { path }),
   cloneProject: (url: string, parent: string) => post<ProjectEntry>('/projects/clone', { url, parent }),
