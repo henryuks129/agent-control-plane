@@ -31,6 +31,12 @@ export type CommandRunner = (
     input?: string;
     /** Called with each piece of standard output as it arrives, for callers that show progress somewhere other than this terminal. */
     onStdout?: (chunk: string) => void;
+    /**
+     * Variables added to the program's environment, for this program only.
+     * How an API key reaches OpenCode: never as an argument, which the
+     * process list shows, and never in a file.
+     */
+    env?: Record<string, string>;
   },
 ) => Promise<CommandResult>;
 
@@ -96,7 +102,7 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...options.env }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
 
     let stdout = '';
     let stderr = '';

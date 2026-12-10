@@ -83,6 +83,11 @@ export interface AgentDefinition {
   requestFile?: boolean;
   /** How the request is written to standard input, when not as plain text. */
   encodeInput?(prompt: string): string;
+  /**
+   * True when the tool can run acp's API-key models (`acp-<service>/<model>`),
+   * given the service in its environment (src/keys/opencode.ts).
+   */
+  apiModels?: boolean;
 }
 
 /** The command the user would type to sign in, for messages. */
@@ -179,6 +184,7 @@ const opencode: AgentDefinition = {
   signInArgs: ['auth', 'login'],
   signInSteps: 'Choose a provider and paste its key. OpenCode keeps the key; acp never sees it.',
   readOnly: true,
+  apiModels: true,
   parseStatus(output) {
     // Older OpenCode prints "<provider>   <kind>   stored"; 1.19 and later print
     // "●  <provider> <kind>" between a header and a count. On Windows the

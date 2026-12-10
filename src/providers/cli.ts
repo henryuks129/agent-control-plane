@@ -9,12 +9,20 @@ import { estimateSize, type SizeClass, type SizeEstimate } from '../routing/size
 import { loadRouting } from '../routing/tiers.js';
 import { chooseModel, describeChoice, type Available } from '../routing/route.js';
 import { unknownUsage, type UsageSource } from '../routing/usage.js';
+import type { RouteAgent } from '../routing/tiers.js';
+import type { FetchLike } from '../keys/client.js';
+import { opencodeModel } from '../keys/opencode.js';
+import { apiProviderById, splitApiModel } from '../keys/providers.js';
+import { answerQuestion } from '../keys/run.js';
+import { defaultKeyStore, type KeyStore } from '../keys/store.js';
 
 export const AGENTS_USAGE = `Agent commands:
   acp agents                                           show each agent: installed, signed in, its models, and what to fix
   acp connect <agent> [--again]                        open that agent's own sign-in, then check it again
                                                        (--again signs in even when the tool says it already is)
   acp run [agent] [--edit] [--files a,b] "<request>"   run one request in its own worktree
+                                                       the agent may be api, with --model <service/model> (see acp models):
+                                                       acp answers a question itself; --edit runs it through OpenCode
                                                        (without --edit the agent can read and answer but not change files)
                                                        without an agent or model, ACP picks one by the size of the task:
                                                        small tasks to small or free models, large ones to the strongest
@@ -96,6 +104,19 @@ async function connect(agentId: string | undefined, again: boolean, deps: { run:
   return { output: `${agent.name} is still not signed in. Run acp connect ${agent.id} to try again.`, exitCode: 1 };
 }
 
+/** Why each listed API-key model cannot run now, read once before routing. */
+async function apiProblems(models: string[], store: KeyStore): Promise<(model: string) => string | undefined> {
+  const problems = new Map<string, string | undefined>();
+  for (const model of new Set(models)) {
+    const found = splitApiModel(model);
+    if (!found) { problems.set(model, 'not a <service>/<model> name'); continue; }
+    const { provider } = found;
+    const ready = !provider.keyRequired || Boolean(await store.read(provider.keyEnv));
+    problems.set(model, ready ? undefined : `no key saved for ${provider.id} (acp keys add ${provider.id})`);
+  }
+  return model => problems.get(model);
+}
+
 export async function runAgentsCommand(
   command: string,
   args: string[],
@@ -108,6 +129,9 @@ export async function runAgentsCommand(
     usage?: UsageSource;
     /** Prints a line at once, before a long run starts. Without it the line goes in the output. */
     say?: (line: string) => void;
+    /** Where API keys are read. Without it: the system keychain, then the project's .env. */
+    keys?: KeyStore;
+    fetch?: FetchLike;
   },
 ): Promise<{ output: string; exitCode: number }> {
   if (command === 'agents:list') {
@@ -120,7 +144,7 @@ export async function runAgentsCommand(
 
   if (command === 'agents:run') {
     // The agent may still come first, as before: `acp run codex "..."`.
-    let agentId: string | undefined = agentById(args[0] ?? '') ? args[0] : undefined;
+    let agentId: string | undefined = agentById(args[0] ?? '') || args[0] === 'api' ? args[0] : undefined;
     let mode: 'ask' | 'edit' = 'ask'; // the safe choice unless the user asks for edits
     let files: string[] = [];
     let model: string | undefined;
@@ -147,17 +171,21 @@ export async function runAgentsCommand(
     }
     const request = words.join(' ').trim();
     if (!request) return { output: AGENTS_USAGE, exitCode: 1 };
-    if (agentId && !agentById(agentId)) return { output: `Unknown agent "${agentId}". Use one of: ${AGENTS.map(agent => agent.id).join(', ')}`, exitCode: 1 };
+    if (agentId && agentId !== 'api' && !agentById(agentId)) return { output: `Unknown agent "${agentId}". Use one of: ${AGENTS.map(agent => agent.id).join(', ')}, api`, exitCode: 1 };
+    if (agentId === 'api' && model && !splitApiModel(model)) return { output: `"${model}" is not an API-key model. Name it as <service>/<model>; see them with: acp models`, exitCode: 1 };
+    const keys = () => (deps.keys ??= defaultKeyStore(where.root));
 
     let routeLine: string | undefined;
     // An agent and a model together need no routing: run exactly what was named.
     if (!(agentId && model) || why) {
       try {
         const estimate: SizeEstimate = size ? { size, score: 0, reasons: [`you set the size to ${size}`] } : estimateSize({ request, mode, files });
-        const available: Available = Object.fromEntries((await listAgents(deps.run)).map(agent => [agent.id, agent.ready]));
+        const available: Available = { ...Object.fromEntries((await listAgents(deps.run)).map(agent => [agent.id, agent.ready])), api: true };
+        const config = loadRouting(where.root);
         const choice = chooseModel({
-          size: estimate, config: loadRouting(where.root), available, usage: deps.usage ?? unknownUsage,
-          agent: agentId as AgentId | undefined, model, mode,
+          size: estimate, config, available, usage: deps.usage ?? unknownUsage,
+          apiProblem: await apiProblems(config.models.filter(entry => entry.agent === 'api').map(entry => entry.model), keys()),
+          agent: agentId as RouteAgent | undefined, model, mode,
         });
         routeLine = describeChoice(choice);
         if (why) {
@@ -179,10 +207,27 @@ export async function runAgentsCommand(
       }
     }
 
+    if (agentId === 'api') {
+      if (!model) return { output: 'Name the model: acp run api --model <service/model> "<request>". See them with: acp models', exitCode: 1 };
+      if (mode === 'ask') {
+        // A question needs no tools and no worktree: acp asks the model itself.
+        try {
+          const answer = await answerQuestion({ root: where.root, dataDir: where.dataDir, model, request, files }, { store: keys(), fetch: deps.fetch });
+          return { output: [...(routeLine ? [routeLine] : []), `${apiProviderById(answer.provider)?.name ?? answer.provider} (${answer.model}):`, answer.text.trim(), '', 'Nothing was changed: this was a question.'].join('\n'), exitCode: 0 };
+        } catch (error) {
+          return { output: [...(routeLine ? [routeLine] : []), error instanceof Error ? error.message : String(error)].join('\n'), exitCode: 1 };
+        }
+      }
+      // An edit needs tools, so it runs through an agent that takes API-key models.
+      const editor = AGENTS.find(agent => agent.apiModels)!;
+      agentId = editor.id;
+      model = opencodeModel(model);
+    }
+
     try {
       // Time-based, so two runs never share a worktree or a branch.
       const runId = `run-${Date.now().toString(36)}`;
-      const result = await runAgent({ ...where, agentId: agentId!, request, mode, files, runId, model, timeoutMinutes }, deps);
+      const result = await runAgent({ ...where, agentId: agentId!, request, mode, files, runId, model, timeoutMinutes }, { run: deps.run, keys: keys() });
       const changed = result.changed.length ? `Changed files:\n${result.changed.map(file => `  ${file}`).join('\n')}` : 'Changed files: none';
       return {
         output: [

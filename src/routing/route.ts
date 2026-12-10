@@ -2,13 +2,13 @@
 // run now. Every step writes down why, so the choice can be shown before it
 // is used (`acp run --why`).
 
-import { agentById, type AgentId, type RunMode } from '../providers/registry.js';
+import { AGENTS, agentById, type RunMode } from '../providers/registry.js';
 import type { SizeEstimate } from './size.js';
-import type { RoutingConfig, Tier, TierModel } from './tiers.js';
+import type { RouteAgent, RoutingConfig, Tier, TierModel } from './tiers.js';
 import type { UsageSource } from './usage.js';
 
-/** Which agents are installed and signed in. */
-export type Available = Partial<Record<AgentId, boolean>>;
+/** Which agents are installed and signed in. `api` is true when API-key models may be used at all. */
+export type Available = Partial<Record<RouteAgent, boolean>>;
 
 export interface RouteInput {
   size: SizeEstimate;
@@ -16,9 +16,14 @@ export interface RouteInput {
   available: Available;
   usage: UsageSource;
   /** A reason when the model is known not to work now, otherwise undefined. */
-  unhealthy?: (agent: AgentId, model: string) => string | undefined;
+  unhealthy?: (agent: RouteAgent, model: string) => string | undefined;
+  /**
+   * For an API-key model (`<service>/<model>`): why it cannot run now, such
+   * as a missing key, or undefined when it can.
+   */
+  apiProblem?: (model: string) => string | undefined;
   /** Set when the person named an agent. */
-  agent?: AgentId;
+  agent?: RouteAgent;
   /** Set when the person named a model. It is used as given. */
   model?: string;
   /**
@@ -30,7 +35,7 @@ export interface RouteInput {
 }
 
 export interface Choice {
-  agent: AgentId;
+  agent: RouteAgent;
   agentName: string;
   /** Undefined when the agent should use its own default model. */
   model?: string;
@@ -43,7 +48,11 @@ export interface Choice {
   skipped: string[];
 }
 
-const nameOf = (agent: AgentId) => agentById(agent)?.name ?? agent;
+const nameOf = (agent: RouteAgent) => (agent === 'api' ? 'an API-key model' : agentById(agent)?.name ?? agent);
+
+// Edits need tools, which acp's own API runner does not have, so they go
+// through an agent that can run API-key models.
+const apiEditors = AGENTS.filter(agent => agent.apiModels);
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 
 // A plan with no reading sorts as half full: one known to have more room is
@@ -53,7 +62,7 @@ const UNKNOWN_ROOM = 0.5;
 export function chooseModel(input: RouteInput): Choice {
   const { size, config, usage } = input;
   const reasons = [...size.reasons];
-  const pick = (agent: AgentId, model: string | undefined, tier: Choice['tier'], skipped: string[] = []): Choice =>
+  const pick = (agent: RouteAgent, model: string | undefined, tier: Choice['tier'], skipped: string[] = []): Choice =>
     ({ agent, agentName: nameOf(agent), model, tier, size, reasons, skipped });
 
   if (input.model) {
@@ -70,24 +79,30 @@ export function chooseModel(input: RouteInput): Choice {
   const mode = input.mode ?? 'ask';
   // The same checks `runAgent` makes before it starts anything, so routing
   // never picks an agent that would then be refused (and `--why` says why).
-  const refused = (agent: AgentId): string | undefined => {
+  const refused = (agent: RouteAgent, model?: string): string | undefined => {
+    if (agent === 'api') {
+      if (mode === 'edit' && !apiEditors.some(editor => input.available[editor.id])) return `an edit with an API-key model runs through ${apiEditors.map(editor => editor.name).join(' or ')}, which is not ready`;
+      return model === undefined ? undefined : input.apiProblem?.(model);
+    }
     const definition = agentById(agent);
     if (definition?.cannotRun) return `acp cannot start ${agent} yet`;
     if (mode === 'ask' && definition && !definition.readOnly) return `${agent} has no read-only mode, and this run only asks a question`;
     return undefined;
   };
-  const lowPlan = (agent: AgentId): string | undefined => {
-    const left = usage.remainingCapacity(agent);
+  // API-key models are paid per request, not from a plan with a window.
+  const remaining = (agent: RouteAgent) => (agent === 'api' ? undefined : usage.remainingCapacity(agent));
+  const lowPlan = (agent: RouteAgent): string | undefined => {
+    const left = remaining(agent);
     return left !== undefined && left < config.lowCapacity ? `the plan has ${percent(left)} left` : undefined;
   };
   const usable = (entry: TierModel): boolean => {
     const label = `${entry.agent}/${entry.model}`;
     if (!input.available[entry.agent]) { skipped.push(`${label}: ${entry.agent} is not ready (not installed or not signed in)`); return false; }
-    const why = refused(entry.agent) ?? input.unhealthy?.(entry.agent, entry.model) ?? (entry.free ? undefined : lowPlan(entry.agent));
+    const why = refused(entry.agent, entry.model) ?? input.unhealthy?.(entry.agent, entry.model) ?? (entry.free ? undefined : lowPlan(entry.agent));
     if (why) { skipped.push(`${label}: ${why}`); return false; }
     return true;
   };
-  const room = (entry: TierModel) => (entry.free ? 2 : usage.remainingCapacity(entry.agent) ?? UNKNOWN_ROOM);
+  const room = (entry: TierModel) => (entry.free ? 2 : remaining(entry.agent) ?? UNKNOWN_ROOM);
 
   const tiers = config.fallback[size.size];
   for (const [step, tier] of tiers.entries()) {
@@ -103,13 +118,14 @@ export function chooseModel(input: RouteInput): Choice {
     if (step > 0) reasons.push(`fell back to the ${tier} tier: no ${tiers.slice(0, step).join(' or ')} model could run`);
     if (best.free) reasons.push('a free model');
     else {
-      const left = usage.remainingCapacity(best.agent);
+      const left = remaining(best.agent);
       if (left !== undefined) reasons.push(`the plan has ${percent(left)} left`);
     }
     return pick(best.agent, best.model, tier, skipped);
   }
 
-  if (input.agent && input.available[input.agent] && !config.models.some(entry => entry.agent === input.agent && tiers.includes(entry.tier))) {
+  // An API-key model has no default: the person or the tier list names one.
+  if (input.agent && input.agent !== 'api' && input.available[input.agent] && !config.models.some(entry => entry.agent === input.agent && tiers.includes(entry.tier))) {
     // The agent's own default model draws on the same plan, so the same
     // limits apply to it as to a listed model.
     const why = refused(input.agent) ?? lowPlan(input.agent);
