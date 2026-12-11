@@ -88,6 +88,11 @@ export interface AgentDefinition {
    * given the service in its environment (src/keys/opencode.ts).
    */
   apiModels?: boolean;
+  /**
+   * Arguments put before the run's own for an API-key model, given the
+   * tool's version, so the run gets a process of its own that sees the key.
+   */
+  apiModelArgs?(version?: string): string[];
 }
 
 /** The command the user would type to sign in, for messages. */
@@ -185,6 +190,15 @@ const opencode: AgentDefinition = {
   signInSteps: 'Choose a provider and paste its key. OpenCode keeps the key; acp never sees it.',
   readOnly: true,
   apiModels: true,
+  // OpenCode 2 runs every command through one shared background service,
+  // started with its own environment, so a run's key and provider settings
+  // would not reach it. `--standalone` gives the run a private server that
+  // starts from the run's environment. OpenCode 1 always starts its own
+  // server for `run` and does not know the flag.
+  apiModelArgs(version) {
+    const major = Number(/^(\d+)\./.exec(version ?? '')?.[1]);
+    return major >= 2 ? ['--standalone'] : [];
+  },
   parseStatus(output) {
     // Older OpenCode prints "<provider>   <kind>   stored"; 1.19 and later print
     // "●  <provider> <kind>" between a header and a count. On Windows the

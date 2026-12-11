@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { copiedFromDotEnv } from '../core/dotenv.js';
 import { API_PROVIDERS, type ApiProvider } from './providers.js';
 
 export type KeySource = 'keychain' | '.env' | 'environment';
@@ -54,7 +55,12 @@ export function keychainBackend(platform: NodeJS.Platform = process.platform, ex
         if (result.code !== 0 || /error/i.test(result.stderr)) throw new Error('The keychain did not save the key.');
       },
       async remove(name) {
-        return (await exec('/usr/bin/security', ['delete-generic-password', '-s', SERVICE, '-a', name])).code === 0;
+        if (await this.get(name) === undefined) return false;
+        await exec('/usr/bin/security', ['delete-generic-password', '-s', SERVICE, '-a', name]);
+        // Checked again: a failed delete leaves the key usable, and saying it
+        // was removed would be wrong.
+        if (await this.get(name) !== undefined) throw new Error('The keychain did not remove the key.');
+        return true;
       },
     };
   }
@@ -72,30 +78,85 @@ export function keychainBackend(platform: NodeJS.Platform = process.platform, ex
         if (result.code !== 0) throw new Error('The keyring did not save the key.');
       },
       async remove(name) {
-        return (await exec('secret-tool', ['clear', 'service', SERVICE, 'account', name])).code === 0;
+        if (await this.get(name) === undefined) return false;
+        await exec('secret-tool', ['clear', 'service', SERVICE, 'account', name]);
+        if (await this.get(name) !== undefined) throw new Error('The keyring did not remove the key.');
+        return true;
       },
     };
   }
   return undefined;
 }
 
-/** True when Git ignores the file, or the folder is not a Git repository. */
+/** True when some folder from `dir` up holds `.git`: the file could be committed. */
+function insideRepository(dir: string): boolean {
+  for (let current = path.resolve(dir); ; current = path.dirname(current)) {
+    if (fs.existsSync(path.join(current, '.git'))) return true;
+    if (path.dirname(current) === current) return false;
+  }
+}
+
+/** True when Git ignores the file, or there is no repository that could commit it. */
 export const gitIgnores = async (file: string): Promise<boolean> => {
   const result = await secretExec('git', ['-C', path.dirname(file), 'check-ignore', '-q', path.basename(file)]);
-  if (result.missing) return true;
   if (result.code === 0) return true;
-  // 128: not a repository, so nothing can commit the file.
-  return result.code === 128;
+  // Git missing or failing (128) says nothing about a repository that is
+  // there, such as one with a damaged config, so only the absence of any
+  // `.git` folder lets the key be written.
+  if (result.missing || result.code === 128) return !insideRepository(path.dirname(file));
+  return false;
 };
+
+/** Holds a lock file while `work` runs, so an `acp keys` and the app never rewrite `.env` over each other. */
+function withFileLock<T>(file: string, work: () => T): T {
+  const lock = `${file}.lock`;
+  const started = Date.now();
+  for (;;) {
+    try {
+      fs.closeSync(fs.openSync(lock, 'wx', 0o600));
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      // A lock left by a process that died is old; nothing holds one for long.
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) { fs.rmSync(lock, { force: true }); continue; } } catch { continue; }
+      if (Date.now() - started > 5_000) throw new Error(`${file} is being changed by another acp; try again.`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return work(); } finally { fs.rmSync(lock, { force: true }); }
+}
 
 /** A `.env` file, written only while Git ignores it, readable only by its owner. */
 export function envFileBackend(file: string, ignored: (file: string) => Promise<boolean> = gitIgnores): SecretBackend {
-  const read = () => { try { return fs.readFileSync(file, 'utf8').split(/\r?\n/); } catch { return []; } };
+  const read = (): string[] => {
+    try { return fs.readFileSync(file, 'utf8').split(/\r?\n/); }
+    catch (error) {
+      // Only a missing file is empty. Any other failure, such as a file acp
+      // may write but not read, would otherwise be overwritten with one line.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw new Error(`acp could not read ${file}, so it did not change it: ${(error as Error).message}`);
+    }
+  };
   const write = (lines: string[]) => {
     const text = lines.join('\n').replace(/\n*$/, '\n');
-    fs.writeFileSync(file, text, { mode: 0o600 });
-    fs.chmodSync(file, 0o600);
+    // Written beside it and then moved into place, so a failed write leaves
+    // the old file whole.
+    const temp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`;
+    try {
+      fs.writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
+      fs.chmodSync(temp, 0o600);
+      fs.renameSync(temp, file);
+    } catch (error) {
+      fs.rmSync(temp, { force: true });
+      throw error;
+    }
   };
+  const update = (change: (lines: string[]) => string[] | undefined): boolean => withFileLock(file, () => {
+    const next = change(read());
+    if (!next) return false;
+    write(next);
+    return true;
+  });
   const matches = (line: string, name: string) => line.trim().startsWith(`${name}=`);
   return {
     name: '.env',
@@ -105,14 +166,13 @@ export function envFileBackend(file: string, ignored: (file: string) => Promise<
     },
     async set(name, value) {
       if (!(await ignored(file))) throw new Error(`${file} is not ignored by Git, so acp will not write a key to it. Add .env to .gitignore first.`);
-      write([...read().filter(line => !matches(line, name) && line !== ''), `${name}=${value}`]);
+      update(lines => [...lines.filter(line => !matches(line, name) && line !== ''), `${name}=${value}`]);
     },
     async remove(name) {
-      const lines = read();
-      const kept = lines.filter(line => !matches(line, name));
-      if (kept.length === lines.length) return false;
-      write(kept.filter(line => line !== ''));
-      return true;
+      return update(lines => {
+        const kept = lines.filter(line => !matches(line, name));
+        return kept.length === lines.length ? undefined : kept.filter(line => line !== '');
+      });
     },
   };
 }
@@ -149,14 +209,29 @@ export class KeyStore {
 
   async read(name: string): Promise<string | undefined> { return (await this.find(name))?.value; }
 
-  /** The key and extra settings a provider needs, for one request. */
+  /**
+   * The key and extra settings a provider needs, for one request, all from
+   * the one place that holds the key: a key and an account ID from two
+   * different saves would send a request under the wrong account.
+   */
   async credentials(provider: ApiProvider): Promise<{ key?: string; extra: Record<string, string> }> {
-    const extra: Record<string, string> = {};
-    for (const setting of provider.extra ?? []) {
-      const value = await this.read(setting.env);
-      if (value) extra[setting.env] = value;
+    const names = (provider.extra ?? []).map(setting => setting.env);
+    const readAll = async (get: (name: string) => Promise<string | undefined>) => {
+      const extra: Record<string, string> = {};
+      for (const name of names) {
+        const value = await get(name);
+        if (value) extra[name] = value;
+      }
+      return extra;
+    };
+    for (const backend of this.backends) {
+      const key = await backend.get(provider.keyEnv);
+      if (key) return { key, extra: await readAll(name => backend.get(name)) };
     }
-    return { key: await this.read(provider.keyEnv), extra };
+    const key = this.env[provider.keyEnv];
+    if (key) return { key, extra: await readAll(async name => this.env[name]) };
+    // A local server with no key may still have its settings saved anywhere.
+    return { extra: await readAll(name => this.read(name)) };
   }
 
   async save(provider: ApiProvider, key: string, extra: Record<string, string> = {}): Promise<KeySource> {
@@ -165,27 +240,51 @@ export class KeyStore {
       if (!(provider.extra ?? []).some(setting => setting.env === name) || !NAME_SHAPE.test(name)) throw new Error(`${provider.name} has no setting ${name}.`);
       if (!KEY_SHAPE.test(value)) throw new Error(`${name} should be one word with no spaces or quotes.`);
     }
-    // The first store that works keeps it; a keychain that fails falls back to .env.
+    const values: Record<string, string> = { [provider.keyEnv]: key, ...extra };
+    const names = [provider.keyEnv, ...(provider.extra ?? []).map(setting => setting.env)];
+    // The first store that takes the whole set keeps it. A store that fails
+    // part way is put back as it was and then cleared of this provider, so
+    // an older key there can never shadow the one saved further down.
     let last: unknown;
     for (const backend of this.backends) {
+      const before: Record<string, string | undefined> = {};
+      for (const name of names) before[name] = await backend.get(name);
       try {
-        await backend.set(provider.keyEnv, key);
-        for (const [name, value] of Object.entries(extra)) await backend.set(name, value);
+        for (const [name, value] of Object.entries(values)) await backend.set(name, value);
+        // A setting not given this time must not survive from an older save.
+        for (const name of names) if (!(name in values) && before[name] !== undefined) await backend.remove(name);
         return backend.name;
-      } catch (error) { last = error; }
+      } catch (error) {
+        last = error;
+        try {
+          for (const name of names) if (await backend.get(name) !== undefined) await backend.remove(name);
+        } catch {
+          throw new Error(`The ${backend.name === 'keychain' ? 'system keychain' : backend.name} did not save the ${provider.name} key, and acp could not clear what it holds for ${provider.name}, so nothing else was changed. Remove it there, then try again.`);
+        }
+      }
     }
     throw last instanceof Error ? last : new Error('No place to keep the key was found.');
   }
 
-  /** Removes the key from every store acp writes to. Returns false when none held it. */
-  async remove(provider: ApiProvider): Promise<boolean> {
-    let removed = false;
+  /**
+   * Removes the key and its settings from every store acp writes to. Says
+   * which stores held it, which could not remove it, and whether the shell
+   * still sets it (acp cannot change that).
+   */
+  async remove(provider: ApiProvider): Promise<{ removed: KeySource[]; failed: Array<{ source: KeySource; error: string }>; environment: boolean }> {
+    const removed: KeySource[] = [];
+    const failed: Array<{ source: KeySource; error: string }> = [];
+    const names = [provider.keyEnv, ...(provider.extra ?? []).map(setting => setting.env)];
     for (const backend of this.backends) {
-      for (const name of [provider.keyEnv, ...(provider.extra ?? []).map(setting => setting.env)]) {
-        if (await backend.remove(name)) removed = true;
+      try {
+        let any = false;
+        for (const name of names) if (await backend.remove(name)) any = true;
+        if (any) removed.push(backend.name);
+      } catch (error) {
+        failed.push({ source: backend.name, error: error instanceof Error ? error.message : String(error) });
       }
     }
-    return removed;
+    return { removed, failed, environment: Boolean(this.env[provider.keyEnv]) };
   }
 
   async describe(): Promise<KeyEntry[]> {
@@ -200,5 +299,9 @@ export class KeyStore {
 /** The real store: keychain first, then `<root>/.env`, then the shell's environment. */
 export function defaultKeyStore(root: string, env: NodeJS.ProcessEnv = process.env): KeyStore {
   const keychain = keychainBackend();
-  return new KeyStore({ backends: [...(keychain ? [keychain] : []), envFileBackend(path.join(root, '.env'))], env });
+  // acp's config loader copies .env into the process environment. Those
+  // copies are the file's, not the shell's: counted as the shell's, a key
+  // removed from .env would still be used until acp restarted.
+  const shell = Object.fromEntries(Object.entries(env).filter(([name]) => !copiedFromDotEnv.has(name)));
+  return new KeyStore({ backends: [...(keychain ? [keychain] : []), envFileBackend(path.join(root, '.env'))], env: shell });
 }

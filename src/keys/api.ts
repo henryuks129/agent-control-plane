@@ -107,9 +107,10 @@ export async function keysApi(method: string, parts: string[], input: Record<str
   }
   if (action === 'test') return test(provider, dataDir, deps);
   if (action === 'remove') {
-    await deps.store.remove(provider);
+    const result = await deps.store.remove(provider);
     forgetModels(dataDir, provider.id);
-    return { provider: await one(provider, dataDir, deps) };
+    if (result.failed.length) throw new KeysApiError(500, `Could not remove the ${provider.name} key from ${result.failed.map(failure => failure.source).join(' and ')}: ${result.failed.map(failure => failure.error).join('; ')}`);
+    return { provider: await one(provider, dataDir, deps), removed: result.removed, environment: result.environment };
   }
   return undefined;
 }

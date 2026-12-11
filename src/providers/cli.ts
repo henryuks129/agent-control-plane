@@ -3,7 +3,7 @@
 
 import { agentStatus, connectHint, listAgents, type AgentStatus, type CommandRunner, type InteractiveRunner } from './detect.js';
 import { renderFindings } from '../design/check.js';
-import { runAgent } from './run.js';
+import { defaultTimeoutMinutes, runAgent } from './run.js';
 import { AGENTS, agentById, signInCommand, type AgentDefinition, type AgentId } from './registry.js';
 import { estimateSize, type SizeClass, type SizeEstimate } from '../routing/size.js';
 import { loadRouting } from '../routing/tiers.js';
@@ -212,7 +212,7 @@ export async function runAgentsCommand(
       if (mode === 'ask') {
         // A question needs no tools and no worktree: acp asks the model itself.
         try {
-          const answer = await answerQuestion({ root: where.root, dataDir: where.dataDir, model, request, files }, { store: keys(), fetch: deps.fetch });
+          const answer = await answerQuestion({ root: where.root, dataDir: where.dataDir, model, request, files, timeoutMs: (timeoutMinutes ?? defaultTimeoutMinutes('ask')) * 60_000 }, { store: keys(), fetch: deps.fetch });
           return { output: [...(routeLine ? [routeLine] : []), `${apiProviderById(answer.provider)?.name ?? answer.provider} (${answer.model}):`, answer.text.trim(), '', 'Nothing was changed: this was a question.'].join('\n'), exitCode: 0 };
         } catch (error) {
           return { output: [...(routeLine ? [routeLine] : []), error instanceof Error ? error.message : String(error)].join('\n'), exitCode: 1 };

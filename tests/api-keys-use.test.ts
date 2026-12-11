@@ -18,7 +18,7 @@ import { runAgentsCommand } from '../src/providers/cli.js';
 import { createAppApi } from '../src/app/api.js';
 import type { ApiModelsResponse, KeysResponse } from '../src/app/contracts.js';
 import { startSession, type SessionDeps } from '../src/sessions/service.js';
-import { runTurn } from '../src/sessions/worker.js';
+import { readEvents, runTurn } from '../src/sessions/worker.js';
 
 const KEY = 'sk-test-0123456789abcdefTESTKEY';
 
@@ -76,7 +76,7 @@ function fakeOpencode() {
     const all = [
       JSON.stringify({ type: 'step_start', sessionID: 'ses_1', part: { type: 'step-start' } }),
       // A careless tool could print the key it was given; acp must not keep it.
-      JSON.stringify({ type: 'text', sessionID: 'ses_1', part: { type: 'text', text: `Done. ${Object.values(opts.env ?? {}).filter(value => !value.startsWith('{')).join(' ')}` } }),
+      JSON.stringify({ type: 'text', sessionID: 'ses_1', part: { type: 'text', text: `Done. authorization: "${Object.values(opts.env ?? {}).filter(value => !value.startsWith('{')).join(' ')}"` } }),
     ].join('\n') + '\n';
     opts.onStdout?.(all);
     return ok(all);
@@ -174,6 +174,8 @@ test('an OpenCode session on an API-key model gets the key in its environment an
   assert.equal(turn.env?.MOONSHOT_API_KEY, KEY);
   assert.ok(turn.env?.OPENCODE_CONFIG_CONTENT);
   assert.ok(!everything(project.dataDir).includes(KEY), 'not in the session store, logs or checkpoint');
+  const message = readEvents(project.dataDir, session.id, 0).find(event => event.kind === 'message');
+  assert.match(message?.text ?? '', /^Done\. authorization: .*redacted/, 'still read as the agent\'s message, with the key removed');
 });
 
 // ---- The web app's API ----

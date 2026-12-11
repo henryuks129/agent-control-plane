@@ -6,7 +6,7 @@
 // extra setting from its text before anyone sees it (AGENTS.md rule 11).
 
 import type { ApiProvider, AuthStyle } from './providers.js';
-import { ProviderError } from './redact.js';
+import { ProviderError, redact } from './redact.js';
 
 /** `fetch`, passed in so tests can answer without a network. */
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -40,9 +40,19 @@ function fill(address: string, provider: ApiProvider, credentials: Credentials):
 }
 
 /** The service's base address, with a local server's override applied. */
+const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+
 export function baseUrlOf(provider: ApiProvider, credentials: Credentials = {}, env: NodeJS.ProcessEnv = process.env): string {
   const override = provider.baseUrlEnv ? env[provider.baseUrlEnv]?.trim() : undefined;
-  return fill(override || provider.baseUrl, provider, credentials).replace(/\/+$/, '');
+  const address = fill(override || provider.baseUrl, provider, credentials).replace(/\/+$/, '');
+  // A key sent over plain HTTP can be read by anyone on the network. Only
+  // this computer's own loopback is exempt, where a local server listens.
+  let url: URL;
+  try { url = new URL(address); } catch { throw new ProviderError(`${provider.name}'s address is not valid: ${override ? provider.baseUrlEnv : 'its definition'}.`, secretsOf(credentials)); }
+  if (credentials.key && url.protocol === 'http:' && !LOOPBACK.test(url.hostname)) {
+    throw new ProviderError(`${provider.name} is at ${url.host} over plain HTTP, so acp will not send it a key. Use an https:// address${provider.baseUrlEnv ? ` in ${provider.baseUrlEnv}` : ''}, or remove the key for a server that needs none.`, secretsOf(credentials));
+  }
+  return address;
 }
 
 function needKey(provider: ApiProvider, credentials: Credentials): void {
@@ -79,9 +89,11 @@ async function call(provider: ApiProvider, credentials: Credentials, url: URL, i
   const text = await response.text();
   if (!response.ok) {
     const hint = response.status === 401 || response.status === 403 ? ` The key was refused; add a new one with: ${addCommand(provider)}` : '';
-    throw new ProviderError(`${provider.name} answered ${response.status}: ${text.slice(0, 500).trim()}${hint}`, secrets, response.status);
+    // Redacted before it is cut: a cut through an echoed key would leave a
+    // piece of it that no longer matches the key.
+    throw new ProviderError(`${provider.name} answered ${response.status}: ${redact(text, secrets).slice(0, 500).trim()}${hint}`, secrets, response.status);
   }
-  try { return JSON.parse(text); } catch { throw new ProviderError(`${provider.name} answered with something that is not JSON: ${text.slice(0, 200)}`, secrets, response.status); }
+  try { return JSON.parse(text); } catch { throw new ProviderError(`${provider.name} answered with something that is not JSON: ${redact(text, secrets).slice(0, 200)}`, secrets, response.status); }
 }
 
 /** The models the service offers now, by the name its chat route takes. */

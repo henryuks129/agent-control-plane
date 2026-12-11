@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Budget, ModelProfile } from './types.js';
+import { copiedFromDotEnv } from './dotenv.js';
 
 export interface Config {
   dataDir: string;
@@ -33,7 +34,7 @@ function loadDotEnv(root: string) {
     if (idx < 0) continue;
     const key = trimmed.slice(0, idx).trim();
     const value = trimmed.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '');
-    if (!process.env[key]) process.env[key] = value;
+    if (!process.env[key]) { process.env[key] = value; copiedFromDotEnv.add(key); }
   }
 }
 

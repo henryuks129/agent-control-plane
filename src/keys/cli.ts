@@ -115,12 +115,16 @@ export async function runKeysCommand(command: string, args: string[], where: { d
   if (command === 'keys:remove') {
     const provider = named ? apiProviderById(named) : undefined;
     if (!provider) return unknown(named);
-    const removed = await deps.store.remove(provider);
+    const result = await deps.store.remove(provider);
     forgetModels(where.dataDir, provider.id);
+    const where_ = (source: string) => (source === 'keychain' ? 'the system keychain' : `the ${source} file`);
+    const lines: string[] = [];
+    if (result.removed.length) lines.push(`Removed the ${provider.name} key from ${result.removed.map(where_).join(' and ')}.`);
+    for (const failure of result.failed) lines.push(`Could not remove it from ${where_(failure.source)}: ${failure.error}`);
     // A key in the shell's own environment is not acp's to remove.
-    const still = await deps.store.find(provider.keyEnv);
-    const tail = still?.source === 'environment' ? ` ${provider.keyEnv} is still set in your shell, so acp will keep using it until you unset it.` : '';
-    return { output: `${removed ? `Removed the ${provider.name} key.` : `No ${provider.name} key was saved.`}${tail}`, exitCode: 0 };
+    if (result.environment) lines.push(`${provider.keyEnv} is still set in your shell, so acp will keep using it until you unset it.`);
+    if (!lines.length) lines.push(`No ${provider.name} key was saved.`);
+    return { output: lines.join('\n'), exitCode: result.failed.length ? 1 : 0 };
   }
   if (command === 'keys:test') {
     if (!named) return test(undefined, deps);

@@ -90,11 +90,25 @@ own environment, for that run.
 
 ### Routing
 
-Add API-key models to `.acp/routing.json` with the agent `api`:
+Add API-key models to `.acp/routing.json` with the agent `api`. The
+`models` list there replaces the built-in one, so list a model for every
+tier your tasks use, not only the new one. Medium tasks use the `standard`
+tier (then `strong`); large ones use `strong` (then `standard`):
 
 ```json
-{ "models": [{ "agent": "api", "model": "nvidia/meta/llama-4-maverick-17b-128e-instruct", "tier": "small" }] }
+{
+  "models": [
+    { "agent": "api", "model": "nvidia/meta/llama-4-maverick-17b-128e-instruct", "tier": "small" },
+    { "agent": "claude", "model": "sonnet", "tier": "standard" },
+    { "agent": "codex", "model": "gpt-6.1-sol", "tier": "standard" },
+    { "agent": "claude", "model": "opus", "tier": "strong" },
+    { "agent": "codex", "model": "gpt-6-astra", "tier": "strong" }
+  ]
+}
 ```
+
+The built-in list is in `src/routing/tiers.ts`, if you want to copy it
+and add to it.
 
 Routing skips a model whose key is not saved, and an edit when OpenCode is
 not ready. `acp run --why "<request>"` shows the choice and what was passed

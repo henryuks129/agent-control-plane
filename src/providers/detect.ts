@@ -31,6 +31,8 @@ export type CommandRunner = (
     input?: string;
     /** Called with each piece of standard output as it arrives, for callers that show progress somewhere other than this terminal. */
     onStdout?: (chunk: string) => void;
+    /** The same for standard error. */
+    onStderr?: (chunk: string) => void;
     /**
      * Variables added to the program's environment, for this program only.
      * How an API key reaches OpenCode: never as an argument, which the
@@ -122,7 +124,8 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
     // Decoded as a stream, so a character split across two pieces arrives whole.
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', chunk => { stdout += chunk; if (options.stream) process.stdout.write(chunk); options.onStdout?.(String(chunk)); });
-    child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); });
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); options.onStderr?.(String(chunk)); });
     child.on('error', error => finish({ code: null, stdout, stderr: String(error), missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
   });

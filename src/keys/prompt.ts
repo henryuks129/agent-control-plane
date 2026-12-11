@@ -6,6 +6,9 @@
 // (Cloudflare asks for an account ID after the key), and whether it ended.
 let leftover = '';
 let ended = false;
+// A line that ended in "\r" may have its "\n" in the next piece of input;
+// that "\n" belongs to the line already read, not to an empty answer.
+let afterCR = false;
 
 export function readSecret(prompt: string, input: NodeJS.ReadStream = process.stdin, output: NodeJS.WriteStream = process.stderr): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -30,8 +33,12 @@ export function readSecret(prompt: string, input: NodeJS.ReadStream = process.st
       let index = 0;
       for (const char of text) {
         index += char.length;
+        const skip = afterCR && char === '\n';
+        afterCR = false;
+        if (skip) continue;
         if (char === '\n' || char === '\r') {
-          if (!tty) leftover = text.slice(index).replace(/^\n/, '');
+          afterCR = char === '\r';
+          if (!tty) leftover = text.slice(index);
           return finish(value);
         }
         if (char === '\u0003') return finish('', new Error('Cancelled.')); // Ctrl-C in raw mode

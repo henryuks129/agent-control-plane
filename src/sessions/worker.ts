@@ -17,7 +17,7 @@ import type { CommandRunner } from '../providers/detect.js';
 import { defaultKeyStore, type KeyStore } from '../keys/store.js';
 import { redact } from '../keys/redact.js';
 import { agentById } from '../providers/registry.js';
-import { apiModelEnv, composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
+import { apiModelLaunch, composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
 import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
@@ -188,8 +188,13 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // The key goes only into this turn's environment; the session's record,
   // log and checkpoint hold the model's name and nothing else. Should the
   // agent print the key, it is removed before any line is kept.
-  const env = await apiModelEnv(session.agent, session.model, () => deps.keys ?? defaultKeyStore(session.project));
-  const secrets = env ? Object.entries(env).filter(([name]) => name !== 'OPENCODE_CONFIG_CONTENT').map(([, value]) => value) : [];
+  const api = await apiModelLaunch(session.agent, session.model, () => deps.keys ?? defaultKeyStore(session.project), async () => {
+    const version = await deps.run(agent.binary, agent.versionArgs);
+    return /\d+\.\d+\.\d+/.exec(`${version.stdout}${version.stderr}`)?.[0];
+  });
+  const secrets = api?.secrets ?? [];
+  // Parsed first and redacted after, so removing a key never breaks a line's JSON.
+  const clean = (text: string | undefined) => (text === undefined || !secrets.length ? text : redact(text, secrets));
 
   let reported = session.agentSessionId;
   let lastMessage = '';
@@ -200,7 +205,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // marked as needing the person instead of staying "working".
   let readFailure: { error: unknown } | undefined;
   const read = (line: string) => {
-    for (const event of readAgentEvents(session.agent, secrets.length ? redact(line, secrets) : line)) {
+    for (const found of readAgentEvents(session.agent, line)) {
+      const event = { ...found, text: clean(found.text) };
       // Claude Code's ID is the one ACP chose; it is recorded only once a turn
       // has gone through (below), even though its first event repeats it.
       if (event.sessionId && session.agent !== 'claude' && event.sessionId !== reported && store.turnOpen(session.id, n)) {
@@ -228,8 +234,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
   if (!store.turnOpen(session.id, n)) return;
 
-  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
-    ...(env ? { env } : {}),
+  const result = await deps.run(agent.binary, [...(api?.args ?? []), ...sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn })], {
+    ...(api ? { env: api.env } : {}),
     cwd: session.worktree,
     timeoutMs: minutes * 60_000,
     input: prompt,

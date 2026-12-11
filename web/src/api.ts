@@ -75,7 +75,7 @@ export const api = {
   /** The key is sent once and never comes back. */
   saveKey: (id: string, request: SaveKeyRequest) => post<KeyTestResponse>(`/keys/${enc(id)}`, request),
   testKey: (id: string) => post<KeyTestResponse>(`/keys/${enc(id)}/test`),
-  removeKey: (id: string) => post<{ provider: KeyInfo }>(`/keys/${enc(id)}/remove`),
+  removeKey: (id: string) => post<{ provider: KeyInfo; removed: string[]; environment: boolean }>(`/keys/${enc(id)}/remove`),
   apiModels: (refresh = false) => call<ApiModelsResponse>(`/models${refresh ? '?refresh=1' : ''}`),
   projects: () => call<{ projects: ProjectEntry[] }>('/projects'),
   addProject: (path: string) => post<ProjectEntry>('/projects', { path }),

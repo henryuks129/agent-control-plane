@@ -25,3 +25,25 @@ export class ProviderError extends Error {
     this.name = 'ProviderError';
   }
 }
+
+/**
+ * Writes output a line at a time with the secrets removed. A key never holds
+ * a line break, so a key split across two pieces of output is always whole
+ * within its line by the time the line is written.
+ */
+export function lineRedactor(secrets: Array<string | undefined>, write: (text: string) => void): { write(chunk: string): void; end(): void } {
+  let pending = '';
+  return {
+    write(chunk) {
+      pending += chunk;
+      const end = pending.lastIndexOf('\n');
+      if (end < 0) return;
+      write(redact(pending.slice(0, end + 1), secrets));
+      pending = pending.slice(end + 1);
+    },
+    end() {
+      if (pending) write(redact(pending, secrets));
+      pending = '';
+    },
+  };
+}

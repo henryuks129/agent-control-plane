@@ -20,7 +20,7 @@ import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { opencodeLaunch } from '../keys/opencode.js';
 import { defaultKeyStore, type KeyStore } from '../keys/store.js';
-import { redact } from '../keys/redact.js';
+import { lineRedactor, redact } from '../keys/redact.js';
 import { agentStatus, type CommandRunner } from './detect.js';
 import { AGENTS, agentById, checkModelName, signInCommand, type RunMode } from './registry.js';
 
@@ -95,10 +95,26 @@ async function changedFiles(worktree: string): Promise<string[]> {
   return stdout.split('\n').filter(Boolean).map(line => line.slice(3)).sort();
 }
 
-/** The variables a tool needs for one of acp's API-key models, or none. Throws when its key is missing. */
-export async function apiModelEnv(agentId: string, model: string | undefined, keys: () => KeyStore): Promise<Record<string, string> | undefined> {
-  if (!agentById(agentId)?.apiModels) return undefined;
-  return (await opencodeLaunch(model, keys()))?.env;
+export interface ApiModelLaunch {
+  /** Variables for the tool's environment, this run only. */
+  env: Record<string, string>;
+  /** Arguments to put before the run's own. */
+  args: string[];
+  /** The values to remove from anything acp shows or keeps. */
+  secrets: string[];
+}
+
+/** What a tool needs for one of acp's API-key models, or undefined for any other model. Throws when its key is missing. */
+export async function apiModelLaunch(agentId: string, model: string | undefined, keys: () => KeyStore, version: () => Promise<string | undefined>): Promise<ApiModelLaunch | undefined> {
+  const agent = agentById(agentId);
+  if (!agent?.apiModels) return undefined;
+  const launch = await opencodeLaunch(model, keys());
+  if (!launch) return undefined;
+  return {
+    env: launch.env,
+    args: agent.apiModelArgs?.(await version()) ?? [],
+    secrets: Object.entries(launch.env).filter(([name]) => name !== 'OPENCODE_CONFIG_CONTENT').map(([, value]) => value),
+  };
 }
 
 export async function runAgent(input: RunInput, deps: { run: CommandRunner; keys?: KeyStore }): Promise<RunResult> {
@@ -121,7 +137,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner; keys
   if (status.cannotStart) throw new Error(`${agent.name} cannot be started: ${status.cannotStart}`);
   if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
   // Read before the worktree is made, so a missing key leaves nothing behind.
-  const env = await apiModelEnv(agent.id, input.model, () => deps.keys ?? defaultKeyStore(input.root));
+  const api = await apiModelLaunch(agent.id, input.model, () => deps.keys ?? defaultKeyStore(input.root), async () => status.version);
 
   const worktree = await new GitManager(input.root, input.worktreeDir).ensureWorktree(input.runId);
 
@@ -154,13 +170,19 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner; keys
   let result;
   try {
     if (requestFile) await writeFile(requestFile, prompt, { mode: 0o600 });
-    result = await deps.run(agent.binary, agent.runArgs(input.mode, worktree, input.model, requestFile), {
+    // A run that holds a key is shown a line at a time with the key removed,
+    // so the key never reaches the terminal or a log the output goes to.
+    const out = api ? lineRedactor(api.secrets, text => process.stdout.write(text)) : undefined;
+    const err = api ? lineRedactor(api.secrets, text => process.stderr.write(text)) : undefined;
+    result = await deps.run(agent.binary, [...(api?.args ?? []), ...agent.runArgs(input.mode, worktree, input.model, requestFile)], {
       cwd: worktree,
-      stream: true, // show the agent's progress as it happens
+      stream: !api, // show the agent's progress as it happens
       timeoutMs: minutes * 60_000,
       input: requestFile ? undefined : agent.encodeInput ? agent.encodeInput(prompt) : prompt,
-      ...(env ? { env } : {}),
+      ...(api ? { env: api.env, onStdout: out!.write, onStderr: err!.write } : {}),
     });
+    out?.end();
+    err?.end();
   } finally {
     if (requestDir) await rm(requestDir, { recursive: true, force: true });
   }
@@ -191,7 +213,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner; keys
     exitCode: result.code,
     stoppedAfterMinutes: result.timedOut ? minutes : undefined,
     // A key passed in the environment is removed, should the agent print it.
-    output: env ? redact(result.stdout, Object.entries(env).filter(([name]) => name !== 'OPENCODE_CONFIG_CONTENT').map(([, value]) => value)) : result.stdout,
+    output: api ? redact(result.stdout, api.secrets) : result.stdout,
     changed,
     skills: attached,
     // Checked whether or not skills were attached: a project may turn the
