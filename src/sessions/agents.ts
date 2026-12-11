@@ -85,7 +85,8 @@ function parse(line: string): Record<string, any> | undefined {
 export function commandProgram(command: string): string {
   // Shell parsing would be needed to distinguish quoted assignment values from programs.
   // A conservative label keeps every assignment's value out of persisted events.
-  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command.trim()) && /["']/.test(command)) return '$ command …';
+  // Quotes, escapes and substitutions all let a value hold spaces, so any of them means the safe label.
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(command.trim()) && /["'\\`$]/.test(command)) return '$ command …';
   const word = command.trim().split(/\s+/).find(part => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(part)) ?? '';
   const name = word.split('/').pop() ?? '';
   return `$ ${/^[\w.+-]+$/.test(name) ? name : 'command'} …`;

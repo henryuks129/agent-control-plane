@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
+import { pathToFileURL } from 'node:url';
 import { createAppApi } from '../src/app/api.js';
 import type { AgentsResponse, Attachment, Capabilities, Changes, FolderListing, MemoryResponse, Overview, ProjectEntry, ResolvedMemory, Review, RunEvent, SlashEntry, ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
@@ -673,13 +674,13 @@ test('the folder acp ui started in is the current project, and more Git folders 
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-plain-'));
   await withApp(project, fakeDeps(fakeAgents()), async base => {
     const { projects } = await get<{ projects: ProjectEntry[] }>(base, '/api/app/projects');
-    assert.deepEqual(projects.map(entry => [entry.root, entry.current]), [[fs.realpathSync(project.root), true]]);
+    assert.deepEqual(projects.map(entry => [entry.root, entry.current]), [[fs.realpathSync.native(project.root), true]]);
 
     // A subfolder registers the repository it belongs to.
     const added = await post(base, '/api/app/projects', { path: path.join(other.root, 'packages') });
     assert.equal(added.status, 201);
     const entry = await added.json() as ProjectEntry;
-    assert.equal(entry.root, fs.realpathSync(other.root));
+    assert.equal(entry.root, fs.realpathSync.native(other.root));
     assert.equal(entry.current, false);
     assert.equal((await post(base, '/api/app/projects', { path: other.root })).status, 409, 'once only');
 
@@ -704,7 +705,7 @@ test('threads, overview and memory follow the chosen project', async () => {
   await withApp(project, fakeDeps(run), async base => {
     const entry = await (await post(base, '/api/app/projects', { path: other.root })).json() as ProjectEntry;
     const q = `?project=${entry.id}`;
-    assert.equal((await get<Overview>(base, `/api/app/overview${q}`)).project.root, fs.realpathSync(other.root));
+    assert.equal((await get<Overview>(base, `/api/app/overview${q}`)).project.root, fs.realpathSync.native(other.root));
     assert.match((await get<MemoryResponse>(base, `/api/app/memory${q}`)).knowledge, /Other\./);
     const thread = await (await post(base, `/api/app/threads${q}`, { agent: 'codex', request: 'Hi there' })).json() as ThreadSummary;
     assert.deepEqual((await get<{ threads: ThreadSummary[] }>(base, `/api/app/threads${q}`)).threads.map(item => item.id), [thread.id]);
@@ -718,12 +719,12 @@ test('a project can be cloned from a Git address into a folder you choose', asyn
   const source = tempProject();
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-clones-'));
   await withApp(project, fakeDeps(fakeAgents()), async base => {
-    const cloned = await post(base, '/api/app/projects/clone', { url: `file://${source.root}`, parent });
+    const cloned = await post(base, '/api/app/projects/clone', { url: pathToFileURL(source.root).href, parent });
     assert.equal(cloned.status, 201);
     const entry = await cloned.json() as ProjectEntry;
-    assert.equal(entry.root, fs.realpathSync(path.join(parent, path.basename(source.root))));
+    assert.equal(entry.root, fs.realpathSync.native(path.join(parent, path.basename(source.root))));
     assert.ok(fs.existsSync(path.join(entry.root, 'README.md')));
-    assert.equal((await post(base, '/api/app/projects/clone', { url: `file://${source.root}`, parent })).status, 409, 'the folder is taken');
+    assert.equal((await post(base, '/api/app/projects/clone', { url: pathToFileURL(source.root).href, parent })).status, 409, 'the folder is taken');
     for (const url of ['--upload-pack=touch /tmp/x', 'ext::sh -c touch% /tmp/x', '/just/a/path']) {
       assert.equal((await post(base, '/api/app/projects/clone', { url, parent })).status, 400, url);
     }
@@ -870,7 +871,8 @@ test('git settings that rewrite whitespace cannot change what approval writes', 
     });
 });
 
-test('approval applies a change of file mode, and an interrupted one is settled by the mode actually on disk', async () => {
+// Only where Git tracks the executable bit: with core.fileMode=false (Windows) a mode change is no change at all.
+test('approval applies a change of file mode, and an interrupted one is settled by the mode actually on disk', { skip: process.platform === 'win32' }, async () => {
   await threadThatEdits(
     project => fs.writeFileSync(path.join(project.root, 'run.sh'), 'echo hi\n'),
     cwd => fs.chmodSync(path.join(cwd, 'run.sh'), 0o755),
@@ -884,6 +886,24 @@ test('approval applies a change of file mode, and an interrupted one is settled 
       assert.equal((await approve(base, id)).status, 200);
       assert.equal(fs.statSync(path.join(project.root, 'run.sh')).mode & 0o111, 0o111);
     });
+});
+
+// The CLI and other processes send follow-ups through the same service call,
+// so an approval blocks them by what it records in the data folder.
+test('a follow-up from another process is refused while an approval is applying or recorded', async () => {
+  const { sendFollowUp } = await import('../src/sessions/service.js');
+  const { project, run, deps } = editingProject();
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const where = { root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir };
+    const { markApplying } = await import('../src/app/api.js');
+    const release = markApplying(project.dataDir, thread.id);
+    try { await assert.rejects(sendFollowUp(where, thread.id, 'More', deps), /being applied/); }
+    finally { release(); }
+    await beginApproval(base, project, thread.id);
+    await assert.rejects(sendFollowUp(where, thread.id, 'More', deps), /closed/);
+  });
 });
 
 test('an approval in progress is reported as in progress, not settled underneath it', async () => {
@@ -1313,6 +1333,15 @@ test('tool step labels never log a search pattern or a quoted shell assignment',
   assert.equal(commandProgram('TOKEN="some secret" gh api user'), '$ command …');
 });
 
+test('an assignment the label cannot split safely never shows its value', async () => {
+  const { commandProgram } = await import('../src/sessions/agents.js');
+  const secret = 'SYNTHETIC_SECRET';
+  for (const command of [`AUTH=Bearer\\ ${secret} curl`, `AUTH=$(echo ${secret}) curl`, `AUTH=\`${secret}\` curl`, `A=1 B=x\\ ${secret} curl`]) {
+    assert.equal(commandProgram(command), '$ command …', command);
+  }
+  assert.equal(commandProgram('NODE_ENV=test npm test'), '$ npm …', 'plain assignments still name the program');
+});
+
 
 test('a review refuses paths that cannot round-trip through its UTF-8 wire format', async t => {
   if (process.platform === 'win32') return t.skip('Windows file names use Unicode paths');
@@ -1402,7 +1431,8 @@ test('approval refuses an independently committed mode change before writing', {
 test('recorded recovery settles before inspecting an invalid worktree', async()=>{
  const {project,run,deps}=editingProject();
  await withApp(project,deps,async base=>{const thread=await(await post(base,'/api/app/threads',{agent:'codex',request:'edit',mode:'edit'})).json() as ThreadSummary;await runTurn({dataDir:project.dataDir},thread.id,{run});await beginApproval(base,project,thread.id);
- const detail=await get<ThreadDetail>(base,'/api/app/threads/'+thread.id);fs.writeFileSync(path.join(detail.worktree,'.git'),'gitdir: /missing-acp-test-git-directory');
+ const detail=await get<ThreadDetail>(base,'/api/app/threads/'+thread.id);// Removed first: Windows refuses to overwrite Git's hidden .git file.
+ const dotGit=path.join(detail.worktree,'.git');fs.rmSync(dotGit,{force:true});fs.writeFileSync(dotGit,'gitdir: /missing-acp-test-git-directory');
  await fetch(base+'/api/app/threads/'+thread.id+'/review');const {DecisionStore}=await import('../src/app/decisions.js');const store=new DecisionStore(project.dataDir);try{assert.equal(store.pending(thread.id),null);}finally{store.close();}
  });
 });
