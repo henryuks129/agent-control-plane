@@ -417,3 +417,17 @@ export interface ApiModelsResponse {
   /** Services whose list could not be fetched, and why (redacted). */
   errors: Array<{ provider: string; error: string }>;
 }
+
+// ---- Chats imported from the agents (src/chats/) ----
+
+export type { ChatAgent, ChatSummary, ChatMessage, ChatDetail, ChatHit, MessageRole, MessageKind } from '../chats/types.js';
+
+export interface ChatsResponse { chats: import('../chats/types.js').ChatSummary[] }
+export interface ChatSearchResponse { hits: import('../chats/types.js').ChatHit[] }
+/** `ids` are chat ids from the list, or `'all'`. */
+export interface ImportChatsRequest { ids: string[] | 'all' }
+export interface ImportChatsResponse {
+  imported: import('../chats/types.js').ChatSummary[];
+  /** Chats that could not be read; the others were imported. */
+  failed: Array<{ id: string; title: string; error: string }>;
+}

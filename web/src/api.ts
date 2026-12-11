@@ -6,6 +6,7 @@ import type {
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
   ApiModelsResponse, KeysResponse, KeyInfo, KeyTestResponse, SaveKeyRequest,
+  ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
 } from '../../src/app/contracts';
 
 export type * from '../../src/app/contracts';
@@ -77,6 +78,10 @@ export const api = {
   testKey: (id: string) => post<KeyTestResponse>(`/keys/${enc(id)}/test`),
   removeKey: (id: string) => post<{ provider: KeyInfo; removed: string[]; environment: boolean }>(`/keys/${enc(id)}/remove`),
   apiModels: (refresh = false) => call<ApiModelsResponse>(`/models${refresh ? '?refresh=1' : ''}`),
+  chats: () => call<ChatsResponse>('/chats'),
+  chat: (id: string) => call<ChatDetail>(`/chats/${enc(id)}`),
+  searchChats: (query: string) => call<ChatSearchResponse>(`/chats?q=${enc(query)}`),
+  importChats: (ids: string[] | 'all') => post<ImportChatsResponse>('/chats/import', { ids }),
   projects: () => call<{ projects: ProjectEntry[] }>('/projects'),
   addProject: (path: string) => post<ProjectEntry>('/projects', { path }),
   cloneProject: (url: string, parent: string) => post<ProjectEntry>('/projects/clone', { url, parent }),

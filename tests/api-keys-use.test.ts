@@ -182,7 +182,7 @@ test('an OpenCode session on an API-key model gets the key in its environment an
 
 async function withApp(project: ReturnType<typeof tempProject>, keys: { store: KeyStore; fetch: FetchLike }, use: (base: string) => Promise<void>) {
   const deps: SessionDeps = { run: fakeOpencode().run, startWorker: () => 1, stopProcess: () => {}, isAlive: () => false };
-  const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, deps, new Set(), keys);
+  const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, deps, new Set(), undefined, keys);
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
