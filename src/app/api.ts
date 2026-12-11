@@ -31,6 +31,10 @@
 //   GET  /memory                       the layers and their files
 //   GET  /memory/resolve?file=…        what a task on that file would receive
 //   GET  /slash                        the `/` menu
+//   GET  /chats                        Claude Code and Codex chats found for this project, imported or not
+//   GET  /chats?q=…                    search imported chats
+//   GET  /chats/:id                    one imported chat with its messages
+//   POST /chats/import                 import chats: ImportChatsRequest (secrets removed first)
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -60,8 +64,10 @@ import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
+  type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
 } from './contracts.js';
 import { markApplying, withDecisions } from './decisions.js';
+import { findChats, forgetChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
 
 export { markApplying };
 
@@ -189,6 +195,7 @@ const AGENTS_FRESH_MS = 60_000;
  */
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
 interface Shared {
+  chats: ChatDeps;
   statuses(refresh: boolean): Promise<AgentStatus[]>;
   checkedAt(): number;
   trusted: Set<string>;
@@ -197,6 +204,7 @@ interface Shared {
 /** The routes of one project: `where.root` is that project's folder. */
 function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   const { statuses, trusted } = shared;
+  const chatWhere = { root: where.root, dataDir: where.dataDir };
   // Approvals write into the person's project, one at a time.
   let approvals: Promise<unknown> = Promise.resolve();
 
@@ -502,6 +510,16 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         if (area === 'capabilities' && !ref) return json(response, 200, await capabilities()), true;
         if (area === 'folders' && !ref) return json(response, 200, await projectFolders(url.searchParams.get('path') ?? '')), true;
         if (area === 'slash' && !ref) return json(response, 200, { entries: slashEntries(where.root).map((entry): SlashEntry => ({ ...entry, source: entry.source ?? null })) }), true;
+        if (area === 'chats' && !ref) {
+          const query = url.searchParams.get('q');
+          if (query !== null) return json(response, 200, { hits: searchChats(chatWhere, query) } satisfies ChatSearchResponse), true;
+          return json(response, 200, { chats: await findChats(chatWhere, shared.chats) } satisfies ChatsResponse), true;
+        }
+        if (area === 'chats' && ref && !action) {
+          const detail = showChat(chatWhere, ref);
+          if (!detail) throw new HttpError(404, `${ref} is not an imported chat. Import it first`);
+          return json(response, 200, detail satisfies ChatDetail), true;
+        }
         if (area === 'threads' && !ref) {
           const sessions = (await listSessions(where, deps)).reverse();
           const threads = withDecisions(where.dataDir, store => sessions.map(session => toSummary(session, store.get(session.id))));
@@ -538,6 +556,11 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           const agent = agentById(ref);
           if (!agent) throw new HttpError(404, `Unknown agent "${ref}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
           return json(response, 200, { command: `acp connect ${agent.id}`, steps: agent.signInSteps ?? null } satisfies ConnectResponse), true;
+        }
+        if (area === 'chats' && ref === 'import' && !action) {
+          const ids = input.ids;
+          if (ids !== 'all' && !(Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string'))) throw new HttpError(400, 'ids must be a list of chat ids, or "all"');
+          return json(response, 200, await importChats(chatWhere, ids as ImportChatsRequest['ids'], shared.chats) satisfies ImportChatsResponse), true;
         }
         if (area === 'usage' && ref === 'refresh') {
           await refreshUsage({ dataDir: where.dataDir }, { rpc: rpcSession, now: () => new Date() });
@@ -602,11 +625,12 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
  * handler of the project named by `?project=<id>`, or of the folder `acp ui`
  * started in when none is named.
  */
-export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set()) {
+export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
   // Requests are answered on one thread: never wait long for a session lock.
   const where: AppWhere = { busyMs: SERVER_BUSY_MS, ...given };
   let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
   const shared: Shared = {
+    chats,
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
@@ -704,6 +728,9 @@ export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<st
           const entry = (await projects()).find(candidate => candidate.id === ref);
           if (!entry) throw new HttpError(404, 'No such project on the list');
           if (entry.current) throw new HttpError(400, 'The folder acp ui runs in stays on the list');
+          // Imported chats leave with the project: kept, they would show in a different repository added later at this folder.
+          // Dropped first, so if that fails the project stays on the list and removing it can be tried again.
+          forgetChats({ root: entry.root, dataDir: where.dataDir });
           withRegistry(where.dataDir, registry => registry.remove(ref));
           return json(response, 200, { projects: await projects() }), true;
         }
