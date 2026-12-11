@@ -93,8 +93,8 @@ acp start
 
 acp prints the address it listens on, `http://127.0.0.1:4317` unless you
 change it. Open it in your browser. If the page asks for an access token,
-copy it from the `api-token` file in acp's data folder (`.data/` in that
-project). `acp doctor` shows the settings in use, such as the data folder
+use `ACP_API_TOKEN` if you set it; otherwise copy it from the `api-token`
+file in acp's data folder (`.data/` in that project). `acp doctor` shows the settings in use, such as the data folder
 and host.
 
 To run it in Docker instead, see [docs/guides/docker.md](docs/guides/docker.md):
@@ -128,7 +128,7 @@ Everyday commands are one word after `acp`; `acp help` lists them all.
 |---|---|
 | `acp agents` | Each agent: installed, signed in, its models, what to fix |
 | `acp connect <agent> [--again]` | Open the agent's own sign-in and check its connection |
-| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree. Agents with no read-only mode (Antigravity CLI, Amp, Grok Build, Cline CLI, Goose) need `--edit` |
+| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree. Agents with no read-only mode (Antigravity CLI, Amp, Cline CLI, Goose) need `--edit`. acp cannot start Grok Build yet, with or without it |
 | `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
 | `acp sessions` / `acp send` / `acp follow` / `acp stop` | List sessions, send a follow-up in the same conversation, stream a session's output, stop one (its worktree is kept) |
 | `acp usage` | How much of each agent's plan is left |
