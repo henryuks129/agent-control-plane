@@ -79,8 +79,24 @@ fixed by default:
   `.data/acp.sqlite` still holds what they saved. Those checkpoints were
   not scanned and can hold secrets. Upgrading does not delete them, and
   `acp purge-legacy-auth` removes only the old sign-in data. The same file
-  holds current sessions, so do not delete it; delete that table's rows,
-  and any copies of the file, once you no longer need the old tasks.
+  holds current sessions, so do not delete it. Deleting rows is not enough
+  either: SQLite can keep deleted content in free pages and in the
+  write-ahead log. Once you no longer need the old tasks, stop every acp
+  that uses this data folder and run:
+
+  ```bash
+  sqlite3 .data/acp.sqlite "PRAGMA secure_delete = ON;
+    DROP TABLE IF EXISTS checkpoints; DROP TABLE IF EXISTS tasks;
+    DROP TABLE IF EXISTS agent_runs; DROP TABLE IF EXISTS review_findings;
+    PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"
+  ```
+
+  These tables belong only to the removed engine; current acp does not use
+  them. `VACUUM` rewrites the file without the freed pages, and the
+  checkpoints empty the write-ahead log. It worked if the output ends with
+  two `0|0|0` lines; anything else means an acp or another reader still
+  has the file open. Backups and other copies of the file still hold the old
+  data until you delete them.
 - **Local files use the default permissions.** On a shared server, make
   `.data/` and the worktrees folder private to the user (`chmod 700`).
 - **Imported skills can carry scripts.** The import names them. A person
