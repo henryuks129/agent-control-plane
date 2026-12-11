@@ -76,14 +76,23 @@ fixed by default:
 - **Agent output is stored as is.** Session logs in `.data/sessions/` and
   the session checkpoint's last message are not scanned and can hold
   whatever an agent printed, secrets included.
-- **Old task checkpoints stay on disk after upgrading.** The task engine is
-  removed, but if an earlier version ran tasks, the `checkpoints` table in
-  `acp.sqlite` in acp's data folder still holds what they saved. Those checkpoints were
-  not scanned and can hold secrets. Upgrading does not delete them, and
-  `acp purge-legacy-auth` removes only the old sign-in data. The same file
-  holds current sessions, so do not delete it. Deleting rows is not enough
-  either: SQLite can keep deleted content in free pages and in the
-  write-ahead log. Once you no longer need the old tasks:
+- **Old task output stays on disk after upgrading.** The task engine is
+  removed, but if an earlier version ran tasks, two kinds of its output
+  remain, and neither was scanned for secrets:
+  - **Files.** Each agent's full response (`<node>.md`) and each patch it
+    extracted (`.patch`), under `artifacts/` in acp's data folder, or in the
+    folder `ACP_ARTIFACTS_DIR` named if you set it. Current acp does not use
+    that folder. Once you no longer need the old tasks, look through it and
+    delete it, including any copy at a path you set earlier.
+  - **Database rows.** `acp.sqlite` in acp's data folder keeps the engine's
+    tables: task checkpoints, agent runs, review findings, and the lessons
+    and learning records that copied their evidence and reasoning.
+    Upgrading does not delete them, and `acp purge-legacy-auth` removes only
+    the old sign-in data. The same file holds current sessions and chats,
+    so do not delete it. Deleting rows is not enough either: SQLite can
+    keep deleted content in free pages and in the write-ahead log.
+
+  To clean the database once you no longer need the old tasks:
 
   1. Find the data folder: run `acp doctor` from the folder you start acp
      in and read `dataDir` (it is `.data/` there unless `ACP_DATA_DIR` says
@@ -94,26 +103,37 @@ fixed by default:
 
   ```bash
   sqlite3 .data/acp.sqlite "PRAGMA secure_delete = ON;
-    DROP TABLE IF EXISTS checkpoints; DROP TABLE IF EXISTS tasks;
+    DROP TABLE IF EXISTS tasks; DROP TABLE IF EXISTS checkpoints;
+    DROP TABLE IF EXISTS lessons; DROP TABLE IF EXISTS artifacts;
     DROP TABLE IF EXISTS agent_runs; DROP TABLE IF EXISTS review_findings;
+    DROP TABLE IF EXISTS learning_iterations;
+    DROP TABLE IF EXISTS upgrade_iterations;
+    DROP TABLE IF EXISTS model_health;
+    DROP TABLE IF EXISTS patch_lifecycle; DROP TABLE IF EXISTS projects;
+    DROP TABLE IF EXISTS project_settings;
+    DROP TABLE IF EXISTS organizations; DROP TABLE IF EXISTS memberships;
+    DROP TABLE IF EXISTS audit_events; DROP TABLE IF EXISTS usage_records;
+    DROP TABLE IF EXISTS queue_jobs;
     PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"
   ```
 
-  These tables belong only to the removed engine; current acp does not use
+  These tables belong only to the removed engine; current acp uses none of
   them. `VACUUM` rewrites the file without the freed pages, and the
   checkpoints empty the write-ahead log. It worked if each of the last two
   lines starts with `0` and its other two numbers are equal: `0|0|0` when
-  the file uses a write-ahead log, `0|-1|-1` when it does not. A first
-  number of `1`, or two different numbers after it, means an acp or
-  another reader still has the file open: stop it and run the command
-  again. Backups and other copies of the file still hold the old
-  data until you delete them.
+  the file uses a write-ahead log, `0|-1|-1` when it does not. Any other
+  result, or an error, means the cleanup is not finished: an acp or another
+  reader may still have the file open, or the disk may be too full for
+  `VACUUM`. Fix that and run the command again before you start acp.
+  Backups and other copies of the file still hold the old data until you
+  delete them.
 
   If you run acp with Docker Compose, its data is in the `acp-data` volume
   at `/var/lib/acp`, not on your computer, so `acp doctor` and `.data/` on
   your computer say nothing about it. The image has no `sqlite3`, so the
-  same cleanup runs with Node inside a one-off container. From the
-  repository folder:
+  same cleanup runs with Node inside a one-off container, which exits with
+  an error unless both checkpoints succeed. acp starts again only then.
+  From the repository folder:
 
   ```bash
   docker compose stop acp
@@ -122,13 +142,22 @@ fixed by default:
     const file = '/var/lib/acp/acp.sqlite';
     if (!fs.existsSync(file)) throw new Error('No database at ' + file);
     const db = new DatabaseSync(file);
-    db.exec('PRAGMA secure_delete = ON; DROP TABLE IF EXISTS checkpoints; DROP TABLE IF EXISTS tasks; DROP TABLE IF EXISTS agent_runs; DROP TABLE IF EXISTS review_findings;');
-    const checkpoint = () => Object.values(db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()).join('|');
-    console.log(checkpoint()); db.exec('VACUUM'); console.log(checkpoint());"
-  docker compose start acp
+    db.exec('PRAGMA secure_delete = ON;');
+    for (const table of ['tasks', 'checkpoints', 'lessons', 'artifacts', 'agent_runs', 'review_findings', 'learning_iterations', 'upgrade_iterations', 'model_health', 'patch_lifecycle', 'projects', 'project_settings', 'organizations', 'memberships', 'audit_events', 'usage_records', 'queue_jobs']) db.exec('DROP TABLE IF EXISTS ' + table);
+    const checkpoint = () => {
+      const r = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      if (r.busy !== 0 || r.log !== r.checkpointed) throw new Error('Something still has the database open; stop it and run this again.');
+    };
+    checkpoint(); db.exec('VACUUM'); checkpoint(); db.close();
+    if (fs.existsSync('/var/lib/acp/artifacts')) console.log('Old task files remain in /var/lib/acp/artifacts.');
+    console.log('Old task records removed.');" && docker compose start acp
   ```
 
-  Read the two lines it prints the same way as above.
+  If it prints an error, acp stays stopped: fix the cause and run the
+  `docker compose run` line again. To delete the old task files in the
+  volume, run
+  `docker compose run --rm --no-deps acp rm -rf /var/lib/acp/artifacts`
+  while acp is stopped.
 - **Local files use the default permissions.** On a shared server, make
   `.data/` and the worktrees folder private to the user (`chmod 700`).
 - **Imported skills can carry scripts.** The import names them. A person
