@@ -90,11 +90,14 @@ fixed by default:
   - **Worktrees.** An approved patch was applied to its task's worktree, in
     the worktrees folder (`worktrees/` in the folder you started acp from,
     unless `ACP_WORKTREE_DIR` says otherwise), on a branch named after the
-    task, such as `acp/TASK-0001`. `acp runs` lists these next to current
-    runs; current sessions are the `acp/session-…` ones. Keep any you still
-    need. Remove an old task's worktree and branch with
-    `acp remove <name>` (add `--force` once you have checked it holds
-    nothing you want).
+    task, such as `acp/TASK-0001`. `acp runs` and `acp remove` handle only
+    current runs (`acp/run-…`), so use Git. `git worktree list` shows every
+    worktree with its branch; current sessions are on `acp/session-…` and
+    current runs on `acp/run-…`, so leave those. Look through each old
+    task's worktree and keep any you still need. Remove the rest with
+    `git worktree remove <folder>` (add `--force` only once you have checked
+    it holds nothing you want), then delete its branch with
+    `git branch -D acp/<task>`.
   - **Database rows.** `acp.sqlite` in acp's data folder keeps the engine's
     tables: task checkpoints, agent runs, review findings, and the lessons
     and learning records that copied their evidence and reasoning.
