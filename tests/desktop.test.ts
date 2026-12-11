@@ -361,3 +361,21 @@ test('a release must not carry source maps, sources, keys, env files, local stat
   assert.equal(problems.length, bad.length, problems.join('\n'));
   assert.equal(problems.join('\n').includes(fake), false, 'the report never repeats a secret');
 });
+
+test('project opens run one after another, and a failed one does not block the next', async () => {
+  const { oneAtATime } = await import('../desktop/src/core/queue.js');
+  const order: string[] = [];
+  const run = oneAtATime();
+  const slow = (name: string, ms: number, fail = false) => run(async () => { order.push(`start ${name}`); await new Promise(resolve => setTimeout(resolve, ms)); order.push(`end ${name}`); if (fail) throw new Error(name); return name; });
+  const results = await Promise.allSettled([slow('a', 30, true), slow('b', 5), slow('c', 1)]);
+  assert.deepEqual(order, ['start a', 'end a', 'start b', 'end b', 'start c', 'end c']);
+  assert.deepEqual(results.map(result => result.status), ['rejected', 'fulfilled', 'fulfilled']);
+});
+
+test('without a window, Windows and Linux quit after startup; macOS keeps its menu bar', async () => {
+  const { quitWithoutWindow } = await import('../desktop/src/core/queue.js');
+  assert.equal(quitWithoutWindow('win32', false), true);
+  assert.equal(quitWithoutWindow('linux', false), true);
+  assert.equal(quitWithoutWindow('darwin', false), false);
+  assert.equal(quitWithoutWindow('linux', true), false);
+});

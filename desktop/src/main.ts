@@ -19,6 +19,7 @@ import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHeal
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
+import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -40,7 +41,8 @@ if (worker !== undefined) {
 } else {
   app.on('second-instance', () => {
     const window = BrowserWindow.getAllWindows()[0];
-    if (!window) return void openWindow();
+    // With no project open yet, ask for one rather than show an empty window.
+    if (!window) return void (server ? openWindow() : chooseProject());
     if (window.isMinimized()) window.restore();
     window.focus();
   });
@@ -190,7 +192,11 @@ function openWindow() {
   return window;
 }
 
-async function openProject(project: string) {
+const queued = oneAtATime();
+/** One open at a time: each stops the current server and starts another. */
+function openProject(project: string) { return queued(() => openProjectNow(project)); }
+
+async function openProjectNow(project: string) {
   await stopServer();
   const settings = readSettings();
   settings.recent = rememberProject(settings.recent, project);
@@ -216,7 +222,8 @@ async function openProject(project: string) {
         defaultId: 0,
         cancelId: 3,
       });
-      if (response === 1) return chooseProject();
+      // Not awaited: the choice opens through the queue this open is still holding.
+      if (response === 1) return void chooseProject();
       if (response === 2) await shell.openPath(app.getPath('logs'));
       if (response === 3) return app.quit();
     }
@@ -225,7 +232,10 @@ async function openProject(project: string) {
 
 async function chooseProject() {
   const result = await dialog.showOpenDialog({ title: 'Open a project folder', buttonLabel: 'Open', properties: ['openDirectory', 'createDirectory'] });
-  if (result.canceled || !result.filePaths[0]) return;
+  if (result.canceled || !result.filePaths[0]) {
+    if (quitWithoutWindow(process.platform, Boolean(window))) app.quit();
+    return;
+  }
   await openProject(result.filePaths[0]);
 }
 

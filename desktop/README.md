@@ -9,7 +9,7 @@ From the repository root:
 
 ```bash
 npm ci && npm run build
-cd desktop && npm ci && npm start
+(cd desktop && npm ci && npm start)
 ```
 
 The app asks for a project folder the first time. In development it runs
@@ -18,9 +18,9 @@ acp from the repository's own `dist/` and `web/dist`.
 ## Build the installers
 
 ```bash
-cd desktop && npm run dist -- --mac --arm64     # or --mac --x64
-cd desktop && npm run dist -- --win --x64       # or --win --arm64
-cd desktop && npm run dist -- --linux --x64     # or --linux --arm64
+(cd desktop && npm run dist -- --mac --arm64)     # or --mac --x64
+(cd desktop && npm run dist -- --win --x64)       # or --win --arm64
+(cd desktop && npm run dist -- --linux --x64)     # or --linux --arm64
 ```
 
 They land in `desktop/release/`, unsigned. Build each one on its own
@@ -29,12 +29,19 @@ operating system: CI does this for every pull request (`.github/workflows/deskto
 ## Check a build
 
 ```bash
-cd desktop && node scripts/smoke.mjs
+(cd desktop && node scripts/smoke.mjs)
+(cd desktop && node scripts/check-release.mjs)
 ```
 
-Starts the unpacked app in `release/` on this repository, checks that the
-web app draws, that the page has no Node and that nothing was blocked by the
-Content Security Policy, saves a screenshot and quits.
+The first starts the unpacked app in `release/` on this repository, checks
+that the web app draws, that the page has no Node and that nothing was
+blocked by the Content Security Policy, saves a screenshot and quits.
+
+The second is the release-exposure check CI runs on every build. It reads
+the built app's Electron fuses from the binary (running as Node, NODE_OPTIONS
+and --inspect must be off; the archive must be checked and the only place
+the app loads from) and every file it ships, and fails on source maps,
+sources, keys, env files, Git data, acp's local state or secrets.
 
 ## Layout
 

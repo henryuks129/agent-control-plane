@@ -34,8 +34,9 @@ let output = '';
 child.stdout.on('data', chunk => { output += chunk; process.stdout.write(chunk); });
 child.stderr.on('data', chunk => process.stderr.write(chunk));
 const timer = setTimeout(() => { console.error('The app did not finish within 120 seconds'); child.kill('SIGKILL'); }, 120_000);
-child.on('exit', code => {
-  clearTimeout(timer);
+// 'close', not 'exit': the receipt is read only once stdout has delivered everything.
+child.on('exit', () => clearTimeout(timer));
+child.on('close', code => {
   const line = output.split('\n').find(text => text.startsWith('ACP_DESKTOP_SMOKE '));
   if (code !== 0 || !line) { console.error(`Smoke test failed (exit ${code})`); process.exit(1); }
   const result = JSON.parse(line.slice('ACP_DESKTOP_SMOKE '.length));
