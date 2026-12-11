@@ -87,6 +87,22 @@ export function sessionLimit(env: NodeJS.ProcessEnv = process.env): number {
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
 
+/**
+ * Once a turn is recorded, the steps that hand it to its worker wait the
+ * full time for the lock, as a worker does. A short wait there could leave
+ * a recorded turn with no worker, which no request could then take back.
+ */
+const handoff = (where: Pick<Where, 'dataDir'>) => ({ dataDir: where.dataDir });
+
+/**
+ * After a handoff failed or was turned away: releases the turn this process
+ * opened, unless a worker has recorded itself for it meanwhile (that worker
+ * then owns it). A turn a stop was asked for ends as stopped.
+ */
+function releaseOwnLaunch(where: Pick<Where, 'dataDir'>, id: string, turn: number) {
+  try { withStore(handoff(where), store => store.releaseLaunch(id, turn, process.pid)); } catch { /* Released by the next check once this process has gone. */ }
+}
+
 function withStore<T>(where: Pick<Where, 'dataDir' | 'busyMs'>, work: (store: SessionStore) => T): T {
   const store = new SessionStore(where.dataDir, { busyMs: where.busyMs });
   try {
@@ -173,8 +189,13 @@ function launch(store: SessionStore, session: Session, deps: SessionDeps): Sessi
     why = `: ${error instanceof Error ? error.message : String(error)}`;
   }
   if (pid === undefined) store.needsYou(session.id, `ACP could not start its background worker${why}`, session.turns);
-  // Only as this turn's worker; one that lost its turn meanwhile is ended.
-  else if (!store.setPid(session.id, pid, session.turns)) deps.stopProcess(pid);
+  // Only as this turn's worker; one that lost its turn meanwhile is ended,
+  // and the turn, if still this launcher's, released (as stopped, when a
+  // stop is why it was lost).
+  else if (!store.setPid(session.id, pid, session.turns)) {
+    deps.stopProcess(pid);
+    store.releaseLaunch(session.id, session.turns, process.pid);
+  }
   return store.get(session.id)!;
 }
 
@@ -232,18 +253,26 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   const worktree = await new GitManager(project, where.worktreeDir).ensureWorktree(`session-${id}`);
   const branch = `acp/session-${id}`;
 
+  let session: Session;
   try {
     await input.prepare?.(worktree, id);
-    return withStore(where, store => {
+    session = withStore(where, store => {
       const name = input.name ?? nameFrom(request, agent.id, candidate => store.nameTaken(project, candidate));
-      const session = store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.mode, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
-      return launch(store, session, deps);
+      return store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.mode, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
     });
   } catch (error) {
-    // Another session took the last place or the name meanwhile. The
-    // worktree made for this one holds nothing yet, so it goes.
+    // Refused before the session was recorded: another session took the
+    // last place or the name meanwhile. The worktree made for this one holds
+    // nothing yet, so it goes.
     await exec('git', ['worktree', 'remove', '--force', worktree], { cwd: project }).catch(() => {});
     await exec('git', ['branch', '-D', branch], { cwd: project }).catch(() => {});
+    throw error;
+  }
+  // Recorded: from here a worker may take the worktree, so it is kept.
+  try {
+    return withStore(handoff(where), store => launch(store, session, deps));
+  } catch (error) {
+    releaseOwnLaunch(where, session.id, session.turns);
     throw error;
   }
 }
@@ -273,20 +302,33 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     await options.prepare?.(opened);
   } catch (error) {
     // Only while this turn still owns the session; a stop or a later turn is left as it is.
-    withStore(where, store => { if(store.get(opened.id)?.stopping === opened.turns) store.stop(opened.id,opened.turns); else store.cancelTurn(before); });
+    try {
+      withStore(handoff(where), store => { if(store.get(opened.id)?.stopping === opened.turns) store.stop(opened.id,opened.turns); else store.cancelTurn(before); });
+    } catch { releaseOwnLaunch(where, opened.id, opened.turns); }
     throw error;
   }
   // The turn may have been stopped, or replaced by a newer one, while it was prepared.
   // Checked once more where the worker is recorded, and a worker that lost that race is ended at once.
   const stopped = () => new Error(`${opened.name}'s turn ${opened.turns} was stopped before it started.`);
-  return withStore(where, store => {
-    if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
-    if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
-    const pid = deps.startWorker(opened.id, opened.turns);
-    if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
-    if (!store.claimTurn(opened.id, opened.turns, pid)) { deps.stopProcess(pid); throw stopped(); }
-    return store.get(opened.id)!;
-  });
+  try {
+    return withStore(handoff(where), store => {
+      if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
+      if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
+      const pid = deps.startWorker(opened.id, opened.turns);
+      if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
+      if (!store.claimTurn(opened.id, opened.turns, pid)) {
+        deps.stopProcess(pid);
+        throw stopped();
+      }
+      return store.get(opened.id)!;
+    });
+  } catch (error) {
+    // Turned away or interrupted after the turn was recorded: it must not
+    // stay working with no worker. Guarded, so a turn that a worker took or
+    // that already ended is left as it is.
+    releaseOwnLaunch(where, opened.id, opened.turns);
+    throw error;
+  }
 }
 
 async function gone(pid: number, deps: SessionDeps): Promise<boolean> {

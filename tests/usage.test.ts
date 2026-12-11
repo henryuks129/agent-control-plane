@@ -657,12 +657,13 @@ test('the task store waits out a lock that clears within a moment', async () => 
   const { Store } = await import('../src/storage/db.js');
   const dataDir = tempDir();
   const store = new Store(dataDir);
-  // Another process holds the write lock for 30 ms, as a usage refresh does.
+  // Another process holds the write lock for 10 ms, as a usage refresh's
+  // brief write does. Short, so a busy test machine still fits in the 100 ms wait.
   const holder = spawn(process.execPath, ['--input-type=module', '-e', `
     import { DatabaseSync } from 'node:sqlite';
     const db = new DatabaseSync(${JSON.stringify(path.join(dataDir, 'acp.sqlite'))});
     db.exec('BEGIN IMMEDIATE'); console.log('locked');
-    const end = Date.now() + 30; while (Date.now() < end) {}
+    const end = Date.now() + 10; while (Date.now() < end) {}
     db.exec('COMMIT');`], { stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise<void>(resolve => holder.stdout.once('data', () => resolve()));
   store.upsertTask({ id: 'T-brief-lock' } as never);

@@ -13,7 +13,7 @@ import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessio
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
-import { holdUntilSettled, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
+import { holdUntilSettled, parseWindowsTree, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
 import { followSession, listSessions, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn, gitState } from '../src/sessions/worker.js';
@@ -1136,12 +1136,12 @@ test('a successful result whose exit could not be confirmed is kept, and recorde
 
 test('on Windows a helper the agent left behind is ended before the turn is released', async () => {
   // The worker (this process), its agent 501 that has exited, and a helper 502 the agent started.
-  let rows: Array<{ pid: number; parent: number }> | undefined = [{ pid: process.pid, parent: 1 }, { pid: 502, parent: 501 }, { pid: 503, parent: 502 }, { pid: 600, parent: 1 }];
+  let rows: Array<{ pid: number; parent: number; created: string }> | undefined = [{ pid: process.pid, parent: 1, created: '1' }, { pid: 502, parent: 501, created: '2' }, { pid: 503, parent: 502, created: '3' }, { pid: 600, parent: 1, created: '4' }];
   const ended: number[] = [];
   const settled = await settleOwnGroup({
     platform: 'win32', agent: 501, graceMs: 10, pollMs: 1,
     tree: () => rows,
-    end: pid => { ended.push(pid); rows = rows!.filter(row => row.pid !== pid && row.parent !== pid); },
+    end: found => { ended.push(...found.map(row => row.pid)); rows = rows!.filter(row => !ended.includes(row.pid)); },
   });
   assert.equal(settled, true);
   assert.ok(ended.includes(502));
@@ -1151,7 +1151,7 @@ test('on Windows a helper the agent left behind is ended before the turn is rele
 test('on Windows a process list that cannot be read never confirms an exit', async () => {
   assert.equal(await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => undefined, end: () => {} }), false);
   // A helper that will not end keeps the turn open.
-  assert.equal(await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => [{ pid: 502, parent: 501 }], end: () => {} }), false);
+  assert.equal(await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => [{ pid: 502, parent: 501, created: '2' }], end: () => {} }), false);
 });
 
 test('the worker tells the exit check which agent it started', async () => {
@@ -1169,4 +1169,78 @@ test('on Windows the worker keeps checking until its agent is confirmed gone, si
   let checks = 0;
   assert.equal(await holdUntilSettled(async () => ++checks >= 3, 1), true);
   assert.equal(checks, 3);
+});
+
+// ---- Review of the release fixes ----
+
+/** Another process takes the sessions write lock and keeps it for `ms`; returns once it holds it. */
+function holdLockFor(dataDir: string, ms: number) {
+  const file = path.join(dataDir, 'acp.sqlite');
+  spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(${JSON.stringify(file)});
+    // Waits out the probe below, which takes the lock for a moment at a time.
+    db.exec('PRAGMA busy_timeout = 10000');
+    db.exec('BEGIN IMMEDIATE');
+    const end = Date.now() + ${ms}; while (Date.now() < end) {}
+    db.exec('COMMIT');`], { stdio: 'ignore' });
+  const probe = new DatabaseSync(file);
+  try {
+    for (const until = Date.now() + 10_000; Date.now() < until;) {
+      try { probe.exec('BEGIN IMMEDIATE'); probe.exec('ROLLBACK'); } catch { return; }
+    }
+    throw new Error('the other process never took the lock');
+  } finally { probe.close(); }
+}
+
+test('a new session whose worker was started is kept, with its worktree, when recording the worker meets a lock', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const base = deps.startWorker;
+  deps.startWorker = (id, turn) => { holdLockFor(project.dataDir, 600); return base(id, turn); };
+  const session = await startSession({ ...where(project), busyMs: 250 }, { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  assert.equal(session.status, 'working');
+  assert.ok(session.pid !== undefined, 'the worker was recorded once the lock cleared');
+  assert.ok(fs.existsSync(session.worktree));
+});
+
+test('a follow-up whose worker is recorded while another writer holds the lock still starts', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  const next = await sendFollowUp({ ...where(project), busyMs: 250 }, first.name, 'more', deps, { prepare: async () => { holdLockFor(project.dataDir, 600); } });
+  assert.equal(next.status, 'working');
+  assert.ok(next.pid !== undefined);
+});
+
+test('a worker turned away because a stop came first leaves its turn stopped, not working without a worker', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const base = deps.startWorker;
+  // The stop lands between starting the worker and recording it.
+  deps.startWorker = (id, turn) => { const store = new SessionStore(project.dataDir); store.requestStop(id, turn!); store.close(); return base(id, turn); };
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  assert.equal(session.status, 'stopped');
+  await runTurn({ dataDir: project.dataDir }, session.id, { run: fakeAgents().run });
+  const first = await sendFollowUp(where(project), session.name, 'more', { ...deps, startWorker: base });
+  assert.equal(first.status, 'working');
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  await assert.rejects(sendFollowUp(where(project), session.name, 'again', deps), /stopped before it started/);
+  assert.equal(new SessionStore(project.dataDir).get(session.id)!.status, 'stopped');
+});
+
+test('the Windows process listing leaves out the listing itself', () => {
+  const rows = parseWindowsTree('100 1 5\r\n200 100 6\r\n300 100 7\r\n', 300);
+  assert.deepEqual(rows, [{ pid: 100, parent: 1, created: '5' }, { pid: 200, parent: 100, created: '6' }]);
+});
+
+test('on Windows what is ended is named with its start time, so a reused process ID is never ended', async () => {
+  let rows: Array<{ pid: number; parent: number; created: string }> | undefined = [{ pid: 502, parent: 501, created: '42' }];
+  const asked: Array<Array<{ pid: number; created: string }>> = [];
+  await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => rows, end: found => { asked.push(found.map(({ pid, created }) => ({ pid, created }))); rows = []; } });
+  assert.deepEqual(asked, [[{ pid: 502, created: '42' }]]);
 });

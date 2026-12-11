@@ -116,18 +116,38 @@ export async function holdUntilSettled(check: () => Promise<boolean>, waitMs = 1
   return true;
 }
 
-export interface TreeRow { pid: number; parent: number }
+/** One process: its ID, its parent's, and when it started (a Windows file time), which tells two holders of one ID apart. */
+export interface TreeRow { pid: number; parent: number; created: string }
 /** Every process with its parent, or undefined when the listing cannot be read. */
 export type TreeLister = () => TreeRow[] | undefined;
 
+/** The rows `listWindowsTree` prints, without `self`: the listing's own process, which has exited by the time it is read. */
+export function parseWindowsTree(stdout: string, self?: number): TreeRow[] {
+  return stdout.split(/\r?\n/)
+    .map(line => line.trim().split(/\s+/))
+    .filter(fields => fields.length >= 3 && Number.isInteger(Number(fields[0])) && Number.isInteger(Number(fields[1])) && /^\d+$/.test(fields[2]))
+    .map(([pid, parent, created]) => ({ pid: Number(pid), parent: Number(parent), created }))
+    .filter(row => row.pid !== self);
+}
+
 export const listWindowsTree: TreeLister = () => {
-  const listing = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  const listing = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 })" }'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
   if (listing.error || listing.status !== 0) return undefined;
-  return listing.stdout.split(/\r?\n/)
-    .map(line => line.trim().split(/\s+/).map(Number))
-    .filter(([pid, parent]) => Number.isInteger(pid) && Number.isInteger(parent))
-    .map(([pid, parent]) => ({ pid, parent }));
+  return parseWindowsTree(listing.stdout, listing.pid);
 };
+
+/**
+ * Ends each listed process only if the process now holding its ID started
+ * when the listed one did: an ID handed to a new process meanwhile is left
+ * alone. Each match is the process instance itself, ended where it was found.
+ */
+export function endWindowsProcesses(rows: TreeRow[]): void {
+  if (rows.length === 0) return;
+  const wanted = rows.map(row => `'${row.pid}:${row.created}'`).join(',');
+  const script = `$wanted = @(${wanted}); Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -and ($wanted -contains ("{0}:{1}" -f $_.ProcessId, $_.CreationDate.ToFileTimeUtc())) } | Invoke-CimMethod -MethodName Terminate | Out-Null`;
+  // Waited for, so the listing that follows sees the result.
+  spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'ignore', windowsHide: true, timeout: 60_000 });
+}
 
 /**
  * What the worker and its agent left running on Windows, which has no
@@ -136,7 +156,7 @@ export const listWindowsTree: TreeLister = () => {
  * agent's helpers are still found by it. An agent ID that now names a
  * process the worker did not start (the ID was reused) is not followed.
  */
-function windowsLeftovers(rows: TreeRow[], agent?: number): number[] {
+function windowsLeftovers(rows: TreeRow[], agent?: number): TreeRow[] {
   const roots = [process.pid];
   const agentRow = agent === undefined ? undefined : rows.find(row => row.pid === agent);
   if (agent !== undefined && (!agentRow || agentRow.parent === process.pid)) roots.push(agent);
@@ -147,7 +167,7 @@ function windowsLeftovers(rows: TreeRow[], agent?: number): number[] {
       if (row.parent === parent && row.pid !== process.pid && !found.has(row.pid)) { found.add(row.pid); queue.push(row.pid); }
     }
   }
-  return [...found];
+  return rows.filter(row => found.has(row.pid));
 }
 
 /**
@@ -158,18 +178,17 @@ function windowsLeftovers(rows: TreeRow[], agent?: number): number[] {
  * process tree is listed (`agent`: its process ID) and what is left is ended
  * with taskkill.
  */
-export async function settleOwnGroup(options: { graceMs?: number; pollMs?: number; list?: ProcessLister; platform?: NodeJS.Platform; agent?: number; tree?: TreeLister; end?: (pid: number) => void } = {}): Promise<boolean> {
+export async function settleOwnGroup(options: { graceMs?: number; pollMs?: number; list?: ProcessLister; platform?: NodeJS.Platform; agent?: number; tree?: TreeLister; end?: (rows: TreeRow[]) => void } = {}): Promise<boolean> {
   const graceMs = options.graceMs ?? 5000;
   const pollMs = options.pollMs ?? 200;
   if ((options.platform ?? process.platform) === 'win32') {
     const tree = options.tree ?? listWindowsTree;
-    // Waited for, so the listing that follows sees taskkill's result.
-    const end = options.end ?? (pid => { spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); });
+    const end = options.end ?? endWindowsProcesses;
     const left = () => { const rows = tree(); return rows && windowsLeftovers(rows, options.agent); };
     let rest = left();
     if (rest === undefined) return false;
     if (rest.length === 0) return true;
-    for (const pid of rest) end(pid);
+    end(rest);
     for (let waited = 0; ; waited += pollMs) {
       rest = left();
       if (rest === undefined) return false;
