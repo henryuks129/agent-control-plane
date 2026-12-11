@@ -2,13 +2,17 @@
 // echoed; from a pipe (`printf '%s\n' "$KEY" | acp keys add xai`) one line
 // is read per question.
 
-// What a pipe sent after the line already read, kept for the next question
-// (Cloudflare asks for an account ID after the key), and whether it ended.
-let leftover = '';
-let ended = false;
-// A line that ended in "\r" may have its "\n" in the next piece of input;
-// that "\n" belongs to the line already read, not to an empty answer.
-let afterCR = false;
+// Kept per stream: what a pipe sent after the line already read, for the
+// next question (Cloudflare asks for an account ID after the key); whether
+// it ended; and whether the last line ended in "\r", whose "\n" may come in
+// the next piece of input and belongs to that line, not to an empty answer.
+interface StreamState { leftover: string; ended: boolean; afterCR: boolean }
+const states = new WeakMap<object, StreamState>();
+const stateOf = (input: object): StreamState => {
+  let state = states.get(input);
+  if (!state) states.set(input, state = { leftover: '', ended: false, afterCR: false });
+  return state;
+};
 
 export function readSecret(prompt: string, input: NodeJS.ReadStream = process.stdin, output: NodeJS.WriteStream = process.stderr): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -16,6 +20,7 @@ export function readSecret(prompt: string, input: NodeJS.ReadStream = process.st
     // somewhere keeps only its result.
     output.write(prompt);
     const tty = Boolean(input.isTTY);
+    const state = stateOf(input);
     let value = '';
     let settled = false;
     const finish = (result: string, error?: Error) => {
@@ -27,18 +32,18 @@ export function readSecret(prompt: string, input: NodeJS.ReadStream = process.st
       input.pause();
       if (error) reject(error); else resolve(result);
     };
-    const onEnd = () => { ended = true; finish(value.trim()); };
+    const onEnd = () => { state.ended = true; finish(value.trim()); };
     const onData = (chunk: Buffer | string) => {
       const text = String(chunk);
       let index = 0;
       for (const char of text) {
         index += char.length;
-        const skip = afterCR && char === '\n';
-        afterCR = false;
+        const skip = state.afterCR && char === '\n';
+        state.afterCR = false;
         if (skip) continue;
         if (char === '\n' || char === '\r') {
-          afterCR = char === '\r';
-          if (!tty) leftover = text.slice(index);
+          state.afterCR = char === '\r';
+          if (!tty) state.leftover = text.slice(index);
           return finish(value);
         }
         if (char === '\u0003') return finish('', new Error('Cancelled.')); // Ctrl-C in raw mode
@@ -46,13 +51,13 @@ export function readSecret(prompt: string, input: NodeJS.ReadStream = process.st
         else value += char;
       }
     };
-    if (!tty && leftover) {
-      const earlier = leftover;
-      leftover = '';
+    if (!tty && state.leftover) {
+      const earlier = state.leftover;
+      state.leftover = '';
       onData(earlier);
       if (settled) return;
     }
-    if (!tty && ended) return finish(value.trim());
+    if (!tty && state.ended) return finish(value.trim());
     if (tty) input.setRawMode(true);
     input.setEncoding('utf8');
     input.on('data', onData);

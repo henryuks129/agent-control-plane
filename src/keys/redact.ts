@@ -26,23 +26,54 @@ export class ProviderError extends Error {
   }
 }
 
+// An unfinished line longer than this is shown in pieces rather than held.
+const PENDING_LIMIT = 64 * 1024;
+
 /**
  * Writes output a line at a time with the secrets removed. A key never holds
- * a line break, so a key split across two pieces of output is always whole
- * within its line by the time the line is written.
+ * a line break, so a key split across two pieces of output is whole within
+ * its line by the time the line is written.
+ *
+ * A very long line is shown in pieces: everything but a tail as long as the
+ * longest key, redacted first, so a key that crosses the cut is either whole
+ * in the part shown (and removed) or wholly in the tail kept back. When the
+ * output ends, a tail that could be the start of a key is hidden, and
+ * anything written after the end is dropped.
  */
 export function lineRedactor(secrets: Array<string | undefined>, write: (text: string) => void): { write(chunk: string): void; end(): void } {
+  const keys = secrets.filter((value): value is string => Boolean(value && value.length >= 4));
+  const keep = Math.max(0, ...keys.map(key => key.length - 1));
   let pending = '';
+  let closed = false;
   return {
     write(chunk) {
-      pending += chunk;
-      const end = pending.lastIndexOf('\n');
-      if (end < 0) return;
-      write(redact(pending.slice(0, end + 1), secrets));
-      pending = pending.slice(end + 1);
+      if (closed) return;
+      // Only the new piece is searched, so a long line costs its length once.
+      const end = chunk.lastIndexOf('\n');
+      if (end >= 0) {
+        write(redact(pending + chunk.slice(0, end + 1), secrets));
+        pending = chunk.slice(end + 1);
+      } else {
+        pending += chunk;
+      }
+      if (pending.length > PENDING_LIMIT) {
+        const clean = redact(pending, secrets);
+        write(clean.slice(0, clean.length - keep));
+        pending = clean.slice(clean.length - keep);
+      }
     },
     end() {
-      if (pending) write(redact(pending, secrets));
+      if (closed) return;
+      closed = true;
+      if (!pending) return;
+      let clean = redact(pending, secrets);
+      // The run stopped part way through a key: hide the part that came.
+      for (const key of keys) {
+        for (let length = Math.min(key.length - 1, clean.length); length > 0; length--) {
+          if (clean.endsWith(key.slice(0, length))) { clean = `${clean.slice(0, clean.length - length)}[redacted]`; break; }
+        }
+      }
+      write(clean);
       pending = '';
     },
   };

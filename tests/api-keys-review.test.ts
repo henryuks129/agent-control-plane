@@ -35,15 +35,17 @@ function memoryBackend(name: SecretBackend['name'], values: Record<string, strin
 
 // ---- .env ----
 
-test('a failed .env write leaves the old file whole', { skip: !unix }, async () => {
+test('a failed .env write leaves the old file whole', async () => {
   const root = temp();
   const file = path.join(root, '.env');
   fs.writeFileSync(file, 'OTHER=keep\n');
-  fs.chmodSync(root, 0o500); // the folder takes no new file, so the write fails
-  try {
-    await assert.rejects(envFileBackend(file, async () => true).set('XAI_API_KEY', KEY));
-  } finally { fs.chmodSync(root, 0o700); }
+  // The lock is taken and the new text written; only the move into place fails.
+  let moves = 0;
+  const backend = envFileBackend(file, async () => true, { rename: () => { moves++; throw new Error('disk full'); } });
+  await assert.rejects(backend.set('XAI_API_KEY', KEY), /disk full/);
+  assert.equal(moves, 1, 'the replacement write was reached');
   assert.equal(fs.readFileSync(file, 'utf8'), 'OTHER=keep\n');
+  assert.deepEqual(fs.readdirSync(root), ['.env'], 'no temporary file or lock is left behind');
 });
 
 test('an .env acp cannot read is not overwritten', { skip: !unix }, async () => {
@@ -137,7 +139,7 @@ test('removing says when a store could not remove the key, and a shell key stays
 test('a key the config loader copied from .env is not taken for the shell\'s', async () => {
   copiedFromDotEnv.add('MOONSHOT_API_KEY');
   try {
-    const store = defaultKeyStore(temp(), { MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY });
+    const store = defaultKeyStore(temp(), { MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY }, { keychain: null });
     // Only the environment is read here: the keychain and .env hold nothing for these names.
     const shell = (store as unknown as { env: Record<string, string> }).env;
     assert.equal(shell.MOONSHOT_API_KEY, undefined);
@@ -215,7 +217,7 @@ test('removing a key drops the copy acp made from .env, and never a shell value'
   const env: NodeJS.ProcessEnv = { MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY };
   copiedFromDotEnv.add('MOONSHOT_API_KEY');
   try {
-    const store = defaultKeyStore(temp(), env);
+    const store = defaultKeyStore(temp(), env, { keychain: null });
     await store.remove(apiProviderById('moonshot')!);
     await store.remove(apiProviderById('xai')!);
     assert.equal(env.MOONSHOT_API_KEY, undefined, 'programs started later no longer get the removed key');
@@ -231,7 +233,7 @@ test('a session worker is started without the copies from .env, which it loads i
     assert.equal(env.MOONSHOT_API_KEY, undefined);
     assert.equal(env.XAI_API_KEY, KEY);
   } finally { copiedFromDotEnv.delete('MOONSHOT_API_KEY'); }
-  assert.match(fs.readFileSync(new URL('../../src/sessions/process.ts', import.meta.url), 'utf8'), /env: withoutDotEnvCopies\(agentEnv\(\)\)/);
+  assert.match(fs.readFileSync(new URL('../../src/sessions/process.ts', import.meta.url), 'utf8'), /env: workerEnv\(where\)/);
 });
 
 test('a key from any source is checked before use, so redaction can always find it', async () => {

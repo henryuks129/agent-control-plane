@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Budget, ModelProfile } from './types.js';
-import { copiedFromDotEnv } from './dotenv.js';
+import { copiedFromDotEnv, parseDotEnvLine } from './dotenv.js';
 
 export interface Config {
   dataDir: string;
@@ -28,13 +28,9 @@ function loadDotEnv(root: string) {
   const file = path.join(root, '.env');
   if (!fs.existsSync(file)) return;
   for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const idx = trimmed.indexOf('=');
-    if (idx < 0) continue;
-    const key = trimmed.slice(0, idx).trim();
-    const value = trimmed.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '');
-    if (!process.env[key]) { process.env[key] = value; copiedFromDotEnv.add(key); }
+    const entry = parseDotEnvLine(line);
+    if (!entry) continue;
+    if (!process.env[entry.name]) { process.env[entry.name] = entry.value; copiedFromDotEnv.add(entry.name); }
   }
 }
 

@@ -41,28 +41,72 @@ export function unknownApiModel(model: string): Error {
 // (AGENTS.md rule 11). `.env.example` is meant to be shared.
 const CREDENTIAL_FILE = /^\.env(?!\.example$)(\..*)?$/i;
 
+// Opened without waiting (a named pipe with no writer would otherwise hold
+// the open forever) and without following a link at the last step.
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+
+/**
+ * Opens a project file that may go to a model, refusing anything outside
+ * the project, any key file and acp's data folder, under any name. The
+ * checks are made on the path, then again on what was opened: if the path
+ * was changed in between, the file opened is not the one checked.
+ */
+function openSendable(base: string, data: string, file: string): { fd: number; stat: fs.Stats; relative: string } {
+  const outside = (target: string, folder = base) => { const relative = path.relative(folder, target); return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative); };
+  const full = path.resolve(base, file);
+  if (outside(full)) throw new Error(`${file} is outside the project, so it is not sent.`);
+  let real: string;
+  try { real = fs.realpathSync(full); } catch { throw new Error(`${file} does not exist in the project.`); }
+  // Checked again after links are followed, so a link cannot reach out,
+  // or reach a key file under another name.
+  if (outside(real)) throw new Error(`${file} is outside the project, so it is not sent.`);
+  const keyFile = () => new Error(`${file} holds keys or acp's own data, so it is never sent to a model.`);
+  if ([full, real].some(target => CREDENTIAL_FILE.test(path.basename(target)) || !outside(target, data))) throw keyFile();
+  const fd = fs.openSync(real, OPEN_FLAGS);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${file} is not a file.`);
+    // A hard link is the same file under another name, and nothing tells
+    // which name is the key file's, so a file with more than one is refused.
+    if (stat.nlink > 1) throw new Error(`${file} has more than one name (a hard link), so acp cannot be sure it holds no keys; it is never sent to a model.`);
+    let now: fs.Stats;
+    try { now = fs.statSync(fs.realpathSync(full)); } catch { throw new Error(`${file} changed while acp was reading it; nothing was sent.`); }
+    if (now.ino !== stat.ino || now.dev !== stat.dev) throw new Error(`${file} changed while acp was reading it; nothing was sent.`);
+    return { fd, stat, relative: path.relative(base, real).split(path.sep).join('/') };
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
+const realOr = (folder: string) => { try { return fs.realpathSync(folder); } catch { return path.resolve(folder); } };
+
+/**
+ * Project memory goes into the prompt too, so its files get the same checks
+ * as named files: `.acp/knowledge.md` linked to `.env` would send the key.
+ */
+function checkMemoryFiles(root: string, dataDir: string): void {
+  const base = fs.realpathSync(root);
+  const data = realOr(dataDir);
+  const rulesDir = path.join(base, '.acp', 'rules');
+  let rules: string[] = [];
+  try { rules = fs.readdirSync(rulesDir).filter(file => file.toLowerCase().endsWith('.md')); } catch { /* no rules */ }
+  for (const file of ['.acp/knowledge.md', ...rules.map(rule => `.acp/rules/${rule}`)]) {
+    try { fs.lstatSync(path.join(base, file)); } catch { continue; } // not there: nothing is read
+    fs.closeSync(openSendable(base, data, file).fd);
+  }
+}
+
 /** The named files, read within the limits, with their project-relative names. */
 function readFiles(root: string, dataDir: string, files: string[]): { text: string; names: string[] } {
   const base = fs.realpathSync(root);
-  const data = (() => { try { return fs.realpathSync(dataDir); } catch { return path.resolve(dataDir); } })();
-  const outside = (target: string, folder = base) => { const relative = path.relative(folder, target); return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative); };
+  const data = realOr(dataDir);
   let total = 0;
   const parts: string[] = [];
   const names: string[] = [];
   for (const file of files) {
-    const full = path.resolve(base, file);
-    if (outside(full)) throw new Error(`${file} is outside the project, so it is not sent.`);
-    let real: string;
-    try { real = fs.realpathSync(full); } catch { throw new Error(`${file} does not exist in the project.`); }
-    // Checked again after links are followed, so a link cannot reach out,
-    // or reach a key file under another name.
-    if (outside(real)) throw new Error(`${file} is outside the project, so it is not sent.`);
-    if ([full, real].some(target => CREDENTIAL_FILE.test(path.basename(target)) || !outside(target, data))) throw new Error(`${file} holds keys or acp's own data, so it is never sent to a model.`);
-    const relative = path.relative(base, real).split(path.sep).join('/');
-    const fd = fs.openSync(real, 'r');
+    const { fd, stat, relative } = openSendable(base, data, file);
     try {
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile()) throw new Error(`${file} is not a file.`);
       // Only the part that is sent is read, so a large file costs no more than its limit.
       const wanted = Math.max(0, Math.min(FILE_LIMIT, TOTAL_LIMIT - total, stat.size));
       const buffer = Buffer.alloc(wanted);
@@ -87,6 +131,7 @@ export async function answerQuestion(input: QuestionInput, deps: { store: KeySto
   const found = splitApiModel(input.model);
   if (!found) throw unknownApiModel(input.model);
   const files = readFiles(input.root, input.dataDir, input.files);
+  checkMemoryFiles(input.root, input.dataDir);
   const memory = renderBundle(resolveMemory({
     project: loadProjectMemory(input.root),
     user: loadUserMemory(input.dataDir),

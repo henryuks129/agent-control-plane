@@ -20,3 +20,17 @@ export function forgetDotEnvCopy(name: string, env: NodeJS.ProcessEnv = process.
 export function withoutDotEnvCopies(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !copiedFromDotEnv.has(name)));
 }
+
+/**
+ * One `.env` line as `NAME=value`, with spaces around either side allowed
+ * and one pair of quotes removed; undefined for a blank line, a comment or
+ * a line with no `=`. The config loader and the key store both read with
+ * it, so a line one of them sees the other sees too.
+ */
+export function parseDotEnvLine(line: string): { name: string; value: string } | undefined {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('#')) return undefined;
+  const at = trimmed.indexOf('=');
+  if (at < 0) return undefined;
+  return { name: trimmed.slice(0, at).trim(), value: trimmed.slice(at + 1).trim().replace(/^['"]|['"]$/g, '') };
+}

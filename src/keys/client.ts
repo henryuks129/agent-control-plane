@@ -78,15 +78,21 @@ async function call(provider: ApiProvider, credentials: Credentials, url: URL, i
   const secrets = secretsOf(credentials);
   const timeout = AbortSignal.timeout(timeoutMs);
   let response: Response;
+  let text: string;
   try {
-    response = await fetch(url.toString(), { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    // A redirect is never followed: fetch drops Authorization on a move to
+    // another site but not x-goog-api-key, and the next hop could be plain
+    // HTTP. No service acp uses redirects these routes.
+    response = await fetch(url.toString(), { ...init, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    // Read inside the same guard: a body that stops arriving is the same
+    // failure as an answer that never starts.
+    text = await response.text();
   } catch (error) {
     const reason = error instanceof Error ? (error.name === 'TimeoutError' ? `no answer in ${Math.round(timeoutMs / 1000)} seconds` : error.message) : String(error);
     // Only the host: a path or query could hold an account ID or more.
     const where = provider.local ? ` Is it running at ${url.host}?` : '';
     throw new ProviderError(`Could not reach ${provider.name} (${url.host}): ${reason}.${where}`, secrets);
   }
-  const text = await response.text();
   if (!response.ok) {
     const hint = response.status === 401 || response.status === 403 ? ` The key was refused; add a new one with: ${addCommand(provider)}` : '';
     // Redacted before it is cut: a cut through an echoed key would leave a
@@ -98,6 +104,15 @@ async function call(provider: ApiProvider, credentials: Credentials, url: URL, i
 
 /** The models the service offers now, by the name its chat route takes. */
 export async function listModels(provider: ApiProvider, credentials: Credentials, fetch: FetchLike = globalThis.fetch, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const models = await fetchModels(provider, credentials, fetch, env);
+  // A list is cached and shown in Settings. A name that holds the key would
+  // put the key on disk and in the browser, so the whole list is refused.
+  const secrets = secretsOf(credentials).filter((value): value is string => Boolean(value && value.length >= 8));
+  if (models.some(model => secrets.some(secret => model.includes(secret)))) throw new ProviderError(`${provider.name} listed a model whose name holds your key or settings, so acp did not keep the list. Check the address it uses.`, secrets);
+  return models;
+}
+
+async function fetchModels(provider: ApiProvider, credentials: Credentials, fetch: FetchLike, env: NodeJS.ProcessEnv): Promise<string[]> {
   const { models } = provider;
   if (!models.route) return [...(models.fixed ?? [])];
   needKey(provider, credentials);
@@ -170,6 +185,6 @@ export async function chat(
   const text = typeof content === 'string' ? content
     : Array.isArray(content) ? content.map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : '')).join('')
     : '';
-  if (!answer.choices?.length) throw new ProviderError(`${provider.name} sent no answer for ${model}.`, secretsOf(credentials));
+  if (!answer.choices?.length || !text) throw new ProviderError(`${provider.name} sent no answer for ${model}.`, secretsOf(credentials));
   return { text, ...(answer.usage ? { usage: answer.usage } : {}) };
 }
