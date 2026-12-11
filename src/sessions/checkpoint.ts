@@ -25,6 +25,8 @@ export interface SessionCheckpoint {
   changed: string[];
   /** Commits on the session's branch since it started. */
   commits: number;
+  /** Whether Git actually measured each value; absent on older checkpoints. */
+  gitInspection?: { changed: boolean; commits: boolean };
   /** The start of the agent's last message. */
   lastMessage: string;
   next: string;
@@ -59,8 +61,8 @@ export function renderCheckpoint(checkpoint: SessionCheckpoint): string {
     `goal      ${shorten(checkpoint.goal, 200)}`,
     `last ask  ${shorten(checkpoint.lastRequest, 200)}`,
     `worktree  ${checkpoint.worktree} (branch ${checkpoint.branch})`,
-    `changed   ${changed}`,
-    `commits   ${checkpoint.commits} on the branch`,
+    `changed   ${checkpoint.gitInspection?.changed === false ? 'unavailable (Git inspection failed)' : changed}`,
+    `commits   ${checkpoint.gitInspection?.commits === false ? 'unavailable (Git inspection failed)' : checkpoint.commits + ' on the branch'}`,
     `last said ${checkpoint.lastMessage || '(nothing)'}`,
     `next      ${checkpoint.next}`,
   ].join('\n');

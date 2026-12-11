@@ -338,3 +338,14 @@ test('a "free" value that is not true or false is refused', () => {
     assert.equal(loadRouting(root).models[0].free, free);
   }
 });
+
+test('one routing decision reads each plan once, so admission, order and reason agree', () => {
+  // A refresh can land between reads; a source that drops on every read shows
+  // whether the decision mixed readings.
+  const reads: Record<string, number> = {};
+  const falling: UsageSource = { remainingCapacity: agent => { reads[agent] = (reads[agent] ?? 0) + 1; return agent === 'codex' ? 0.9 - 0.3 * (reads[agent] - 1) : 0.5; } };
+  const l = chooseModel({ size: large, config: CONFIG, available: { claude: true, codex: true, opencode: false }, usage: falling });
+  assert.deepEqual(reads, { claude: 1, codex: 1 });
+  assert.deepEqual([l.agent, l.model], ['codex', 'gpt-6-astra']);
+  assert.ok(l.reasons.includes('the plan has 90% left'), l.reasons.join('; '));
+});

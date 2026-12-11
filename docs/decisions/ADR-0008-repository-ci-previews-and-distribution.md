@@ -40,10 +40,13 @@ your branch → pull request → dev → pull request → main
   a bypass for admins and one collaborator). The required checks are the
   gate. A required approval meant every change waited for one person, and
   the bypass list grew to work around that, so it protected little while
-  slowing everyone down. Review threads no longer have to be resolved
-  either: an author can resolve their own threads, so it was friction
-  rather than a safeguard. `.github/CODEOWNERS` now only requests the
-  maintainer's review.
+  slowing everyone down. The ruleset no longer requires review threads to
+  be resolved either: an author can resolve their own threads, so as a
+  merge block it was friction rather than a safeguard. This is only the
+  GitHub setting. The project's own procedure (`.acp/knowledge.md`) still
+  says a pull request is not ready while a CodeRabbit thread is open: act
+  on each comment, then resolve it. `.github/CODEOWNERS` now only requests
+  the maintainer's review.
 - The team is everyone with write access, recorded in
   `.github/TRIAGE_EXEMPTIONS.td`. Anyone on the team may merge a pull
   request into `dev` once its checks pass. The maintainer opens and merges
