@@ -89,19 +89,22 @@ fixed by default:
     set earlier.
   - **Worktrees.** An approved patch was applied to its task's worktree, in
     the worktrees folder (`worktrees/` in the folder you started acp from,
-    unless `ACP_WORKTREE_DIR` says otherwise), on a branch named after the
-    task, such as `acp/TASK-0001`. `acp runs` and `acp remove` handle only
-    current runs (`acp/run-…`), so use Git, in each repository where an
-    earlier version ran tasks: `git worktree list` shows only the
-    worktrees of the repository you run it in. Pick out old task worktrees
-    by the task IDs you used (the `id` in each task file), not by branch
-    prefix alone: a task could have had an ID such as `session-foo`, which
-    looks like a current session's `acp/session-…` branch. `acp sessions
-    --all` and `acp runs` list the current ones, so leave those. Look
-    through each old task's worktree and keep any you still need. Remove the rest with
-    `git worktree remove <folder>` (add `--force` only once you have checked
-    it holds nothing you want), then delete its branch with
-    `git branch -D acp/<task>`.
+    unless `ACP_WORKTREE_DIR` says otherwise), on a branch `acp/` plus the
+    task ID with every character other than letters, digits, `_` and `-`
+    turned into `-` (task `foo.bar` became `acp/foo-bar`). Current sessions
+    (`acp/session-…`) and runs (`acp/run-…`) use the same folder, and an
+    old task ID could have produced either prefix, so go by your task IDs
+    (the `id` in each task file), not by prefix. In each repository where
+    an earlier version ran tasks (`git worktree list` shows only the
+    worktrees of the repository you run it in):
+    1. Run `git worktree list` and match each `acp/…` branch against your
+       task IDs, changed as above. `acp sessions --all` and `acp runs` show
+       which ones current acp started; a branch that is also one of your
+       old task IDs is old, even if `acp runs` lists it.
+    2. Look through each old task's worktree and keep any you still need.
+    3. Remove the rest with `git worktree remove <folder>` (add `--force`
+       only once you have checked it holds nothing you want), then delete
+       the branch by the name Git showed: `git branch -D <branch>`.
   - **Database rows.** `acp.sqlite` in acp's data folder keeps the engine's
     tables: task checkpoints, agent runs, review findings, and the lessons
     and learning records that copied their evidence and reasoning.
