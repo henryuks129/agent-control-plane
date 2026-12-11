@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { launchFor } from '../core/launch.js';
+import { agentEnv } from '../providers/detect.js';
 import { codexLogReadings, codexReadings, type UsageReading } from './readings.js';
 
 /**
@@ -21,7 +22,8 @@ export type RpcSession = (binary: string, args: string[], requests: object[], do
 export const rpcSession: RpcSession = (binary, args, requests, done, timeoutMs) =>
   new Promise((resolve, reject) => {
     const launch = launchFor(binary, args);
-    const child = spawn(launch.file, launch.args, { windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: ['pipe', 'pipe', 'ignore'] });
+    // Without ACP_API_TOKEN, as for every agent ACP starts.
+    const child = spawn(launch.file, launch.args, { env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: ['pipe', 'pipe', 'ignore'] });
     const messages: Array<Record<string, unknown>> = [];
     let buffer = '';
     let settled = false;

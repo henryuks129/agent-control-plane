@@ -49,7 +49,7 @@ import { listAgents, type AgentStatus } from '../providers/detect.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
-import { listSessions, projectOf, SESSION_AGENTS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
@@ -625,7 +625,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
  * handler of the project named by `?project=<id>`, or of the folder `acp ui`
  * started in when none is named.
  */
-export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
+export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
+  // Requests are answered on one thread: never wait long for a session lock.
+  const where: AppWhere = { busyMs: SERVER_BUSY_MS, ...given };
   let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
   const shared: Shared = {
     chats,
