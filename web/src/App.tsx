@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Shell } from './components/Shell';
 import { AgentsPage } from './pages/Agents';
+import { ChatPage, ChatsPage } from './pages/Chats';
 import { MemoryPage } from './pages/Memory';
 import { NewThreadPage } from './pages/NewThread';
 import { FullPage, NotBuiltPage, SettingsPage } from './pages/Other';
@@ -14,6 +15,7 @@ function Route({ path }: { path: string }) {
   if (page === 'threads' && id) return <ThreadPage key={id} id={id} />;
   if (page === 'review') return id && id !== 'decided' ? <ReviewDetailPage key={id} id={id} /> : <ReviewQueuePage tab={id ?? 'waiting'} />;
   if (page === 'agents') return <AgentsPage />;
+  if (page === 'chats') return id ? <ChatPage key={id} id={id} /> : <ChatsPage />;
   if (page === 'memory') return <MemoryPage tab={id ?? 'layers'} />;
   if (page === 'library') return <NotBuiltPage title="Library" what="Design references that become skills, and the shared skills and plugins." />;
   if (page === 'saved') return <NotBuiltPage title="Saved" what="Replies and excerpts you kept, with a link to where they came from." />;
