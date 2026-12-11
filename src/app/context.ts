@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { addIgnoreLine } from '../skills/files.js';
+import { lockGitRepository, LockBusy } from '../skills/import.js';
 import { attachSkills, availableSkills, CHOSEN_SCOPE, SkillNotAttached, type DesignSkill } from '../design/skills.js';
 import { loadMcp } from '../skills/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
@@ -121,6 +122,21 @@ export async function syncChosenSkills(worktree: string, skills: DesignSkill[]):
   }
 }
 
+// An import holds the lock for well under a second; one left behind by a
+// stopped import is never taken over, so the turn is refused after a wait.
+const LOCK_WAIT_MS = 5000;
+
+async function repositoryLock(worktree: string): Promise<(() => void) | null> {
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { return lockGitRepository(worktree); } catch (error) {
+      if (!(error instanceof LockBusy)) throw error;
+      if (Date.now() > until) throw new ContextError(409, `${error.message} acp did not add the attachments.`);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
+
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {
   // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
   const placed: string[] = [];
@@ -131,8 +147,11 @@ export async function placeContext(worktree: string, dataDir: string, context: R
       // `info/exclude` is never committed, so the person's repository is unchanged.
       const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
       const exclude = path.resolve(worktree, stdout.trim());
-      // Written as one step and checked again, as `acp import` writes the same file.
-      addIgnoreLine(exclude, `/${ATTACHMENTS_IN_WORKTREE}/`);
+      // `acp import` writes the same file under the repository lock, so this
+      // waits for that lock: a list read before an import changed it would
+      // otherwise replace the import's lines.
+      const release = await repositoryLock(worktree);
+      try { addIgnoreLine(exclude, `/${ATTACHMENTS_IN_WORKTREE}/`); } finally { release?.(); }
       for (const file of context.attachments) {
         const destination = path.join(target, `${file.id}-${file.name}`);
         const there = fs.lstatSync(destination, { throwIfNoEntry: false });

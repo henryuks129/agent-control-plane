@@ -12,6 +12,7 @@ import { importItems, planImport } from '../src/skills/import.js';
 import { runImportCommand } from '../src/skills/cli.js';
 import { slashEntries } from '../src/skills/menu.js';
 import { attachSkills, loadProjectSkills } from '../src/design/skills.js';
+import { placeContext, saveAttachment } from '../src/app/context.js';
 import { resolveCommand } from '../src/cli/command.js';
 
 // Fixture folders laid out the way each agent keeps them (see
@@ -1410,4 +1411,49 @@ test('a claim file that cannot be read stops a link import before Git is changed
   const report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
   assert.deepEqual(report.imported, []);
   assert.equal(fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '', before);
+});
+
+test('a skill attached earlier whose source is now refused keeps its copy when a later write fails', async (t) => {
+  const { root, worktree, skills } = await attachFixture();
+  await attachSkills(worktree, skills);
+  write(path.join(root, '.acp/skills/standup/notes.md'), `token: ${FAKE_KEY}\n`);
+  const fresh = loadProjectSkills(root);
+  failOn(t, 'writeFileSync', file => file.includes('/review-helper/') && file.endsWith('SKILL.md'), () => new Error('first skill failed'));
+  await assert.rejects(attachSkills(worktree, fresh), /first skill failed/);
+  t.mock.restoreAll();
+  for (const folder of ['.claude/skills', '.agents/skills']) assert.ok(fs.existsSync(path.join(worktree, folder, 'standup/SKILL.md')), `${folder} standup copy is kept`);
+});
+
+test('a marker rewrite cut short by a failed write is put back as it was', async (t) => {
+  const { worktree, pick } = await attachFixture();
+  await attachSkills(worktree, [pick('review-helper')]);
+  await attachSkills(worktree, [pick('review-helper')], undefined, { scope: 'chosen' });
+  const marker = path.join(worktree, '.claude/skills/review-helper/.acp-attached');
+  const before = fs.readFileSync(marker, 'utf8');
+  assert.deepEqual(JSON.parse(before).scopes.sort(), ['chosen', 'design']);
+  const real = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', function (this: unknown, file: fs.PathOrFileDescriptor, ...args: unknown[]) {
+    if (portable(file).includes('/.claude/skills/review-helper/.acp-attached')) { (real as any).call(fs, file, ''); throw new Error('ENOSPC: no space left on device'); }
+    return (real as any).call(fs, file, ...args);
+  });
+  await assert.rejects(attachSkills(worktree, [], undefined, { scope: 'chosen' }), /ENOSPC/);
+  t.mock.restoreAll();
+  assert.equal(fs.readFileSync(marker, 'utf8'), before);
+});
+
+test('attachments wait for an import holding the repository lock before changing Git ignore list', async () => {
+  const { worktree } = await attachFixture();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-data-'));
+  const attachment = saveAttachment(dataDir, { name: 'note.txt', data: Buffer.from('hi').toString('base64') });
+  const lock = path.join(worktree, '.git/acp-import.lock');
+  fs.writeFileSync(lock, `${process.pid}\n`);
+  const exclude = path.join(worktree, '.git/info/exclude');
+  const read = () => fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+  const placing = placeContext(worktree, dataDir, { attachments: [attachment], folders: [], skills: [], mcp: [] });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.doesNotMatch(read(), /attachments/, 'nothing is written while an import holds the lock');
+  fs.rmSync(lock);
+  await placing;
+  assert.match(read(), /attachments/);
+  assert.equal(fs.existsSync(lock), false, 'the lock is released');
 });

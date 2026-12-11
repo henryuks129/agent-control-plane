@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSkill, writeSkillFile, type SkillFile } from '../skills/import.js';
-import { approvedLink, hasRegularManifest, skillFileFilter } from '../skills/files.js';
+import { approvedLink, hasRegularManifest, skillFileFilter, replaceFile } from '../skills/files.js';
 
 
 export interface DesignSkill {
@@ -338,9 +338,11 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     for (const target of remove) if (owned(target)) takeOut(target);
     for (const [target, text] of rewrite) {
       const file = path.join(target, MARKER);
-      const before = fs.readFileSync(file);
-      fs.writeFileSync(file, text);
-      undo.push(() => fs.writeFileSync(file, before));
+      const before = fs.readFileSync(file, 'utf8');
+      // The undo is recorded first and the marker replaced as one step, so a
+      // write that fails part-way can neither cut it short nor go unreverted.
+      undo.push(() => { if (fs.readFileSync(file, 'utf8') !== before) replaceFile(file, before); });
+      replaceFile(file, text);
     }
   } catch (error) {
     for (const step of undo.reverse()) {

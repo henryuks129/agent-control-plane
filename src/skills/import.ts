@@ -319,6 +319,19 @@ function lockRepository(git: GitDirs): () => void {
   return takeLock(file, file);
 }
 
+/** Another import holds a lock ACP needs. */
+export class LockBusy extends Error {}
+
+/**
+ * The repository lock, for any other writer of Git's ignore list (a turn's
+ * attachments), so it never replaces the list while an import is changing
+ * it. Null outside Git. Throws `LockBusy` while an import holds it.
+ */
+export function lockGitRepository(root: string): (() => void) | null {
+  const git = gitDirs(root);
+  return git ? lockRepository(git) : null;
+}
+
 function takeLock(file: string, shown: string): () => void {
   const mine = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
   fs.writeFileSync(mine, `${process.pid}\n`);
@@ -332,7 +345,7 @@ function takeLock(file: string, shown: string): () => void {
         };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw error;
-        throw new Error(`another import may be running: a lock already exists. After stopping all ACP import processes, remove ${shown} explicitly and retry.`);
+        throw new LockBusy(`another import may be running: a lock already exists. After stopping all ACP import processes, remove ${shown} explicitly and retry.`);
       }
     }
   } finally {
