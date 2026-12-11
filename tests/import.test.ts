@@ -1457,3 +1457,24 @@ test('attachments wait for an import holding the repository lock before changing
   assert.match(read(), /attachments/);
   assert.equal(fs.existsSync(lock), false, 'the lock is released');
 });
+
+test('a chosen skill is refused when a project folder of that name holds no SKILL.md, and a real project skill still wins', async (t) => {
+  const { worktree, pick } = await attachFixture();
+  write(path.join(worktree, '.claude/skills/review-helper/README.md'), 'not a skill');
+  await assert.rejects(attachSkills(worktree, [pick('review-helper')], undefined, { scope: 'chosen', strict: true }), /review-helper cannot be attached/);
+  // A usable project skill is kept and the choice goes through.
+  write(path.join(worktree, '.claude/skills/review-helper/SKILL.md'), 'mine');
+  const result = await attachSkills(worktree, [pick('review-helper')], undefined, { scope: 'chosen', strict: true });
+  assert.deepEqual(result.skipped, ['review-helper']);
+  // One that loses its SKILL.md while other copies are built is refused too, and nothing changes.
+  fs.rmSync(path.join(worktree, '.claude/skills/review-helper'), { recursive: true });
+  write(path.join(worktree, '.agents/skills/standup/SKILL.md'), 'mine');
+  const realMkdtemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', function (this: unknown, prefix: string, ...rest: unknown[]) {
+    fs.rmSync(path.join(worktree, '.agents/skills/standup/SKILL.md'), { force: true });
+    return (realMkdtemp as any).call(fs, prefix, ...rest);
+  });
+  await assert.rejects(attachSkills(worktree, [pick('review-helper'), pick('standup')], undefined, { scope: 'chosen', strict: true }), /standup cannot be attached/);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(path.join(worktree, '.claude/skills/review-helper')), false, 'no copy was put in place');
+});

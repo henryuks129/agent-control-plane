@@ -223,6 +223,14 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   // disk), is left out so it can never replace them.
   const reserved = (file: string) => [RESERVED_IGNORE, MARKER].includes(file.split(path.sep)[0].toLowerCase());
 
+  // A chosen skill the project keeps itself is only left to the project when
+  // the project's folder is a real skill: a folder of that name with no
+  // SKILL.md would leave the agent told to read a skill that is not there.
+  const usableProjectSkill = (name: string, targets: string[]) => {
+    if (!targets.filter(ownedByProject).every(hasRegularManifest)) throw new SkillNotAttached(name, 'a folder of that name in this repository has no SKILL.md that is a real file');
+  };
+  const keptForProject: Array<{ name: string; targets: string[] }> = [];
+
   // ---- Plan: reads only. ----
   const wanted = new Set(skills.map(skill => skill.name));
   const remove = new Set<string>();
@@ -234,6 +242,7 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     // The project's own skill of the same name wins, in every folder, so
     // agents never see two different skills under one name.
     if (targets.some(ownedByProject)) {
+      if (options.strict) { usableProjectSkill(skill.name, targets); keptForProject.push({ name: skill.name, targets }); }
       targets.filter(owned).forEach(target => remove.add(target));
       skipped.push(skill.name);
       continue;
@@ -320,10 +329,14 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
 
     // ---- Commit: every change is recorded with its undo. ----
     if (skills.length) safe();
+    // Checked again before anything changes: the project's folder may have
+    // changed while the copies were built.
+    for (const { name, targets } of keptForProject) usableProjectSkill(name, targets);
     for (const { skill, pairs } of built) {
       // A project skill that appeared meanwhile still wins, and ACP's copy
       // beside it goes, as in planning.
       if (pairs.some(({ target }) => ownedByProject(target))) {
+        if (options.strict) usableProjectSkill(skill.name, pairs.map(({ target }) => target));
         pairs.filter(({ target }) => owned(target)).forEach(({ target }) => remove.add(target));
         skipped.push(skill.name);
         continue;
