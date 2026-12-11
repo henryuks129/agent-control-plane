@@ -89,8 +89,15 @@ export function chooseModel(input: RouteInput): Choice {
     if (mode === 'ask' && definition && !definition.readOnly) return `${agent} has no read-only mode, and this run only asks a question`;
     return undefined;
   };
+  // One reading per agent for this decision: a refresh can land between
+  // reads, and admission, sorting and the reason must all use the same figure.
   // API-key models are paid per request, not from a plan with a window.
-  const remaining = (agent: RouteAgent) => (agent === 'api' ? undefined : usage.remainingCapacity(agent));
+  const readings = new Map<RouteAgent, number | undefined>();
+  const remaining = (agent: RouteAgent): number | undefined => {
+    if (agent === 'api') return undefined;
+    if (!readings.has(agent)) readings.set(agent, usage.remainingCapacity(agent));
+    return readings.get(agent);
+  };
   const lowPlan = (agent: RouteAgent): string | undefined => {
     const left = remaining(agent);
     return left !== undefined && left < config.lowCapacity ? `the plan has ${percent(left)} left` : undefined;
