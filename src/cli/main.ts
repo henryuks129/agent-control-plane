@@ -20,8 +20,8 @@ function usage(){console.log(commandList(VERSION))}
 // The typed form (`/memory show`) becomes ACP's own name for the command here,
 // once, so everything below reads one name per command.
 const {command,args}=resolveCommand(process.argv.slice(2));
-// Memory commands only read and write files in this project, so they run before the
-// orchestrator starts and need no database and no model key.
+// Memory commands only read and write files in this project, so they need no
+// database and no model key.
 if(command.startsWith('memory:')){const result=runMemoryCommand(command,args,{root:process.cwd(),dataDir:loadSettings().dataDir});console.log(result.output);process.exit(result.exitCode)}
 // Agent commands start the user's own tools; they also need no database and no model key.
 // Skill commands only read the shipped skills and this project's settings.
@@ -34,8 +34,10 @@ if(command.startsWith('agents:')){const config=loadSettings();const usage=comman
 // Usage opens only its own tables.
 if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:loadSettings().dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
-// Session commands need the database, but not the orchestrator or a model key.
+// Session commands need the database, but no model key.
 if(command.startsWith('sessions:')){const config=loadSettings();const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
+// Chats read the agents' own files and ACP's database; no model key.
+if(command==='chats:list'){const config=loadSettings();const [{runChatsCommand},{realChatDeps},{projectOf}]=await Promise.all([import('../chats/cli.js'),import('../chats/service.js'),import('../sessions/service.js')]);const root=await projectOf(process.cwd()).catch(()=>process.cwd());const result=await runChatsCommand(args,{root,dataDir:config.dataDir},realChatDeps());console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.
 if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:loadSettings().dataDir});process.exit(0)}
 if(command==='help'){usage();process.exit(0)}
