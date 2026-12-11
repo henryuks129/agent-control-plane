@@ -80,4 +80,10 @@ Older linked imports did not record their verified target. Such links are not tr
 
 Imports fail closed when `.acp/.import.lock` exists, including a lock left after a crash. Stop all ACP import processes first, then remove that lock explicitly and retry. ACP never steals a lock because doing so could let two imports publish conflicting records.
 
-Skills copied into a worktree carry their own `.gitignore` holding `*`, so Git ignores them in that worktree only. ACP changes no Git setting for them. A linked skill is kept out of Git with a line in `.git/info/exclude`. Linked worktrees share that file, so each worktree records the lines its links need, and a line is removed only when no worktree needs it any more.
+Inside a Git repository an import also takes `acp-import.lock` in the Git folder every checkout shares (`.git/` in the main checkout). Linked worktrees share Git's ignore list, so imports in any of them run one at a time. The same rule applies: remove that lock yourself only after stopping every import.
+
+Skills copied into a worktree carry their own `.gitignore` holding `*`, so Git ignores them in that worktree only. ACP changes no Git setting for them. A linked skill is kept out of Git with a line in `.git/info/exclude`. Linked worktrees share that file, so each worktree records the lines its links need, and a line is removed only when no worktree needs it any more. After a link is in place ACP asks Git whether it is really ignored. If a rule in the repository includes it again (a `!` line in `.gitignore`, say), the link is taken back and the import is refused.
+
+A skill's own top-level `.gitignore` or `.acp-attached`, in any letter case, is never copied into a worktree, because ACP writes files of those names there. Every copy for a run is built in a staging folder first and swapped in only when all of them are written; copies no longer wanted are withdrawn last, so a run that fails leaves the earlier copies as they were.
+
+If a copied skill is still ignored by Git, the import says why. When the rule is the one another checkout's link still needs, it names that checkout: ACP removes the rule once no checkout links the skill.

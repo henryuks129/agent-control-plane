@@ -231,10 +231,37 @@ function setOwned(git: GitDirs, name: string, line?: string) {
   try { fs.writeFileSync(staged, JSON.stringify(lines), { flag: 'wx' }); fs.renameSync(staged, file); } finally { fs.rmSync(staged, { force: true }); }
 }
 
-function ownedElsewhere(git: GitDirs, name: string, line: string): boolean {
+/** The other checkouts whose links still need `line`, by their folders. */
+function claimants(git: GitDirs, name: string, line: string): string[] {
   const dirs = [git.common];
   try { for (const entry of fs.readdirSync(path.join(git.common, 'worktrees'))) dirs.push(path.join(git.common, 'worktrees', entry)); } catch { /* no linked worktrees */ }
-  return dirs.filter(dir => dir !== git.own).some(dir => { const lines = ownedLines(dir); return Object.hasOwn(lines, name) && lines[name] === line; });
+  return dirs.filter(dir => dir !== git.own)
+    .filter(dir => { const lines = ownedLines(dir); return Object.hasOwn(lines, name) && lines[name] === line; })
+    .map(dir => {
+      // A linked worktree's Git folder names its checkout in `gitdir`; the
+      // main checkout is the folder that holds the common Git folder.
+      if (dir === git.common) return path.dirname(dir);
+      try { return path.dirname(fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').trim()); } catch { return dir; }
+    });
+}
+
+function ownedElsewhere(git: GitDirs, name: string, line: string): boolean {
+  return claimants(git, name, line).length > 0;
+}
+
+/**
+ * Whether Git, with every rule it reads, ignores `file`. Plain `check-ignore`
+ * (not `-v`) is asked, because `-v` also reports a `!` rule that makes the
+ * file visible. Any answer other than yes or no is thrown.
+ */
+function gitIgnores(root: string, file: string): boolean {
+  try {
+    execFileSync('git', ['check-ignore', '-q', file], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
+    return true;
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return false;
+    throw error;
+  }
 }
 
 function removeOwnedLink(root: string, name: string) {
@@ -265,8 +292,22 @@ function removeOwnedLink(root: string, name: string) {
 function lockImports(root: string): () => void {
   const dir = path.join(root, '.acp');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, '.import.lock');
-  const mine = path.join(dir, `.import.lock.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`);
+  return takeLock(path.join(dir, '.import.lock'), '.acp/.import.lock');
+}
+
+/**
+ * Linked worktrees share Git's ignore list and see each other's claims on its
+ * lines, so imports in any checkout of one repository also take this lock, in
+ * the Git folder they all share. Every change to a shared line, its claims and
+ * any rollback of them happens while it is held.
+ */
+function lockRepository(git: GitDirs): () => void {
+  const file = path.join(git.common, 'acp-import.lock');
+  return takeLock(file, file);
+}
+
+function takeLock(file: string, shown: string): () => void {
+  const mine = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
   fs.writeFileSync(mine, `${process.pid}\n`);
   try {
     for (let attempt = 0; ; attempt++) {
@@ -278,7 +319,7 @@ function lockImports(root: string): () => void {
         };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw error;
-        throw new Error('another import may be running: a lock already exists. After stopping all ACP import processes, remove .acp/.import.lock explicitly and retry.');
+        throw new Error(`another import may be running: a lock already exists. After stopping all ACP import processes, remove ${shown} explicitly and retry.`);
       }
     }
   } finally {
@@ -386,6 +427,12 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
       install(root, item.name, report.notes, record, entry, staged => {
         // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
         fs.symlinkSync(source, staged, 'junction');
+      }, () => {
+        // A rule in the repository (a `!` line in .gitignore, say) outranks
+        // Git's own list. What counts is whether Git ignores the link now.
+        if (git && !gitIgnores(root, `.acp/skills/${item.name}`)) {
+          throw new Error(`Git would still list .acp/skills/${item.name}: a rule in the repository includes it again, so the link was taken back`);
+        }
       });
     } catch (error) {
       // The earlier folder is back in place; it must not be newly hidden from Git.
@@ -417,19 +464,29 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
 }
 
 /**
- * A copy is meant to be committed. If Git still ignores it because of a rule
- * ACP cannot show it added (an older build's line, or the person's own), the
- * rule is named, never removed.
+ * A copy is meant to be committed. If Git still ignores it, the person is
+ * told why. A rule another checkout's link still needs is ACP's own, and ACP
+ * removes it once no checkout links the skill. Any other rule ACP cannot show
+ * it added (an older build's line, or the person's own) is named, never
+ * removed. The copy is already in place, so a failed check only says so.
  */
 function noteIgnoredCopy(root: string, name: string, notes: string[]) {
-  if (!gitDirs(root)) return;
-  let out: string;
+  const file = `.acp/skills/${name}/SKILL.md`;
   try {
-    out = execFileSync('git', ['check-ignore', '-v', `.acp/skills/${name}/SKILL.md`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch { return; } // Exit status 1: not ignored.
-  const match = /^(.*):(\d+):(.*)\t/.exec(out);
-  if (!match) return;
-  notes.push(`${name}: Git still ignores it because of \`${match[3]}\` in ${match[1]} (line ${match[2]}). ACP did not add that rule, so it was left in place; remove it to commit this skill.`);
+    const git = gitDirs(root);
+    if (!git || !gitIgnores(root, file)) return;
+    const line = `/.acp/skills/${name}`;
+    const others = claimants(git, name, line);
+    const match = /^(.*):(\d+):(.*)\t/.exec(execFileSync('git', ['check-ignore', '-v', file], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    if (match?.[3] === line && others.length) {
+      notes.push(`${name}: Git still ignores it because the checkout at ${others.join(', ')} still links this skill, and Git's ignore list is shared by every checkout. ACP removes that rule once no checkout links ${name}: import it there without --link too.`);
+      return;
+    }
+    if (!match) return;
+    notes.push(`${name}: Git still ignores it because of \`${match[3]}\` in ${match[1]} (line ${match[2]}). ACP did not add that rule, so it was left in place; remove it to commit this skill.`);
+  } catch (error) {
+    notes.push(`${name}: ACP could not check whether Git ignores it (${error instanceof Error ? error.message.split('\n')[0] : error}). Run git check-ignore -v ${file} to see.`);
+  }
 }
 
 function importCommand(item: FoundItem, root: string, record: Record, report: ImportReport) {
@@ -534,17 +591,23 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
   report.refused.push(...problems);
   const root = options.root;
   if (picked.length === 0) return report;
-  let release: () => void;
+  const releases: Array<() => void> = [];
   try {
-    release = lockImports(root);
+    releases.push(lockImports(root));
+    // A Git lookup that fails here fails again at every step that would change
+    // Git's ignore list, and that step refuses; a copy needs neither.
+    let git: GitDirs | null = null;
+    try { git = gitDirs(root); } catch { /* see above */ }
+    if (git) releases.push(lockRepository(git));
   } catch (error) {
+    for (const release of releases.reverse()) release();
     report.refused.push(`Nothing was imported: ${error instanceof Error ? error.message : error}`);
     return report;
   }
   try {
     importLocked(picked, root, options.mode, report);
   } finally {
-    release();
+    for (const release of releases.reverse()) release();
   }
   return report;
 }

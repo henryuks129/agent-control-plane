@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { attachSkills, availableSkills, type DesignSkill } from '../design/skills.js';
+import { attachSkills, availableSkills, CHOSEN_SCOPE, type DesignSkill } from '../design/skills.js';
 import { loadMcp } from '../skills/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
 
@@ -109,7 +109,7 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
 /** Copies the files and skills into the worktree, hidden from Git there. */
 /** The skills chosen for this turn, and only those, are in the worktree. */
 export async function syncChosenSkills(worktree: string, skills: DesignSkill[]): Promise<void> {
-  await attachSkills(worktree, skills, undefined, { scope: 'chosen' });
+  await attachSkills(worktree, skills, undefined, { scope: CHOSEN_SCOPE });
 }
 
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {

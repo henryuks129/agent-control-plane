@@ -44,6 +44,12 @@ const SKILL_FOLDERS = ['.claude/skills', '.agents/skills'];
 // Left inside each folder ACP creates, so a later run can tell its own copy
 // (safe to refresh) from a skill the project keeps under the same name.
 const MARKER = '.acp-attached';
+const RESERVED_IGNORE = '.gitignore';
+// Where a call builds its copies before swapping them in.
+const STAGING_PREFIX = '.acp-staging-';
+
+/** The caller that holds the skills a person chose for a turn. */
+export const CHOSEN_SCOPE = 'chosen';
 
 /** Where the shipped skills live. Found by walking up, so it works from `src/` and from `dist/`. */
 export function catalogDir(): string {
@@ -156,6 +162,11 @@ export function loadDesignSetting(root: string): DesignSetting {
  * copy, and a copy is removed only when none of them does, so the skills
  * chosen for a turn and the ones picked automatically for design work never
  * remove each other.
+ *
+ * Nothing already in place changes until every new copy is written: each is
+ * built in a staging folder, the copies are swapped in together, and only
+ * then are the copies this caller no longer wants withdrawn. A call that
+ * fails leaves every earlier copy, and every caller's claim on it, as it was.
  */
 export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir(), options: { scope?: string } = {}): Promise<{ attached: string[]; skipped: string[] }> {
   const scope = options.scope ?? 'design';
@@ -181,26 +192,12 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   const writeMarker = (target: string, source: string | undefined, scopes: string[]) => fs.writeFileSync(path.join(target, MARKER), JSON.stringify({ source, scopes }) + '\n');
   const removeOwned = (target: string) => { if (owned(target)) fs.rmSync(target, { recursive: true, force: true }); };
   const ownedByProject = (target: string) => exists(target) && !owned(target);
+  // The copy's own ignore file and ACP's marker are written by ACP. A skill
+  // file of either name, in any letter case (one name on a Mac or Windows
+  // disk), is left out so it can never replace them.
+  const reserved = (file: string) => [RESERVED_IGNORE, MARKER].includes(file.split(path.sep)[0].toLowerCase());
 
-  // A worktree can be used again. A skill this caller attached for an earlier
-  // run and not chosen now is removed, so an agent never finds a copy that is
-  // no longer wanted. Folders without ACP's marker are the project's.
   const wanted = new Set(skills.map(skill => skill.name));
-  for (const folder of SKILL_FOLDERS) {
-    const base = path.join(worktree, folder);
-    let names: string[];
-    try { names = fs.readdirSync(base); } catch { continue; }
-    for (const name of names) {
-      const target = path.join(base, name);
-      if (wanted.has(name) || !owned(target)) continue;
-      const scopes = scopesOf(target);
-      if (!scopes.includes(scope)) continue;
-      const others = scopes.filter(item => item !== scope);
-      if (others.length) { const data = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8')); writeMarker(target, data?.source, others); }
-      else removeOwned(target);
-    }
-  }
-
   const planned: Array<{ skill: DesignSkill; targets: string[]; files: NonNullable<ReturnType<typeof readLinkedSkill>> }> = [];
   for (const skill of skills) {
     if (!skill.name || skill.name === '.' || skill.name === '..' || /[\/\\\r\n]/.test(skill.name)) throw new Error('Invalid skill name.');
@@ -225,46 +222,101 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     planned.push({ skill, targets, files });
   }
 
-  // Every folder this call creates is listed as soon as it exists, so a
-  // failure removes it even before ACP's marker is in it; a folder left empty
-  // would otherwise look like the project's own and block every retry.
-  const created: string[] = [];
+  // One staging folder per skill folder for this call, hidden from Git before
+  // anything is in it. Old copies are moved into it too, so a failure can put
+  // them back and success removes them with it.
+  const staging = new Map<string, string>();
+  const stageIn = (target: string) => {
+    const base = path.dirname(target);
+    let folder = staging.get(base);
+    if (!folder) {
+      fs.mkdirSync(base, { recursive: true });
+      folder = fs.mkdtempSync(path.join(base, STAGING_PREFIX));
+      staging.set(base, folder);
+      fs.writeFileSync(path.join(folder, '.gitignore'), '*\n');
+    }
+    return folder;
+  };
+  const swapped: Array<{ target: string; old?: string }> = [];
+  let keepStaging = false;
   try {
+    const built: Array<{ skill: DesignSkill; pairs: Array<{ target: string; copy: string }> }> = [];
     for (const { skill, targets, files } of planned) {
       safe();
-      if (targets.some(ownedByProject)) {
-        targets.forEach(target => { if (!ownedByProject(target)) removeOwned(target); });
-        skipped.push(skill.name);
-        continue;
-      }
       // Other callers that want this copy keep their claim on the new one.
       const scopes = [...new Set([...targets.filter(owned).flatMap(scopesOf), scope])];
-      for (const target of targets) {
-        fs.rmSync(target, { recursive: true, force: true });
-        fs.mkdirSync(target, { recursive: true });
-        created.push(target);
-        // The marker goes in first, so a copy stopped part-way is still known
-        // to be ACP's and is replaced on the next run. The ignore file follows
-        // before any of the skill's files, so Git never sees one of them.
-        writeMarker(target, skill.repository, scopes);
-        fs.writeFileSync(path.join(target, '.gitignore'), '*\n');
-        // The skill's own top-level .gitignore would undo that, so it is left out.
+      const pairs = targets.map(target => {
+        const copy = path.join(stageIn(target), 'new', skill.name);
+        fs.mkdirSync(copy, { recursive: true });
+        // The marker goes in first, then the ignore file, before any of the
+        // skill's files, so Git never sees one of them.
+        writeMarker(copy, skill.repository, scopes);
+        fs.writeFileSync(path.join(copy, '.gitignore'), '*\n');
         for (const [file, content] of files) {
-          if (file === '.gitignore') continue;
-          fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
-          writeSkillFile(path.join(target, file), content);
+          if (reserved(file)) continue;
+          fs.mkdirSync(path.dirname(path.join(copy, file)), { recursive: true });
+          writeSkillFile(path.join(copy, file), content);
         }
-        if (!hasRegularManifest(target)) throw new Error(`${skill.name} has no SKILL.md after copying, so it was not attached.`);
+        if (!hasRegularManifest(copy)) throw new Error(`${skill.name} has no SKILL.md after copying, so it was not attached.`);
+        return { target, copy };
+      });
+      built.push({ skill, pairs });
+    }
+
+    // Every copy is written; now they go in. A project skill that appeared
+    // meanwhile still wins.
+    safe();
+    for (const { skill, pairs } of built) {
+      if (pairs.some(({ target }) => ownedByProject(target))) { skipped.push(skill.name); continue; }
+      for (const { target, copy } of pairs) {
+        const entry: { target: string; old?: string } = { target };
+        if (exists(target)) {
+          entry.old = path.join(stageIn(target), 'old', skill.name);
+          fs.mkdirSync(path.dirname(entry.old), { recursive: true });
+          fs.renameSync(target, entry.old);
+        }
+        swapped.push(entry);
+        fs.renameSync(copy, target);
       }
       attached.push(skill.name);
     }
   } catch (error) {
-    safe();
-    for (const target of created) fs.rmSync(target, { recursive: true, force: true });
+    // Put back what was swapped, newest first.
+    for (const { target, old } of swapped.reverse()) {
+      try {
+        if (exists(target) && owned(target)) fs.rmSync(target, { recursive: true, force: true });
+        if (old) fs.renameSync(old, target);
+      } catch {
+        // An earlier copy that cannot go back is kept rather than deleted.
+        keepStaging = true;
+      }
+    }
+    if (keepStaging) throw new Error(`${error instanceof Error ? error.message : error}; earlier skill copies are kept in ${[...staging.values()].join(', ')}`);
     throw error;
+  } finally {
+    if (!keepStaging) for (const folder of staging.values()) fs.rmSync(folder, { recursive: true, force: true });
+  }
+
+  // A worktree can be used again. A skill this caller attached for an earlier
+  // run and not chosen now is withdrawn, last, so a failure above never
+  // withdraws anything. Folders without ACP's marker are the project's.
+  for (const folder of SKILL_FOLDERS) {
+    const base = path.join(worktree, folder);
+    let names: string[];
+    try { names = fs.readdirSync(base); } catch { continue; }
+    for (const name of names) {
+      const target = path.join(base, name);
+      if (wanted.has(name) || name.startsWith(STAGING_PREFIX) || !owned(target)) continue;
+      const scopes = scopesOf(target);
+      if (!scopes.includes(scope)) continue;
+      const others = scopes.filter(item => item !== scope);
+      if (others.length) { const data = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8')); writeMarker(target, data?.source, others); }
+      else removeOwned(target);
+    }
   }
   return { attached, skipped };
 }
+
 /**
  * What the agent is told. This is what makes the skills work without the
  * user calling them: the agent is asked to follow them before it starts.
