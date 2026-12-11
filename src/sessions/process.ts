@@ -14,6 +14,26 @@ function entryPoint(): string {
   return fs.existsSync(built) ? built : fileURLToPath(new URL('../cli/main.ts', import.meta.url));
 }
 
+type Env = Record<string, string | undefined>;
+
+/**
+ * How to start the worker for `sessionId`. Inside the desktop app
+ * `execPath` is the app's own binary. Its RunAsNode fuse is off, so it
+ * cannot be used as a general Node; it is started in its worker mode
+ * instead, which accepts only a session id and runs acp's own entry
+ * (desktop/src/core/worker.ts). In development Electron also needs the
+ * app's folder, which the desktop app passes as ACP_DESKTOP_APP.
+ */
+export function workerLaunch(sessionId: string, host: { execPath: string; execArgv: string[]; entry: string; env: Env; electron: boolean }): { file: string; args: string[]; env: Env } {
+  const env = { ...host.env };
+  // Discovery is decided once by the launcher, before project configuration is loaded.
+  for (const key of Object.keys(env)) if (['ACP_DESKTOP_DISCOVERY', 'ACP_DESKTOP_APP'].includes(key.toUpperCase())) delete env[key];
+  if (!host.electron) return { file: host.execPath, args: [...host.execArgv, host.entry, 'sessions:work', sessionId], env };
+  const appFolder = host.env.ACP_DESKTOP_APP;
+  delete env.ELECTRON_RUN_AS_NODE;
+  return { file: host.execPath, args: [...(appFolder ? [appFolder] : []), '--acp-session-worker', sessionId], env };
+}
+
 export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses): SessionDeps {
   return {
     run: runCommand,
@@ -30,9 +50,10 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
         // stops the agent it started. execArgv carries a loader such as tsx
         // when ACP runs from its sources.
         // Without ACP_API_TOKEN: the token is for the person's own tools.
-        const child = spawn(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId, ...(turn ? [String(turn)] : [])], {
+        const launch = workerLaunch(sessionId, { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: agentEnv(), electron: Boolean(process.versions.electron) });
+        const child = spawn(launch.file, [...launch.args, ...(turn ? [String(turn)] : [])], {
           cwd: where.root,
-          env: agentEnv(),
+          env: launch.env,
           detached: true,
           stdio: ['ignore', 'ignore', errors],
           windowsHide: true,

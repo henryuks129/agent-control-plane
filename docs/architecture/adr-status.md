@@ -31,7 +31,7 @@ How to read this page:
 | 0005 | Governed design library | Built as a folder convention and code-owner review; no promote step |
 | 0006 | Model registry, health, routing | Partly built for API models; agents now have their own size- and usage-aware routing |
 | 0007 | Shared memory, Agent Exchange, orchestrators | Memory, plan usage and parallel sessions partly built; exchange, orchestrators, tracing, sandbox not built |
-| 0008 | Repository, CI, distribution, product decisions | CI (pinned actions, size labels), Docker, branch flow, memory core and skills import built; clients, desktop, website downloads, reporting not built |
+| 0008 | Repository, CI, distribution, product decisions | CI (pinned actions, size labels), Docker, branch flow, memory core, skills import and the unsigned desktop app built; website downloads and reporting not built |
 | 0009 | Sessions | Built as written; the ADR is still marked Proposed |
 
 The biggest finding is structural, not per-ADR: **there are two engines in
@@ -219,7 +219,7 @@ Q15.
 | §2 Actions pinned to a commit SHA | Built | Every `uses:` is a full SHA with the version in a comment, for example `.github/workflows/ci.yml:25-26`, `pages.yml:28` | — |
 | §3 Website preview per PR; Docker image per PR | Not built; conflicts | The site is published to GitHub Pages from `main` only: `.github/workflows/pages.yml:4-8` | Per-PR previews. Q7 |
 | §4 Docker: health check, compose, CI smoke | Built | `Dockerfile:26`, `compose.yaml`, `ci.yml:37-60` | GHCR images |
-| §5 Electron desktop app, signing | Not built | No desktop folder | All |
+| §5 Electron desktop app, signing | Partly built | `desktop/` builds unsigned installers for every OS and architecture in CI (`.github/workflows/desktop.yml`); signing and notarisation wait for accounts (ADR-0010) | All |
 | §6 Download page with OS detection, install commands | Not built **(UI)** | `site/index.html` is a landing page; test "only install steps that work today are shown" | Download page |
 | §7 Issue forms, labels, report form | Not built | No `.github/ISSUE_TEMPLATE/`; no `SECURITY.md` | All; report form is **(UI)** |
 | §8 Git host view | Not built **(UI)** | — | All |
@@ -250,7 +250,7 @@ Q15.
 | 3 | Agent runtime | Partly built (one request per run; no threads, no task list, no approvals, no usage) |
 | 4 | Web app **(UI)** | Built in `web/`, served by `acp start`; design in `design-library/candidates/app-v3/` |
 | 5 | Terminal (same threads) | Not built (today's CLI has no threads) |
-| 6 | Desktop app **(UI)** | Not built |
+| 6 | Desktop app **(UI)** | Built in `desktop/`: the same web app in Electron, unsigned installers for macOS, Windows and Linux |
 | 7 | Thread extras **(UI)** | Not built |
 | 8 | Remote | Not built |
 
@@ -293,12 +293,12 @@ flowchart TD
     cli["acp CLI<br/>one-word commands<br/>src/cli/command.ts"]:::built
     mcpc["Outside agents over MCP<br/>src/mcp/server.ts"]:::built
     webapp["Web app (acp start)<br/>web/ + src/app/api.ts"]:::built
-    desktop["Desktop app<br/>same app, native window"]:::planned
+    desktop["Desktop app<br/>same app, native window<br/>desktop/"]:::built
   end
 
   user --> cli
   user --> webapp
-  user -.-> desktop
+  user --> desktop
 
   subgraph runner[Agent runner: acp run, acp new / send]
     size["Estimate size S/M/L, no model call<br/>src/routing/size.ts"]:::built

@@ -9,8 +9,9 @@ import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveCommand } from '../src/cli/command.js';
 import { agentEnv, runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
-import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
+import { agentErrorDetail, newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
+
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
@@ -312,6 +313,50 @@ test('a failed turn, a refused sign-in and a timeout each leave the session need
   }
 });
 
+// OpenCode's JSON output says only "Unexpected server error" when it fails;
+// the reason is in its own log, which --print-logs sends to standard error.
+const OPENCODE_FAILURE = [
+  'timestamp=2026-12-05T05:07:26.700Z level=INFO run=357aac0c message="creating instance"',
+  'timestamp=2026-12-05T05:07:26.764Z level=ERROR run=357aac0c message=failed ref=err_2f82c21d error="ProviderModelNotFoundError: Model not found: zai-coding-plan/glm-4.6. Did you mean: glm-5.3, glm-5.3-flash, glm-5.4?" cause="ProviderModelNotFoundError: Model not found: zai-coding-plan/glm-4.6.\n    at <anonymous> (/$bunfs/root/chunk.js:2:64699)"',
+].join('\n');
+
+test('OpenCode runs with its error log on standard error', () => {
+  for (const turn of [{ mode: 'ask' as const, cwd: '/w', firstTurn: true }, { mode: 'edit' as const, cwd: '/w', agentSessionId: 'ses_1', firstTurn: false }]) {
+    const args = sessionTurnArgs('opencode', turn);
+    const at = args.indexOf('--print-logs');
+    assert.ok(at > 0, 'logs are printed');
+    assert.deepEqual(args.slice(at + 1, at + 3), ['--log-level', 'ERROR'], 'errors only, so the output stays small');
+  }
+});
+
+test('OpenCode’s real error is read from its log', () => {
+  assert.equal(agentErrorDetail('opencode', OPENCODE_FAILURE), 'Model not found: zai-coding-plan/glm-4.6. Did you mean: glm-5.3, glm-5.3-flash, glm-5.4?');
+  assert.equal(agentErrorDetail('opencode', 'timestamp=x level=INFO message="ok"'), undefined);
+  assert.equal(agentErrorDetail('opencode', ''), undefined);
+  assert.equal(agentErrorDetail('codex', OPENCODE_FAILURE), undefined, 'only OpenCode writes this log format');
+});
+
+test('an OpenCode error that contains a secret is not shown', () => {
+  const leaked = 'timestamp=x level=ERROR message=failed error="AuthError: bad key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH for provider"';
+  const detail = agentErrorDetail('opencode', leaked)!;
+  assert.ok(!detail.includes('sk-ant-api03'), detail);
+  assert.match(detail, /AuthError/);
+});
+
+test('a failed OpenCode turn shows OpenCode’s reason, not only its generic error', async () => {
+  const project = tempProject();
+  const failed: CommandResult = { code: 1, stdout: '{"type":"error","sessionID":"ses_x","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details."}}}\n', stderr: OPENCODE_FAILURE, missing: false };
+  const { run } = fakeAgents({ reply: () => failed });
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'opencode', request: 'hi', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const after = new SessionStore(project.dataDir).get(session.id)!;
+  assert.equal(after.status, 'needs you');
+  assert.match(after.reason!, /OpenCode stopped: Model not found: zai-coding-plan\/glm-4\.6/);
+  const output = readOutput(project.dataDir, session.id, 0).text;
+  assert.match(output, /error: Model not found: zai-coding-plan\/glm-4\.6/);
+});
+
 test('a follow-up to a session that is still working is refused', async () => {
   const project = tempProject();
   const { deps } = fakeDeps(fakeAgents().run);
@@ -479,6 +524,15 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
   assert.equal(calls.length, 0);
 });
 
+test('revoked OpenCode credentials retain the sign-in recovery command', async () => {
+ const project=tempProject();const {run}=fakeAgents({reply:()=>({code:1,stdout:'',stderr:'level=ERROR error="AuthError: token has been revoked"',missing:false})});const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'opencode',request:'x',mode:'ask'},deps);await runTurn({dataDir:project.dataDir},session.id,{run});
+ const after=new SessionStore(project.dataDir).get(session.id)!;assert.match(after.reason!,/acp connect opencode --again/);
+});
+test('model selection diagnostics cannot persist a synthetic API key',()=>{
+ const detail=agentErrorDetail('opencode','level=ERROR error="ProviderModelNotFoundError: Model not found: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"');
+ assert.ok(!detail?.includes('sk-ant-api03'));
+});
 
 // ---- Review findings: who may use the API ----
 
@@ -917,6 +971,24 @@ test('a Claude follow-up without a native session ID warns that only prior reque
  const result=await runSessionsCommand('sessions:send',['interrupted','continue'],where(project),{...deps,write:()=>{}});
  assert.match(result.output,/new Claude.*conversation|Claude.*new conversation/);
  assert.match(result.output,/earlier requests/);
+
+});
+
+test('a follow-up whose worker throws releases only its own turn', async () => {
+ const project=tempProject(); const {run}=fakeAgents(); const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'codex',request:'first',mode:'ask'},deps);
+ await runTurn({dataDir:project.dataDir},session.id,{run});
+ const next=await sendFollowUp(where(project),session.name,'next',{...deps,startWorker:()=>{throw new Error('EMFILE: synthetic startup failure')}});
+ assert.equal(next.status,'needs you');assert.match(next.reason!,/EMFILE/);
+ const store=new SessionStore(project.dataDir);try{assert.equal(store.turns(session.id).at(-1)?.outcome,'needs you');}finally{store.close();}
+});
+test('POSIX project matching does not equate a backslash with a separator',{skip:process.platform==='win32'},async()=>{
+ const project=tempProject();const {run}=fakeAgents();const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'codex',request:'first',mode:'ask'},deps);
+ const store=new SessionStore(project.dataDir);try{
+ const other=session.project.replace(/\//g,'\\');
+ assert.equal(store.find(other,session.name),undefined);assert.deepEqual(store.list(other),[]);assert.equal(store.nameTaken(other,session.name),false);
+ }finally{store.close();}
 });
 
 test('Git inspection preserves successful measurements and reports unavailable ones', async () => {
@@ -932,4 +1004,14 @@ test('Git inspection preserves successful measurements and reports unavailable o
   const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
   assert.match(text, /changed   changed.ts/);
   assert.match(text, /commits   unavailable/);
+});
+
+test('a long progress message never pushes the final answer out of the checkpoint', async () => {
+  const { checkpointMessage } = await import('../src/sessions/checkpoint.js');
+  const final = 'Done: the login test passes now.';
+  const kept = checkpointMessage(['Looking around. '.repeat(60), final]);
+  assert.ok(kept.endsWith(final), kept);
+  assert.ok(kept.length <= 600);
+  assert.equal(checkpointMessage(['First.', 'Second.']), 'First. Second.');
+  assert.equal(checkpointMessage([]), '');
 });

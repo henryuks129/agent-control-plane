@@ -110,6 +110,10 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {
   // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
   const placed: string[] = [];
+  for (const folder of context.folders) {
+    const target = path.resolve(worktree, folder);
+    if (!target.startsWith(path.resolve(worktree) + path.sep) || !insideReally(worktree,target) || !fs.statSync(target).isDirectory()) throw new ContextError(400, folder + ' is not available in this thread checkout');
+  }
   try {
     if (context.attachments.length) {
       const target = realFolderIn(worktree, ATTACHMENTS_IN_WORKTREE);

@@ -5,6 +5,8 @@ RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
 COPY tests ./tests
+# The desktop app's Electron-free rules are tested with the rest of acp.
+COPY desktop/src/core ./desktop/src/core
 # The standard build includes the web app served at /.
 COPY web ./web
 RUN npm run build

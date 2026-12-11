@@ -107,18 +107,16 @@ docker compose up -d
 ### The desktop app
 
 The desktop app is the same web app in its own window, with acp's server
-running inside it. It lives in `desktop/` and is still in review, so it is
-not in this branch yet. Once it lands, run it from the repository root
-after the install steps above:
+running inside it. It lives in `desktop/`; its installers are unsigned for
+now. Run it from the repository root after the install steps above:
 
 ```bash
-cd desktop
-npm ci
-npm start
+(cd desktop && npm ci && npm start)
 ```
 
-It asks for a project folder the first time. `desktop/README.md` will
-explain how to build the installers for each operating system.
+It asks for a project folder the first time, and uses the agents installed
+and signed in on your computer. [desktop/README.md](desktop/README.md)
+explains how to build and check the installers for each operating system.
 
 ### The `acp` command
 

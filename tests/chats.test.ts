@@ -22,7 +22,8 @@ import { chatId as chatIdFor } from '../src/chats/files.js';
 const SECRET = `sk-${'a1B2'.repeat(8)}`;
 
 function setup() {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-chats-')));
+  // The native spelling, as the app resolves projects: on Windows the temporary folder can be given in its short 8.3 form.
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-chats-')));
   const root = path.join(base, 'my-app');
   fs.mkdirSync(root);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });

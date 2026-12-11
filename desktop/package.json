@@ -1,0 +1,29 @@
+{
+  "name": "acp-desktop",
+  "productName": "acp",
+  "version": "0.3.1",
+  "private": true,
+  "description": "acp's desktop app: the acp web app in a native window, with acp's own server inside.",
+  "license": "MIT",
+  "author": "henryuks",
+  "homepage": "https://github.com/henryuks129/agent-control-plane",
+  "type": "module",
+  "main": "dist/main.js",
+  "engines": {
+    "node": "^22.15.0 || >=23.10.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "stage": "node scripts/stage-acp.mjs",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && npm run stage && electron-builder --publish never",
+    "check-release": "node scripts/check-release.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "allowScripts": {
+    "electron-winstaller": false
+  }
+}

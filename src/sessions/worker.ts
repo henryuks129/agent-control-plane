@@ -16,8 +16,8 @@ import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
-import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
-import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
+import { agentErrorDetail, newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
+import { checkpointMessage, nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
 const exec = promisify(execFile);
@@ -113,13 +113,19 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
 
 export async function gitState(session: Session, inspect: (args: string[]) => Promise<string> = async args => (await exec('git', args, { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout): Promise<{ changed: string[]; commits: number; gitInspection: { changed: boolean; commits: boolean } }> {
   // Independent measurements: one unavailable command must not erase the other.
-  const [status, count] = await Promise.allSettled([
+  const [status, count, committed] = await Promise.allSettled([
     inspect(['status', '--porcelain', '-uall']),
     inspect(['rev-list', '--count', 'HEAD', '^' + session.base]),
+    // Every path that differs from the base, committed or not; ACP's private inputs never count.
+    inspect(['diff', '--name-only', '-z', session.base, '--', '.', ':(exclude).acp/local/**']),
   ]);
   const commits = count.status === 'fulfilled' ? Number(count.value.trim()) : NaN;
+  const untracked = status.status === 'fulfilled' ? status.value.split('\n').filter(line => line.startsWith('?? ')).map(line => line.slice(3)) : [];
+  const changed = status.status === 'fulfilled' && committed.status === 'fulfilled'
+    ? [...new Set([...committed.value.split('\0').filter(Boolean), ...untracked])].sort()
+    : status.status === 'fulfilled' ? status.value.split('\n').filter(Boolean).map(line => line.slice(3)).sort() : [];
   return {
-    changed: status.status === 'fulfilled' ? status.value.split('\n').filter(Boolean).map(line => line.slice(3)).sort() : [],
+    changed,
     commits: Number.isFinite(commits) ? commits : 0,
     gitInspection: { changed: status.status === 'fulfilled', commits: Number.isFinite(commits) },
   };
@@ -182,7 +188,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
   let reported = session.agentSessionId;
-  let lastMessage = '';
+  let messages: string[] = [];
   let latest = '';
   let pending = '';
   // A failure inside the output handler would happen outside this function's
@@ -206,7 +212,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
           latest = event.text;
           // Claude Code's turn is several messages between tool calls; the
           // checkpoint keeps all of them, as a summary would.
-          lastMessage = session.agent === 'claude' && lastMessage ? `${lastMessage}\n${event.text}` : event.text;
+          messages = session.agent === 'claude' ? [...messages, event.text] : [event.text];
         }
       }
 
@@ -261,9 +267,11 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     reason = `${agent.name} ran out of time after ${minutes} minutes. Its work so far is kept in the worktree`;
   } else if (result.code !== 0) {
     status = 'needs you';
+    const detail = agentErrorDetail(session.agent, result.stderr);
+    if (detail) { append(log, `error: ${detail}\n`); emit('error', detail); }
     reason = SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
       ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
-      : `${agent.name} exited with code ${result.code}`;
+      : detail ? `${agent.name} stopped: ${detail}` : `${agent.name} exited with code ${result.code}`;
   }
   // Claude Code's conversation exists once a turn has gone through.
   if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
@@ -289,7 +297,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     changed,
     commits,
     gitInspection,
-    lastMessage: shorten(lastMessage),
+    lastMessage: checkpointMessage(messages),
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };

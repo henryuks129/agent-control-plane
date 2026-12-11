@@ -1,0 +1,338 @@
+// acp's desktop app: the acp web app in a native window, with acp's own
+// server (`acp ui`) running inside the app. ADR-0010 explains each choice.
+//
+// The page is the same one a browser gets from `acp ui`. It runs sandboxed,
+// with no Node and no filesystem access; everything native (menu, titlebar,
+// dialogs, the server's lifecycle) lives here in the main process.
+
+import { app, BrowserWindow, dialog, Menu, session, shell, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
+import { menuTemplate, type MenuItem } from './core/menu.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest } from './core/policy.js';
+import { rememberProject } from './core/recent.js';
+import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth } from './core/server.js';
+import { parseShellPath, shellPathCommand } from './core/shell-path.js';
+import { windowOptions } from './core/window.js';
+import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
+import { oneAtATime, quitWithoutWindow } from './core/queue.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const REPO = 'https://github.com/henryuks129/agent-control-plane';
+// Only for CI: start, load the page, save a screenshot and quit.
+const SMOKE = process.env.ACP_DESKTOP_SMOKE === '1';
+// Smoke runs must never replace a developer's recent projects or app settings.
+if (SMOKE) app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'acp-desktop-smoke-')));
+
+app.setName('acp');
+// Every renderer is sandboxed, including any created by mistake later.
+app.enableSandbox();
+
+// acp's server starts session workers by running this binary again in worker mode.
+const worker = parseWorkerArgs(process.argv);
+if (worker !== undefined) {
+  runWorker(worker);
+} else if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const window = BrowserWindow.getAllWindows()[0];
+    // With no project open yet, ask for one rather than show an empty window.
+    if (!window) return void (server ? openWindow() : chooseProject());
+    if (window.isMinimized()) window.restore();
+    window.focus();
+  });
+  app.whenReady().then(start).catch(error => fail(error));
+}
+
+/**
+ * A session's background worker: acp's own CLI with `sessions:work`, run in
+ * this process. No window, no Dock icon, and not the single instance (the
+ * worker must not wake the open window). It keeps going after the app quits.
+ */
+function runWorker(request: WorkerRequest | 'invalid') {
+  if (request === 'invalid') {
+    console.error('acp: refused a malformed session worker request');
+    return app.exit(2);
+  }
+  app.dock?.hide();
+  const entry = path.join(acpRoot(), 'dist', 'src', 'cli', 'main.js');
+  process.argv = workerArgv(process.execPath, entry, request);
+  import(pathToFileURL(entry).href).catch(error => { console.error(error); app.exit(1); });
+}
+
+// ---- Settings: the app's own preferences, never acp's state ----
+
+interface Settings { recent: string[] }
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+function readSettings(): Settings {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) as Partial<Settings>;
+    return { recent: Array.isArray(parsed.recent) ? parsed.recent.filter((item): item is string => typeof item === 'string') : [] };
+  } catch { return { recent: [] }; }
+}
+function writeSettings(settings: Settings) {
+  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+  fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
+}
+
+// ---- acp's server ----
+
+/** acp inside the app, or the repository itself while developing. */
+function acpRoot() { return app.isPackaged ? path.join(process.resourcesPath, 'acp') : path.resolve(here, '..', '..'); }
+
+let server: { process: UtilityProcess; origin: string; project: string; token: string; exit?: string } | undefined;
+let shellPath: Promise<string | undefined> | undefined;
+
+/** The login shell's PATH, asked once, never longer than five seconds. */
+function loginShellPath(): Promise<string | undefined> {
+  shellPath ??= new Promise(resolve => {
+    const command = shellPathCommand(process.platform, process.env);
+    if (!command) return resolve(undefined);
+    execFile(command.file, command.args, { timeout: 5000, encoding: 'utf8' }, (_error, stdout) => resolve(parseShellPath(stdout ?? '')));
+  });
+  return shellPath;
+}
+
+function serverLog() {
+  const folder = app.getPath('logs');
+  fs.mkdirSync(folder, { recursive: true });
+  return fs.createWriteStream(path.join(folder, 'server.log'), { flags: 'a' });
+}
+
+async function startServer(project: string) {
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const launch = serverLaunch({ acpRoot: acpRoot(), project });
+  const env = serverEnvironment({ base: process.env, port, shellPath: await loginShellPath() });
+  const instance = randomBytes(32).toString('hex');
+  const token = randomBytes(32).toString('hex');
+  env.ACP_DESKTOP_INSTANCE = instance;
+  env.ACP_API_TOKEN = token;
+  // In development Electron needs the app folder to start the worker mode again.
+  if (!app.isPackaged) env.ACP_DESKTOP_APP = app.getAppPath();
+  const log = serverLog();
+  log.write(`\n--- ${new Date().toISOString()} starting acp in ${project} on ${origin}\n`);
+  const child = utilityProcess.fork(path.join(here, 'server-bootstrap.cjs'), [], { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
+  child.postMessage(serverBootstrap(launch.entry, launch.args, env));
+  const current: NonNullable<typeof server> = { process: child, origin, project, token };
+  server = current;
+  child.stdout?.pipe(log, { end: false });
+  child.stderr?.pipe(log, { end: false });
+  child.on('exit', code => { current.exit = `exited with code ${code}`; log.write(`--- acp ${current.exit}\n`); });
+  await waitForHealth(origin, { exited: () => current.exit, instance });
+  return current;
+}
+
+/** Asks the server to stop, and ends it after five seconds if it has not. */
+async function stopServer() {
+  const current = server;
+  server = undefined;
+  if (!current || current.exit) return;
+  await new Promise<void>(resolve => {
+    const force = setTimeout(() => { if (current.process.pid) try { process.kill(current.process.pid, 'SIGKILL'); } catch { /* gone */ } resolve(); }, 5000);
+    current.process.once('exit', () => { clearTimeout(force); resolve(); });
+    current.process.kill();
+  });
+}
+
+// ---- Security for every page the app shows ----
+
+let policy = contentSecurityPolicy([]);
+
+function readPolicy() {
+  const index = path.join(acpRoot(), 'web', 'dist', 'index.html');
+  policy = contentSecurityPolicy(fs.existsSync(index) ? inlineScriptHashes(fs.readFileSync(index, 'utf8')) : []);
+}
+
+function lockDown() {
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((_contents, permission, callback) => callback(permissionAllowed(permission)));
+  ses.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission));
+  // The credential stays in the main process, including across page reloads.
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (!server || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
+    const headers = {...details.requestHeaders};
+    for (const name of Object.keys(headers)) if (name.toLowerCase() === 'authorization') delete headers[name];
+    callback({requestHeaders: {...headers, Authorization: `Bearer ${server.token}`}});
+  });
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    // Only acp's own answers get the policy; the window shows nothing else.
+    if (!server || !details.url.startsWith(`${server.origin}/`)) return callback({});
+    const headers = { ...details.responseHeaders };
+    for (const name of Object.keys(headers)) if (name.toLowerCase() === 'content-security-policy') delete headers[name];
+    callback({ responseHeaders: { ...headers, 'Content-Security-Policy': [policy] } });
+  });
+  app.on('web-contents-created', (_event, contents) => guard(contents));
+}
+
+function guard(contents: WebContents) {
+  const decide = (url: string) => (server ? navigation(url, server.origin) : 'deny');
+  const openOutside = (url: string) => { if (decide(url) === 'external') void shell.openExternal(url); };
+  contents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
+  contents.on('will-navigate', (event, url) => { if (decide(url) !== 'allow') { event.preventDefault(); openOutside(url); } });
+  contents.on('will-redirect', (event, url) => { if (decide(url) !== 'allow') event.preventDefault(); });
+  contents.on('will-attach-webview', event => event.preventDefault());
+}
+
+// ---- The window ----
+
+let window: BrowserWindow | undefined;
+
+function openWindow() {
+  window = new BrowserWindow(windowOptions(process.platform, path.join(here, 'preload.cjs')));
+  window.once('ready-to-show', () => { if (!SMOKE) window?.show(); });
+  window.on('closed', () => { window = undefined; });
+  if (server) void window.loadURL(`${server.origin}/`);
+  if (server && process.platform === 'darwin') window.setRepresentedFilename(server.project);
+  return window;
+}
+
+const queued = oneAtATime();
+/** One open at a time: each stops the current server and starts another. */
+function openProject(project: string) { return queued(() => openProjectNow(project)); }
+
+async function openProjectNow(project: string) {
+  await stopServer();
+  const settings = readSettings();
+  settings.recent = rememberProject(settings.recent, project);
+  writeSettings(settings);
+  buildMenu(settings.recent);
+  for (;;) {
+    try {
+      const started = await startServer(project);
+      if (!window) openWindow();
+      else {
+        await window.loadURL(`${started.origin}/`);
+        if (process.platform === 'darwin') window.setRepresentedFilename(project);
+      }
+      return;
+    } catch (error) {
+      await stopServer();
+      if (SMOKE) throw error;
+      const { response } = await dialog.showMessageBox({
+        type: 'error',
+        message: "acp's server could not start",
+        detail: `${error instanceof Error ? error.message : String(error)}\n\nProject: ${project}\nLog: ${path.join(app.getPath('logs'), 'server.log')}`,
+        buttons: ['Try Again', 'Choose Another Project…', 'Show Log', 'Quit'],
+        defaultId: 0,
+        cancelId: 3,
+      });
+      // Not awaited: the choice opens through the queue this open is still holding.
+      if (response === 1) return void chooseProject();
+      if (response === 2) await shell.openPath(app.getPath('logs'));
+      if (response === 3) return app.quit();
+    }
+  }
+}
+
+async function chooseProject() {
+  const result = await dialog.showOpenDialog({ title: 'Open a project folder', buttonLabel: 'Open', properties: ['openDirectory', 'createDirectory'] });
+  if (result.canceled || !result.filePaths[0]) {
+    if (quitWithoutWindow(process.platform, Boolean(window))) app.quit();
+    return;
+  }
+  await openProject(result.filePaths[0]);
+}
+
+// ---- The menu ----
+
+function buildMenu(recent: string[]) {
+  const toElectron = (item: MenuItem): MenuItemConstructorOptions => {
+    const { action, project, submenu, ...rest } = item;
+    const options = { ...rest } as MenuItemConstructorOptions;
+    if (submenu) options.submenu = submenu.map(toElectron);
+    if (action) options.click = () => void run(action, project);
+    return options;
+  };
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(process.platform, { appName: 'acp', dev: !app.isPackaged, recent }).map(toElectron)));
+}
+
+async function run(action: NonNullable<MenuItem['action']>, project?: string) {
+  if (action === 'open-project') return chooseProject();
+  if (action === 'open-recent' && project) return openProject(project);
+  if (action === 'reload-server' && server) return openProject(server.project);
+  if (action === 'open-docs') return shell.openExternal(`${REPO}#readme`);
+  if (action === 'report-issue') return shell.openExternal(`${REPO}/issues/new/choose`);
+  if (action === 'show-logs') return void shell.openPath(app.getPath('logs'));
+}
+
+// ---- Starting and quitting ----
+
+/** The project named on the command line, the last one opened, or none. */
+function firstProject(): string | undefined {
+  const named = process.env.ACP_DESKTOP_PROJECT ?? process.argv.slice(app.isPackaged ? 1 : 2).find(arg => !arg.startsWith('-'));
+  const candidates = [named, readSettings().recent[0]].filter((item): item is string => Boolean(item));
+  return candidates.map(item => path.resolve(item)).find(item => fs.existsSync(item) && fs.statSync(item).isDirectory());
+}
+
+async function start() {
+  app.setAboutPanelOptions({ applicationName: 'acp', applicationVersion: app.getVersion(), website: REPO });
+  readPolicy();
+  lockDown();
+  buildMenu(readSettings().recent);
+  const project = firstProject();
+  if (project) await openProject(project);
+  else if (SMOKE) throw new Error('ACP_DESKTOP_PROJECT is needed for the smoke test');
+  else await chooseProject();
+  if (SMOKE) await smoke();
+}
+
+/** CI only: proves the packaged app starts acp and shows the web app. */
+async function smoke() {
+  const shown = window ?? openWindow();
+  // A page blocked by the Content Security Policy says so in the console.
+  const blocked: string[] = [];
+  shown.webContents.on('console-message', details => { if (/Content Security Policy/i.test(details.message)) blocked.push(details.message); });
+  shown.webContents.reload();
+  await new Promise<void>(resolve => shown.webContents.once('did-finish-load', () => resolve()));
+  // Wait for the web app to draw real text, not only its loading placeholder.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !(await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().length > 0"))) await new Promise(resolve => setTimeout(resolve, 250));
+  const text = await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().slice(0, 80) ?? ''");
+  const title = await shown.webContents.executeJavaScript('document.title');
+  const hasNode = await shown.webContents.executeJavaScript("typeof require !== 'undefined' || typeof process !== 'undefined'");
+  const desktop = await shown.webContents.executeJavaScript('JSON.stringify(window.acpDesktop)');
+  // Which agents acp found with the PATH the app gave it.
+  const agents = await fetch(`${server?.origin}/api/app/agents`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json() as Promise<{ agents?: Array<{ id: string; installed: boolean }> }>).then(body => body.agents?.filter(agent => agent.installed).map(agent => agent.id) ?? null, () => null);
+  const overview = await fetch(`${server?.origin}/api/app/overview`, {headers:{Authorization:`Bearer ${server?.token}`}}).then(response=>response.json()) as {project?:{root?:string;problem?:string}};
+  const shot = process.env.ACP_DESKTOP_SMOKE_SHOT;
+  // The screenshot is evidence for people, not a check: a GPU-less runner can fail to capture.
+  if (shot) await shown.webContents.capturePage().then(image => fs.writeFileSync(shot, image.toPNG()), error => console.warn(`No screenshot: ${error instanceof Error ? error.message : String(error)}`));
+  console.log(`ACP_DESKTOP_SMOKE ${JSON.stringify({ url: shown.webContents.getURL().split('#')[0], title, text, cspBlocked: blocked, nodeInPage: hasNode, agentsFound: agents, project: overview.project, acpDesktop: desktop, platform: process.platform, arch: process.arch })}`);
+  if (hasNode) throw new Error('The page can reach Node');
+  if (blocked.length) throw new Error('The Content Security Policy blocked part of the page');
+  if (!text) throw new Error('The web app drew nothing');
+  if (!overview.project?.root) throw new Error(overview.project?.problem ?? 'The app could not read its project');
+  if (/Connect to acp|Instance access token/.test(text)) throw new Error('Desktop reload lost authenticated access');
+  await stopServer();
+  app.exit(0);
+}
+
+function fail(error: unknown) {
+  console.error(error);
+  if (SMOKE) return app.exit(1);
+  dialog.showErrorBox('acp could not start', error instanceof Error ? error.message : String(error));
+  app.exit(1);
+}
+
+let quitting = false;
+app.on('before-quit', event => {
+  if (quitting || !server) return;
+  event.preventDefault();
+  quitting = true;
+  void stopServer().finally(() => app.quit());
+});
+
+app.on('window-all-closed', () => {
+  // macOS apps stay open without windows; the Dock icon brings one back.
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('activate', () => {
+  if (!window && server) openWindow();
+});
