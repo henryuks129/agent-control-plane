@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentEnv, runCommand } from '../providers/detect.js';
 import type { SessionDeps } from './service.js';
+import { withoutDotEnvCopies } from '../core/dotenv.js';
 
 /** ACP's own entry point, whether it runs built (`.js`) or from the sources (`.ts`). */
 function entryPoint(): string {
@@ -32,7 +33,9 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
         // Without ACP_API_TOKEN: the token is for the person's own tools.
         const child = spawn(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId, ...(turn ? [String(turn)] : [])], {
           cwd: where.root,
-          env: agentEnv(),
+          // The worker loads .env itself; copies from it are left out so a
+          // key removed since acp started is not passed on as the shell's.
+          env: withoutDotEnvCopies(agentEnv()),
           detached: true,
           stdio: ['ignore', 'ignore', errors],
           windowsHide: true,

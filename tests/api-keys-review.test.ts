@@ -15,7 +15,7 @@ import { defaultKeyStore, envFileBackend, gitIgnores, KeyStore, type SecretBacke
 import { readSecret } from '../src/keys/prompt.js';
 import { answerQuestion } from '../src/keys/run.js';
 import { runKeysCommand } from '../src/keys/cli.js';
-import { copiedFromDotEnv } from '../src/core/dotenv.js';
+import { copiedFromDotEnv, withoutDotEnvCopies } from '../src/core/dotenv.js';
 import { agentById } from '../src/providers/registry.js';
 
 const KEY = 'sk-test-0123456789abcdefTESTKEY';
@@ -198,4 +198,38 @@ test('a question gives up after the time it was given', async () => {
     await assert.rejects(answerQuestion({ root, dataDir: path.join(root, '.data'), model: 'moonshot/kimi-k3', request: 'q', files: [], timeoutMs: 50 }, { store: store(), fetch }), /no answer/);
   } finally { clearTimeout(hold); }
   assert.ok(Date.now() - started < 5_000);
+});
+
+// ---- Follow-ups: Git metadata elsewhere, and copies of .env values ----
+
+test('a Git error fails closed when Git may keep its metadata elsewhere', async () => {
+  const folder = temp(); // no .git anywhere above a fresh temporary folder
+  const failing = async () => ({ code: 128, stdout: '', stderr: 'fatal: bad config', missing: false });
+  assert.equal(await gitIgnores(path.join(folder, '.env'), {}, failing), true, 'surely no repository');
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) {
+    assert.equal(await gitIgnores(path.join(folder, '.env'), { [name]: '/elsewhere' }, failing), false, name);
+  }
+});
+
+test('removing a key drops the copy acp made from .env, and never a shell value', async () => {
+  const env: NodeJS.ProcessEnv = { MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY };
+  copiedFromDotEnv.add('MOONSHOT_API_KEY');
+  try {
+    const store = defaultKeyStore(temp(), env);
+    await store.remove(apiProviderById('moonshot')!);
+    await store.remove(apiProviderById('xai')!);
+    assert.equal(env.MOONSHOT_API_KEY, undefined, 'programs started later no longer get the removed key');
+    assert.equal(copiedFromDotEnv.has('MOONSHOT_API_KEY'), false);
+    assert.equal(env.XAI_API_KEY, KEY, 'the shell\'s own value is not acp\'s to remove');
+  } finally { copiedFromDotEnv.delete('MOONSHOT_API_KEY'); }
+});
+
+test('a session worker is started without the copies from .env, which it loads itself', () => {
+  copiedFromDotEnv.add('MOONSHOT_API_KEY');
+  try {
+    const env = withoutDotEnvCopies({ MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY, PATH: '/bin' });
+    assert.equal(env.MOONSHOT_API_KEY, undefined);
+    assert.equal(env.XAI_API_KEY, KEY);
+  } finally { copiedFromDotEnv.delete('MOONSHOT_API_KEY'); }
+  assert.match(fs.readFileSync(new URL('../../src/sessions/process.ts', import.meta.url), 'utf8'), /env: withoutDotEnvCopies\(agentEnv\(\)\)/);
 });

@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { copiedFromDotEnv } from '../core/dotenv.js';
+import { forgetDotEnvCopy, withoutDotEnvCopies } from '../core/dotenv.js';
 import { API_PROVIDERS, type ApiProvider } from './providers.js';
 
 export type KeySource = 'keychain' | '.env' | 'environment';
@@ -96,14 +96,18 @@ function insideRepository(dir: string): boolean {
   }
 }
 
-/** True when Git ignores the file, or there is no repository that could commit it. */
-export const gitIgnores = async (file: string): Promise<boolean> => {
-  const result = await secretExec('git', ['-C', path.dirname(file), 'check-ignore', '-q', path.basename(file)]);
+/** True when Git ignores the file, or there is surely no repository that could commit it. */
+export const gitIgnores = async (file: string, env: NodeJS.ProcessEnv = process.env, exec: SecretExec = secretExec): Promise<boolean> => {
+  const result = await exec('git', ['-C', path.dirname(file), 'check-ignore', '-q', path.basename(file)]);
   if (result.code === 0) return true;
   // Git missing or failing (128) says nothing about a repository that is
-  // there, such as one with a damaged config, so only the absence of any
-  // `.git` folder lets the key be written.
-  if (result.missing || result.code === 128) return !insideRepository(path.dirname(file));
+  // there, such as one with a damaged config. The key is written only when
+  // nothing could point to one: no `.git` from the file upwards and no
+  // variable that places Git's metadata somewhere else. Otherwise acp fails closed.
+  if (result.missing || result.code === 128) {
+    const elsewhere = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'].some(name => Boolean(env[name]));
+    return !elsewhere && !insideRepository(path.dirname(file));
+  }
   return false;
 };
 
@@ -192,9 +196,13 @@ export class KeyStore {
   readonly backends: SecretBackend[];
   private readonly env: Record<string, string | undefined>;
 
-  constructor(options: { backends: SecretBackend[]; env?: Record<string, string | undefined> }) {
+  /** Called with each name whose saved value changed, so copies elsewhere can be dropped. */
+  private readonly changed: (name: string) => void;
+
+  constructor(options: { backends: SecretBackend[]; env?: Record<string, string | undefined>; changed?: (name: string) => void }) {
     this.backends = options.backends;
     this.env = options.env ?? {};
+    this.changed = options.changed ?? (() => {});
   }
 
   /** The value and where it came from. A saved key wins over the shell's. */
@@ -253,6 +261,7 @@ export class KeyStore {
         for (const [name, value] of Object.entries(values)) await backend.set(name, value);
         // A setting not given this time must not survive from an older save.
         for (const name of names) if (!(name in values) && before[name] !== undefined) await backend.remove(name);
+        for (const name of names) this.changed(name);
         return backend.name;
       } catch (error) {
         last = error;
@@ -284,6 +293,7 @@ export class KeyStore {
         failed.push({ source: backend.name, error: error instanceof Error ? error.message : String(error) });
       }
     }
+    for (const name of names) this.changed(name);
     return { removed, failed, environment: Boolean(this.env[provider.keyEnv]) };
   }
 
@@ -302,6 +312,6 @@ export function defaultKeyStore(root: string, env: NodeJS.ProcessEnv = process.e
   // acp's config loader copies .env into the process environment. Those
   // copies are the file's, not the shell's: counted as the shell's, a key
   // removed from .env would still be used until acp restarted.
-  const shell = Object.fromEntries(Object.entries(env).filter(([name]) => !copiedFromDotEnv.has(name)));
-  return new KeyStore({ backends: [...(keychain ? [keychain] : []), envFileBackend(path.join(root, '.env'))], env: shell });
+  const shell = withoutDotEnvCopies(env);
+  return new KeyStore({ backends: [...(keychain ? [keychain] : []), envFileBackend(path.join(root, '.env'))], env: shell, changed: name => forgetDotEnvCopy(name, env) });
 }
