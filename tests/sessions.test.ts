@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveCommand } from '../src/cli/command.js';
@@ -13,7 +13,7 @@ import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessio
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
-import { realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
+import { holdUntilSettled, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
 import { followSession, listSessions, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn, gitState } from '../src/sessions/worker.js';
@@ -577,7 +577,7 @@ test('when the agent cannot be confirmed gone, the worker leaves the session wor
   const { run } = fakeAgents({ reply: () => ({ code: null, stdout: '', stderr: '', missing: false, timedOut: true }) });
   const { deps } = fakeDeps(run);
   const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle: async () => false });
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle: async () => false, settleRetryMs: 1 });
   const store = new SessionStore(project.dataDir);
   assert.equal(store.get(session.id)!.status, 'working');
   assert.equal(store.turns(session.id)[0].endedAt, undefined);
@@ -752,17 +752,23 @@ test('two ACPs opening an older sessions database at the same moment both succee
   // Back to the first released schema, without the stop marker.
   old.exec('ALTER TABLE sessions DROP COLUMN stopping');
   // Holding the write lock lets both ACPs read the old schema, then makes
-  // both wait to change it: the moment the race needs.
+  // both wait to change it: the moment the race needs. Each says when it has
+  // seen the missing column (written straight to the pipe: it then blocks),
+  // and the lock is let go only once both have.
   old.exec('BEGIN IMMEDIATE');
   const store = new URL('../src/sessions/store.js', import.meta.url).href;
+  let seen = 0;
+  let bothSaw!: () => void;
+  const barrier = new Promise<void>(resolve => { bothSaw = resolve; });
   const open = () => new Promise<{ code: number | null; err: string }>(resolve => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { SessionStore } from ${JSON.stringify(store)}; new SessionStore(${JSON.stringify(dataDir)}).close();`], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `import fs from 'node:fs'; import { SessionStore } from ${JSON.stringify(store)}; new SessionStore(${JSON.stringify(dataDir)}, { onOutdated: () => fs.writeSync(1, 'saw\\n') }).close();`], { stdio: ['ignore', 'pipe', 'pipe'] });
     let err = '';
+    child.stdout.once('data', () => { if (++seen === 2) bothSaw(); });
     child.stderr.on('data', chunk => { err += chunk; });
     child.on('close', code => resolve({ code, err }));
   });
   const both = Promise.all([open(), open()]);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await barrier;
   old.exec('COMMIT');
   const results = await both;
   old.close();
@@ -1017,4 +1023,150 @@ test('the session worker is started without ACP_API_TOKEN', () => {
   }
   assert.ok(env, 'the worker gets an environment of its own, not the inherited one');
   assert.ok(!Object.keys(env!).some(name => name.toUpperCase() === 'ACP_API_TOKEN'));
+});
+
+// ---- Release review (#33), second part ----
+
+test('the server waits only briefly for another writer, then answers', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps, alive } = fakeDeps(run);
+  await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  // The worker is gone, so listing has to write the session's new status.
+  alive.clear();
+  const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  other.exec('BEGIN IMMEDIATE');
+  try {
+    await withApi(project, deps, async base => {
+      const began = Date.now();
+      const response = await fetch(`${base}/api/sessions`, { headers: authorised });
+      assert.ok(Date.now() - began < 2000, `waited ${Date.now() - began} ms`);
+      assert.notEqual(response.status, 200);
+    });
+  } finally {
+    other.exec('ROLLBACK');
+    other.close();
+  }
+});
+
+/** The ID of a process that has already exited. */
+function deadPid(): number {
+  return spawnSync(process.execPath, ['-e', '']).pid!;
+}
+
+test('a turn whose launcher died before starting its worker is released, and can be followed up', async () => {
+  const project = tempProject();
+  const { run, calls } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  // A follow-up recorded by a launcher that exited before it started the worker.
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(first.id, 'more', 3, {}, deadPid());
+  store.close();
+
+  const [listed] = await listSessions(where(project), deps);
+  assert.equal(listed.status, 'needs you');
+  assert.match(listed.reason ?? '', /before it started/);
+  assert.equal(listed.checkpoint?.turn, 2);
+
+  // A worker that turns up late for that turn does not start the agent.
+  const before = calls.length;
+  await runTurn({ dataDir: project.dataDir }, first.id, { run }, 2);
+  assert.equal(calls.length, before);
+
+  const next = await sendFollowUp(where(project), first.name, 'again', deps);
+  assert.equal(next.status, 'working');
+});
+
+test('a stop asked for while the launcher is gone ends the turn as stopped', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(first.id, 'more', 3, {}, deadPid());
+  store.requestStop(first.id, 2);
+  store.close();
+  const [listed] = await listSessions(where(project), deps);
+  assert.equal(listed.status, 'stopped');
+});
+
+test('a worker records itself before starting the agent, so a launcher that dies afterwards does not release its turn', async () => {
+  const project = tempProject();
+  let seen: number | undefined;
+  const { run } = fakeAgents({ reply: () => { seen = new SessionStore(project.dataDir).get(id)!.pid; } });
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const id = first.id;
+  await runTurn({ dataDir: project.dataDir }, id, { run });
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(id, 'more', 3, {}, deadPid());
+  store.close();
+  await runTurn({ dataDir: project.dataDir }, id, { run }, 2);
+  assert.equal(seen, process.pid, 'the worker held the turn while its agent ran');
+});
+
+test('a result whose exit check failed once is recorded when a retry confirms it', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  let checks = 0;
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle: async () => ++checks > 1, settleRetryMs: 1 });
+  const after = new SessionStore(project.dataDir).get(session.id)!;
+  assert.equal(after.status, 'done');
+  assert.equal(after.checkpoint?.gitInspection?.changed, true);
+});
+
+test('a successful result whose exit could not be confirmed is kept, and recorded once the worker is gone', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps, alive } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle: async () => false, settleRetryMs: 1 });
+  assert.equal(new SessionStore(project.dataDir).get(session.id)!.status, 'working', 'the worktree is not released while exit is unknown');
+  alive.clear();
+  const [listed] = await listSessions(where(project), deps);
+  assert.equal(listed.status, 'done');
+  assert.equal(listed.checkpoint?.lastMessage, 'answer to: x');
+  assert.equal(listed.checkpoint?.gitInspection?.changed, false, 'the worktree was not measured after the agent');
+});
+
+test('on Windows a helper the agent left behind is ended before the turn is released', async () => {
+  // The worker (this process), its agent 501 that has exited, and a helper 502 the agent started.
+  let rows: Array<{ pid: number; parent: number }> | undefined = [{ pid: process.pid, parent: 1 }, { pid: 502, parent: 501 }, { pid: 503, parent: 502 }, { pid: 600, parent: 1 }];
+  const ended: number[] = [];
+  const settled = await settleOwnGroup({
+    platform: 'win32', agent: 501, graceMs: 10, pollMs: 1,
+    tree: () => rows,
+    end: pid => { ended.push(pid); rows = rows!.filter(row => row.pid !== pid && row.parent !== pid); },
+  });
+  assert.equal(settled, true);
+  assert.ok(ended.includes(502));
+  assert.ok(!ended.includes(600), 'an unrelated process is left alone');
+});
+
+test('on Windows a process list that cannot be read never confirms an exit', async () => {
+  assert.equal(await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => undefined, end: () => {} }), false);
+  // A helper that will not end keeps the turn open.
+  assert.equal(await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => [{ pid: 502, parent: 501 }], end: () => {} }), false);
+});
+
+test('the worker tells the exit check which agent it started', async () => {
+  const project = tempProject();
+  const { run: fake } = fakeAgents();
+  const run: CommandRunner = async (binary, args, opts = {}) => { if (binary === 'codex' && args[0] === 'exec') opts.onSpawn?.(4321); return fake(binary, args, opts); };
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  let asked: number | undefined;
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle: async agent => { asked = agent; return true; } });
+  assert.equal(asked, 4321);
+});
+
+test('on Windows the worker keeps checking until its agent is confirmed gone, since only the worker holds the turn there', async () => {
+  let checks = 0;
+  assert.equal(await holdUntilSettled(async () => ++checks >= 3, 1), true);
+  assert.equal(checks, 3);
 });

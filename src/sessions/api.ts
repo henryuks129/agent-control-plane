@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 // Writes are checked by writeRefusal (src/cli/guard.ts): JSON only, never from another site.
 import { writeRefusal } from '../cli/guard.js';
-import { listSessions, readOutput, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
+import { listSessions, readOutput, sendFollowUp, SERVER_BUSY_MS, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 
 function json(response: http.ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -150,7 +150,9 @@ function holdsToken(request: http.IncomingMessage, token: string): boolean {
 }
 
 /** Returns a handler that answers the session routes and returns false for any other path. */
-export function createSessionsApi(where: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string> }) {
+export function createSessionsApi(given: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string> }) {
+  // Requests are answered on one thread: never wait long for a session lock.
+  const where: Where = { busyMs: SERVER_BUSY_MS, ...given };
   const trusted = options.trusted ?? new Set<string>();
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);

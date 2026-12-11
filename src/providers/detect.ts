@@ -31,6 +31,8 @@ export type CommandRunner = (
     input?: string;
     /** Called with each piece of standard output as it arrives, for callers that show progress somewhere other than this terminal. */
     onStdout?: (chunk: string) => void;
+    /** Called with the started program's process ID, so a caller can find what it leaves running. */
+    onSpawn?: (pid: number) => void;
   },
 ) => Promise<CommandResult>;
 
@@ -97,6 +99,7 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       return;
     }
     const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    if (child.pid !== undefined) options.onSpawn?.(child.pid);
 
     let stdout = '';
     let stderr = '';
