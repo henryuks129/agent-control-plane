@@ -91,10 +91,14 @@ fixed by default:
     the worktrees folder (`worktrees/` in the folder you started acp from,
     unless `ACP_WORKTREE_DIR` says otherwise), on a branch named after the
     task, such as `acp/TASK-0001`. `acp runs` and `acp remove` handle only
-    current runs (`acp/run-…`), so use Git. `git worktree list` shows every
-    worktree with its branch; current sessions are on `acp/session-…` and
-    current runs on `acp/run-…`, so leave those. Look through each old
-    task's worktree and keep any you still need. Remove the rest with
+    current runs (`acp/run-…`), so use Git, in each repository where an
+    earlier version ran tasks: `git worktree list` shows only the
+    worktrees of the repository you run it in. Pick out old task worktrees
+    by the task IDs you used (the `id` in each task file), not by branch
+    prefix alone: a task could have had an ID such as `session-foo`, which
+    looks like a current session's `acp/session-…` branch. `acp sessions
+    --all` and `acp runs` list the current ones, so leave those. Look
+    through each old task's worktree and keep any you still need. Remove the rest with
     `git worktree remove <folder>` (add `--force` only once you have checked
     it holds nothing you want), then delete its branch with
     `git branch -D acp/<task>`.
