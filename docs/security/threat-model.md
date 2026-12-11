@@ -106,6 +106,27 @@ fixed by default:
   another reader still has the file open: stop it and run the command
   again. Backups and other copies of the file still hold the old
   data until you delete them.
+
+  If you run acp with Docker Compose, its data is in the `acp-data` volume
+  at `/var/lib/acp`, not on your computer, so `acp doctor` and `.data/` on
+  your computer say nothing about it. The image has no `sqlite3`, so the
+  same cleanup runs with Node inside a one-off container. From the
+  repository folder:
+
+  ```bash
+  docker compose stop acp
+  docker compose run --rm --no-deps acp node -e "
+    const fs = require('node:fs'); const { DatabaseSync } = require('node:sqlite');
+    const file = '/var/lib/acp/acp.sqlite';
+    if (!fs.existsSync(file)) throw new Error('No database at ' + file);
+    const db = new DatabaseSync(file);
+    db.exec('PRAGMA secure_delete = ON; DROP TABLE IF EXISTS checkpoints; DROP TABLE IF EXISTS tasks; DROP TABLE IF EXISTS agent_runs; DROP TABLE IF EXISTS review_findings;');
+    const checkpoint = () => Object.values(db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()).join('|');
+    console.log(checkpoint()); db.exec('VACUUM'); console.log(checkpoint());"
+  docker compose start acp
+  ```
+
+  Read the two lines it prints the same way as above.
 - **Local files use the default permissions.** On a shared server, make
   `.data/` and the worktrees folder private to the user (`chmod 700`).
 - **Imported skills can carry scripts.** The import names them. A person
