@@ -89,8 +89,9 @@ export interface AgentDefinition {
    */
   apiModels?: boolean;
   /**
-   * Arguments put before the run's own for an API-key model, given the
-   * tool's version, so the run gets a process of its own that sees the key.
+   * Arguments put right after the subcommand (the run's first argument) for
+   * an API-key model, given the tool's version, so the run gets a process of
+   * its own that sees the key.
    */
   apiModelArgs?(version?: string): string[];
 }
@@ -194,7 +195,8 @@ const opencode: AgentDefinition = {
   // started with its own environment, so a run's key and provider settings
   // would not reach it. `--standalone` gives the run a private server that
   // starts from the run's environment. OpenCode 1 always starts its own
-  // server for `run` and does not know the flag.
+  // server for `run` and does not know the flag. Versions before 2.2 read it
+  // only in some positions, so it goes right after `run`, which all 2.x read.
   apiModelArgs(version) {
     const major = Number(/^(\d+)\./.exec(version ?? '')?.[1]);
     return major >= 2 ? ['--standalone'] : [];

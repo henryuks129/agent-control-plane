@@ -17,7 +17,7 @@ import type { CommandRunner } from '../providers/detect.js';
 import { defaultKeyStore, type KeyStore } from '../keys/store.js';
 import { redact } from '../keys/redact.js';
 import { agentById } from '../providers/registry.js';
-import { apiModelLaunch, composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
+import { apiModelLaunch, composePrompt, withApiModelArgs, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
 import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
@@ -234,7 +234,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
   if (!store.turnOpen(session.id, n)) return;
 
-  const result = await deps.run(agent.binary, [...(api?.args ?? []), ...sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn })], {
+  const result = await deps.run(agent.binary, withApiModelArgs(sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), api), {
     ...(api ? { env: api.env } : {}),
     cwd: session.worktree,
     timeoutMs: minutes * 60_000,

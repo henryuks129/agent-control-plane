@@ -104,6 +104,12 @@ export interface ApiModelLaunch {
   secrets: string[];
 }
 
+/** The run's arguments with the API-key model's own put right after the subcommand. */
+export function withApiModelArgs(args: string[], api: ApiModelLaunch | undefined): string[] {
+  if (!api?.args.length) return args;
+  return [...args.slice(0, 1), ...api.args, ...args.slice(1)];
+}
+
 /** What a tool needs for one of acp's API-key models, or undefined for any other model. Throws when its key is missing. */
 export async function apiModelLaunch(agentId: string, model: string | undefined, keys: () => KeyStore, version: () => Promise<string | undefined>): Promise<ApiModelLaunch | undefined> {
   const agent = agentById(agentId);
@@ -174,7 +180,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner; keys
     // so the key never reaches the terminal or a log the output goes to.
     const out = api ? lineRedactor(api.secrets, text => process.stdout.write(text)) : undefined;
     const err = api ? lineRedactor(api.secrets, text => process.stderr.write(text)) : undefined;
-    result = await deps.run(agent.binary, [...(api?.args ?? []), ...agent.runArgs(input.mode, worktree, input.model, requestFile)], {
+    result = await deps.run(agent.binary, withApiModelArgs(agent.runArgs(input.mode, worktree, input.model, requestFile), api), {
       cwd: worktree,
       stream: !api, // show the agent's progress as it happens
       timeoutMs: minutes * 60_000,

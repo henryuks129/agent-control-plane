@@ -64,11 +64,11 @@ const missing: CommandResult = { code: null, stdout: '', stderr: '', missing: tr
 interface Call { binary: string; args: string[]; input?: string; env?: Record<string, string> }
 
 /** OpenCode installed with its free models; nothing else. Records each turn with its environment. */
-function fakeOpencode() {
+function fakeOpencode(version = '1.19.6') {
   const calls: Call[] = [];
   const run: CommandRunner = async (binary, args, opts = {}) => {
     const key = `${binary} ${args.join(' ')}`;
-    if (key === 'opencode --version') return ok('1.19.6');
+    if (key === 'opencode --version') return ok(version);
     if (key === 'opencode auth list') return ok('0 credentials\n');
     if (key === 'opencode models --verbose') return ok('opencode/free-one\n{\n  "cost": { "input": 0, "output": 0 }\n}\n');
     if (binary !== 'opencode' || key.endsWith('--version')) return missing;
@@ -228,4 +228,18 @@ test('the Settings API saves and tests a key, lists models, and never sends a ke
     assert.equal(await store.read('MOONSHOT_API_KEY'), undefined);
   });
   assert.ok(!everything(project.dataDir).includes(KEY), 'the key is not written to acp\'s data folder');
+});
+
+test('OpenCode 2 gets --standalone after the subcommand, in runs and in sessions', async () => {
+  const project = tempProject();
+  const fake = fakeOpencode('2.0.1');
+  const result = await runAgentsCommand('agents:run', ['api', '--edit', '--model', 'moonshot/kimi-k3', 'Add a line'], project, { run: fake.run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }), fetch: fakeFetch({}) });
+  assert.equal(result.exitCode, 0, result.output);
+  const deps: SessionDeps = { run: fake.run, startWorker: () => 1, stopProcess: () => {}, isAlive: () => true, pollMs: 1, stopGraceMs: 20 };
+  const session = await startSession(project, { agent: 'opencode', model: 'acp-moonshot/kimi-k3', request: 'Add a line', mode: 'edit' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run: fake.run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }) });
+  const turns = fake.calls.filter(call => call.env?.MOONSHOT_API_KEY);
+  assert.equal(turns.length, 2);
+  // Before 2.2 the flag is only read in some positions; right after `run` works on every 2.x.
+  for (const turn of turns) assert.deepEqual(turn.args.slice(0, 2), ['run', '--standalone'], turn.args.join(' '));
 });
