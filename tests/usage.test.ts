@@ -361,7 +361,7 @@ test('the server gives the same report at /api/usage, from stored readings', asy
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
   await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => new Date(), stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   await listening(server);
   try {
     const { port } = server.address() as { port: number };
@@ -433,7 +433,7 @@ test('the usage ledger waits for a lock held by another connection instead of fa
 test('the refresh route sits behind the same write guard as every other POST', async () => {
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   await listening(server);
   try {
     const { port } = server.address() as { port: number };
@@ -460,7 +460,7 @@ test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async ()
   const saved = { CODEX_HOME: process.env.CODEX_HOME, PATH: process.env.PATH };
   process.env.CODEX_HOME = codexHome;
   process.env.PATH = tempDir();
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   try {
     await listening(server);
     const { port } = server.address() as { port: number };
@@ -506,26 +506,6 @@ test('a read-only ledger gives up on a held lock quickly instead of holding up t
   assert.equal(reader.latest('codex').length, 1);
   assert.throws(() => db.exec('DELETE FROM agent_usage'), /readonly|read-only/i);
   reader.close();
-});
-
-test('the task store, which serves UI requests on one thread, gives up on a held lock quickly', async () => {
-  const { DatabaseSync } = await import('node:sqlite');
-  const { Store } = await import('../src/storage/db.js');
-  const dataDir = tempDir();
-  const store = new Store(dataDir);
-  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
-  holder.exec('BEGIN EXCLUSIVE');
-  try {
-    const started = Date.now();
-    assert.throws(() => store.modelHealth(), /locked|busy/i);
-    const waited = Date.now() - started;
-    // It waits a little for the lock, then fails: never seconds on the request thread.
-    assert.ok(waited < 150, `waited ${waited} ms`);
-  } finally {
-    holder.exec('ROLLBACK');
-    holder.close();
-    store.close();
-  }
 });
 
 test('a refresh run from the UI server gives up on a held lock quickly', async () => {
@@ -653,7 +633,7 @@ test('POST /api/usage/refresh gives up on a held lock within the UI budget', asy
   process.env.PATH = tempDir();
   const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
   holder.exec('BEGIN EXCLUSIVE');
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', { ACP_API_TOKEN: 'usage-test-instance-token' });
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', { ACP_API_TOKEN: 'usage-test-instance-token' });
   try {
     await listening(server);
     const { port } = server.address() as { port: number };

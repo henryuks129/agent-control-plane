@@ -26,25 +26,20 @@ checks this every 30 seconds.
 
 ## 3. Add settings (optional)
 
-ACP runs without any settings. To use a model provider or change limits,
-create a file called `.env` next to `compose.yaml`:
+ACP runs without any settings. To change how it is reached, create a file
+called `.env` next to `compose.yaml`:
 
 | Setting | What it does | Default |
 |---|---|---|
-| `NVIDIA_API_KEY` | Key for NVIDIA's free model tier | empty (no live model calls) |
-| `NVIDIA_BASE_URL` | NVIDIA API address | `https://integrate.api.nvidia.com/v1` |
-| `ACP_MAX_CONCURRENCY` | Tasks running at once | `4` |
-| `ACP_REQUEST_TIMEOUT_MS` | How long to wait for a model | `45000` |
-| `CODERABBIT_ENABLED` | Use CodeRabbit in review | `false` |
 | `ACP_ALLOWED_HOSTS` | Extra names ACP answers to, comma-separated, for example the name you reach it by on a private network. `localhost` and any numeric address always work | empty |
 | `ACP_PUBLIC_BASE_URL` | The address people open when ACP is behind a proxy, for example `https://acp.example.com`. Changes made from pages on it are accepted even when the proxy rewrites the Host. The Host the proxy sends must still be allowed: a numeric address such as `127.0.0.1` always is, and a name such as `acp` (a Compose service) must be added to `ACP_ALLOWED_HOSTS`. A proxy that keeps the public Host sends that name, such as `acp.example.com`, so it must be allowed too: setting this to the public address allows it, or add the name to `ACP_ALLOWED_HOSTS` | empty |
 
 Then restart: `docker compose up -d`.
 
 Inside Docker, ACP's data folder, port and address are fixed by
-`compose.yaml` and ignore `ACP_DATA_DIR`, `ACP_ARTIFACTS_DIR`,
-`ACP_WORKTREE_DIR`, `ACP_UI_HOST` and `ACP_UI_PORT` from `.env`. Those
-settings are for running ACP without Docker.
+`compose.yaml` and ignore `ACP_DATA_DIR`, `ACP_WORKTREE_DIR`,
+`ACP_UI_HOST` and `ACP_UI_PORT` from `.env`. Those settings are for running
+ACP without Docker.
 
 `.env` stays on your computer. It is listed in `.gitignore` and
 `.dockerignore`, so it is never committed or copied into the image.

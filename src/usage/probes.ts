@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { launchFor } from '../core/launch.js';
+import { launchFor } from '../process/launch.js';
 import { codexLogReadings, codexReadings, type UsageReading } from './readings.js';
 
 /**

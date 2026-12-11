@@ -281,7 +281,6 @@ test('check mode reports what would change and writes nothing', () => {
 // ---- Commands ----
 
 import { runMemoryCommand } from '../src/memory/cli.js';
-import { ContextRouter } from '../src/context/router.js';
 
 test('memory:init then memory:show prints the layers for the given files and request', () => {
   const root = tempProject(); const dataDir = tempProject();
@@ -319,28 +318,4 @@ test('an unknown memory command lists the real ones', () => {
   const result = runMemoryCommand('memory:nope', [], { root: tempProject(), dataDir: tempProject() });
   assert.equal(result.exitCode, 1);
   assert.match(result.output, /acp init[\s\S]*acp memory[\s\S]*acp sync/);
-});
-
-// ---- Tasks receive memory ----
-
-test('a task context includes the memory that applies to the task scope', () => {
-  const root = tempProject();
-  write(root, 'src/api/a.ts', 'export const a = 1;\n');
-  write(root, '.acp/knowledge.md', 'Ship small changes.\n');
-  write(root, '.acp/rules/api.md', '---\npaths: [src/api/**]\n---\nValidate input.');
-  write(root, '.acp/rules/ui.md', '---\npaths: [src/ui/**]\n---\nUse the library.');
-  const task = { id: 'T-1', title: 'Add endpoint', objective: 'Add an endpoint', type: 'feature', scope: { allowed: ['src/api/**'] }, acceptance: ['works'], review: { required: [] } };
-  const pack = new ContextRouter(root).build(task);
-  const memory = pack.docs.find(doc => doc.reason === 'ACP memory for this task');
-  assert.ok(memory, 'memory is part of the context');
-  assert.match(memory.content, /Ship small changes\.[\s\S]*Validate input\./);
-  assert.doesNotMatch(memory.content, /Use the library\./);
-});
-
-test('a task scope with no files yet still gets the rules for that folder', () => {
-  const root = tempProject();
-  write(root, '.acp/rules/api.md', '---\npaths: [src/api/**]\n---\nValidate input.');
-  const task = { id: 'T-2', title: 'New', objective: 'New module', type: 'feature', scope: { allowed: ['src/api/**'] }, acceptance: ['works'], review: { required: [] } };
-  const pack = new ContextRouter(root).build(task);
-  assert.match(pack.docs.find(doc => doc.reason === 'ACP memory for this task')?.content ?? '', /Validate input\./);
 });

@@ -1,9 +1,8 @@
 // Usage snapshots reported by the agents, kept in ACP's SQLite file.
 //
-// Its own small class instead of more methods on `Store`: `Store` starts the
-// whole task engine's schema, and `acp usage` and the status-line command run
-// often and should open only what they read. The tables live in the same
-// `acp.sqlite`, so there is still one database to back up.
+// `acp usage` and the status-line command run often, so this class opens
+// only the tables it reads. They live in `acp.sqlite` with the sessions' data,
+// so there is still one database to back up.
 
 import fs from 'node:fs';
 import path from 'node:path';

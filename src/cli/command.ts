@@ -1,8 +1,9 @@
 // Turns what the user typed into the command name the rest of ACP uses.
 //
 // The everyday commands are one word, so they are easy to remember. In a
-// terminal they follow `acp` (`acp memory`); in the app's message box the
-// same word follows a slash (`/memory`), and the box lists them as you type.
+// terminal they follow `acp` (`acp memory`). The app's message box lists the
+// same words in its `/` menu, but picking one only puts it into the message
+// for the agent; the app does not run it as an acp command.
 // The internal names (`memory:show`) are never shown to the user, so the
 // words can change without touching the code that carries each one out.
 
@@ -45,31 +46,9 @@ export const WORDS: readonly Word[] = [
   { word: 'help', name: 'help', hint: '', about: 'List the commands' },
 ];
 
-// The older task engine. Its commands stay reachable as two words
-// (`acp task show <id>`) but are kept out of the everyday list.
-const ENGINE: ReadonlyArray<readonly [name: string, hint: string]> = [
-  ['project:onboard', '<local-repository-path>'], ['project:list', ''], ['project:show', '<PROJECT-ID>'],
-  ['project:settings', '<PROJECT-ID>'], ['project:settings:set', '<PROJECT-ID> <settings.json>'],
-  ['task:create', '<file.json>'], ['task:show', '<TASK-ID>'], ['task:plan', '<TASK-ID>'], ['task:run', '<TASK-ID>'],
-  ['task:progress', '<TASK-ID>'], ['task:graph', '<TASK-ID>'], ['task:resume', '<TASK-ID>'],
-  ['checkpoint:create', '<TASK-ID> <checkpoint.json>'], ['context:build', '<TASK-ID>'],
-  ['model:list', ''], ['model:smoke', '[role]'],
-  ['media:models', ''], ['media:image', '<prompt> [profile-id]'], ['media:show', '<JOB-ID>'],
-  ['patch:list', '<TASK-ID>'], ['patch:show', '<TASK-ID> [artifact-id]'], ['patch:validate', '<TASK-ID> [artifact-id]'],
-  ['patch:approve', '<TASK-ID> <artifact-id>'], ['patch:apply', '<TASK-ID> <artifact-id>'],
-  ['worktree:create', '<TASK-ID>'], ['worktree:prepare', '<TASK-ID>'],
-  ['review:deterministic', '<TASK-ID>'], ['review:llm', '<TASK-ID>'], ['review:external', '<TASK-ID>'],
-  ['learning:show', '<TASK-ID>'], ['learning:approve', '<TASK-ID> <iteration>'], ['learning:propose-upgrade', '<TASK-ID> <max-iterations>'],
-  ['upgrade:list', '[status]'], ['upgrade:approve', '<upgrade-id>'], ['upgrade:validate', '<upgrade-id>'],
-  ['upgrade:apply', '<upgrade-id>'], ['upgrade:reject', '<upgrade-id>'], ['upgrade:rollback', '<upgrade-id>'],
-  ['artifacts:show', '<TASK-ID>'], ['history:show', '<TASK-ID>'], ['artifact:preview', '<TASK-ID> <ARTIFACT-ID>'],
-  ['design:candidate', '<name> <file.md>'],
-];
 
 const byWord = new Map(WORDS.map(entry => [entry.word, entry]));
 const byName = new Map(WORDS.map(entry => [entry.name, entry]));
-const engineNames = new Set(ENGINE.map(([name]) => name));
-const engineGroups = new Set(ENGINE.map(([name]) => name.split(':')[0]));
 
 /** A command as it is typed in a terminal, for help and messages: `acp accept`. */
 export function shown(name: string): string {
@@ -85,8 +64,7 @@ export function slashMenu(): Array<{ label: string; about: string }> {
 export function usage(version: string): string {
   const width = Math.max(...WORDS.map(entry => entry.word.length));
   const lines = WORDS.map(entry => `  acp ${entry.word.padEnd(width)}  ${entry.about}${entry.hint ? `\n  ${' '.repeat(width + 6)}${entry.word} ${entry.hint}` : ''}`);
-  return `ACP v${version}\n\nCommands (in the app, type / and the same word):\n${lines.join('\n')}\n\nThe older task engine takes two words, such as acp task show <TASK-ID>.
-Its groups: task, project, patch, review, upgrade, learning, model, media, worktree.\n`;
+  return `ACP v${version}\n\nCommands:\n${lines.join('\n')}\n`;
 }
 
 export function resolveCommand(argv: string[]): { command: string; args: string[] } {
@@ -100,17 +78,6 @@ export function resolveCommand(argv: string[]): { command: string; args: string[
   const entry = byWord.get(word);
   if (entry) return { command: entry.name, args: rest };
 
-  // Internal names still work, so scripts written for them keep running.
-  if (byName.has(word) || engineNames.has(word)) return { command: word, args: rest };
-
-  if (engineGroups.has(word)) {
-    // The longest name wins, so `acp project settings set` is not read as
-    // `acp project settings` with "set" as the project.
-    for (const length of [2, 1]) {
-      const name = [word, ...rest.slice(0, length)].join(':');
-      if (rest.length >= length && engineNames.has(name)) return { command: name, args: rest.slice(length) };
-    }
-    return { command: 'help', args: [] };
-  }
+  // Internal names (`memory:show`) pass through as they are, so scripts written for them keep running.
   return { command: word, args: rest };
 }
