@@ -63,7 +63,11 @@ function pathKey(env: Env, platform: NodeJS.Platform): string {
 export function widenPath(env: Env, host: { platform: NodeJS.Platform; home: string; exists?: (folder: string) => boolean; list?: (folder: string) => string[] }): string {
   const { platform, home, exists = fs.existsSync } = host;
   const separator = platform === 'win32' ? ';' : ':';
-  const current = (env[pathKey(env, platform)] ?? '').split(separator).filter(Boolean);
+  // An unset PATH means the system's default search path, as it does for Node itself.
+  const raw = env[pathKey(env, platform)];
+  const given = raw ?? (platform === 'win32' ? '' : '/usr/bin:/bin');
+  // Empty components stay: they mean the current folder, and order matters.
+  const current = given.split(separator).filter(Boolean);
   const same = (folder: string) => {
     const trimmed = folder.replace(/[\\/]+$/, '');
     return platform === 'win32' ? trimmed.toLowerCase() : trimmed;
@@ -75,7 +79,8 @@ export function widenPath(env: Env, host: { platform: NodeJS.Platform; home: str
     seen.add(same(folder));
     added.push(folder);
   }
-  return [...current, ...added].join(separator);
+  if (!added.length) return given;
+  return given ? `${given}${separator}${added.join(separator)}` : added.join(separator);
 }
 
 /**

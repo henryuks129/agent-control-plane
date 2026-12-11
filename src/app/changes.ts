@@ -125,7 +125,8 @@ export async function readChanges(worktree: string, base: string, branch: string
     await git(worktree, ['add', '-A', '--', '.', ':(exclude).acp/local/**'], env);
     // Private inputs remain private even if the agent force-staged them.
     const paths = ['--', '.', ':(exclude).acp/local/**'];
-    const args = (extra: string[]) => ['diff', '--cached', '--no-textconv', '--no-color', '-M', ...extra, base, ...paths];
+    // --ignore-submodules=none: a person's diff.ignoreSubmodules must not hide a moved pointer from the submodule check.
+    const args = (extra: string[]) => ['diff', '--cached', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', ...extra, base, ...paths];
     const diff = (extra: string[]) => git(worktree, args(extra), env);
     const metadata = async (extra: string[]) => utf8Paths(await gitBytes(worktree, args(extra), env));
     const [numstat, names, raw, fullDiff, patch] = await Promise.all([
@@ -133,7 +134,7 @@ export async function readChanges(worktree: string, base: string, branch: string
       metadata(['--name-status', '-z']),
       metadata(['--raw', '-z', '--no-abbrev']),
       diff([]),
-      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
+      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
     ]);
     const statusOf = parseNameStatus(names);
     const files: ChangedFile[] = parseNumstat(numstat).map(file => ({
@@ -196,8 +197,8 @@ export async function projectEditsIn(root: string, files: string[]): Promise<str
   const specs = ['--', ...files.map(file => `:(literal)${file}`)];
   const names = async (args: string[]) => (await git(root, [...args, ...specs])).split('\0').filter(Boolean);
   const found = [
-    ...(await names(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD'])),
-    ...(await names(['diff', '--no-renames', '--name-only', '-z'])),
+    ...(await names(['diff', '--cached', '--ignore-submodules=none', '--no-renames', '--name-only', '-z', 'HEAD'])),
+    ...(await names(['diff', '--ignore-submodules=none', '--no-renames', '--name-only', '-z'])),
     ...(await names(['ls-files', '--others', '--exclude-standard', '-z'])),
   ];
   return [...new Set(found.filter(file => files.includes(file)))];

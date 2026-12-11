@@ -1,4 +1,4 @@
-import { needsThreadDetail, mergeThreadSummary } from '../thread-state';
+import { needsThreadDetail, mergeThreadSummary, groupByTurn } from '../thread-state';
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -168,11 +168,7 @@ export function ThreadPage({ id }: { id: string }) {
 
   useEffect(() => { if (thread) document.title = `acp · ${thread.name}`; }, [thread]);
 
-  const byTurn = useMemo(() => {
-    const map = new Map<number, RunEvent[]>();
-    for (const event of events) if (event.kind !== 'request') map.set(event.turn, [...(map.get(event.turn) ?? []), event]);
-    return map;
-  }, [events]);
+  const byTurn = useMemo(() => groupByTurn(events), [events]);
 
   if (error) {
     const missing = error.status === 404;

@@ -222,8 +222,8 @@ const AGENTS_FRESH_MS = 60_000;
  */
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
 interface Shared {
-  statuses(refresh: boolean): Promise<AgentStatus[]>;
-  checkedAt(): number;
+  /** One check: its time and its result travel together, so overlapping refreshes keep their own. */
+  statuses(refresh: boolean): { at: number; statuses: Promise<AgentStatus[]> };
   trusted: Set<string>;
 }
 
@@ -234,9 +234,10 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   let approvals: Promise<unknown> = Promise.resolve();
 
   async function agents(refresh: boolean): Promise<AgentsResponse> {
-    const [list, report] = [await statuses(refresh), usageReport({ dataDir: where.dataDir })];
+    const check = statuses(refresh);
+    const [list, report] = [await check.statuses, usageReport({ dataDir: where.dataDir })];
     const usage = new Map(report.agents.map(agent => [agent.id, agent]));
-    return { checkedAt: new Date(shared.checkedAt()).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
+    return { checkedAt: new Date(check.at).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
   }
 
   async function overview(): Promise<Overview> {
@@ -653,13 +654,13 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
-        const statuses = listAgents(deps.run);
-        agentsCache = { at: Date.now(), statuses };
-        statuses.catch(() => { agentsCache = undefined; });
+        const entry = { at: Date.now(), statuses: listAgents(deps.run) };
+        agentsCache = entry;
+        // A failed check clears only itself, never a newer one.
+        entry.statuses.catch(() => { if (agentsCache === entry) agentsCache = undefined; });
       }
-      return agentsCache.statuses;
+      return agentsCache;
     },
-    checkedAt: () => agentsCache?.at ?? Date.now(),
   };
   const handlers = new Map<string, ReturnType<typeof projectApi>>();
   const handlerFor = (root: string) => {

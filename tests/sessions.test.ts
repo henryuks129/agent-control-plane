@@ -1005,3 +1005,13 @@ test('Git inspection preserves successful measurements and reports unavailable o
   assert.match(text, /changed   changed.ts/);
   assert.match(text, /commits   unavailable/);
 });
+
+test('a long progress message never pushes the final answer out of the checkpoint', async () => {
+  const { checkpointMessage } = await import('../src/sessions/checkpoint.js');
+  const final = 'Done: the login test passes now.';
+  const kept = checkpointMessage(['Looking around. '.repeat(60), final]);
+  assert.ok(kept.endsWith(final), kept);
+  assert.ok(kept.length <= 600);
+  assert.equal(checkpointMessage(['First.', 'Second.']), 'First. Second.');
+  assert.equal(checkpointMessage([]), '');
+});

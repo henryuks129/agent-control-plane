@@ -149,3 +149,13 @@ test('workers cannot enable desktop discovery from project configuration', () =>
  assert.equal(launch.env.ACP_DESKTOP_DISCOVERY,undefined);assert.equal(launch.env.acp_desktop_discovery,undefined);assert.equal(launch.env.PATH,'/trusted/bin');
  assert.equal(env.ACP_DESKTOP_DISCOVERY,'1','input is not changed');
 });
+
+test('with PATH unset, the system folders come before the agent folders', () => {
+  const result = widenPath({}, { platform: 'linux', home: '/home/dev', exists: onDisk('/home/dev/.local/bin') });
+  assert.equal(result, '/usr/bin:/bin:/home/dev/.local/bin');
+});
+
+test('empty PATH components, which mean the current folder, are kept', () => {
+  const result = widenPath({ PATH: ':/usr/bin::/bin:' }, { platform: 'linux', home: '/home/dev', exists: onDisk('/home/dev/.local/bin') });
+  assert.equal(result, ':/usr/bin::/bin::/home/dev/.local/bin');
+});

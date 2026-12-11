@@ -16,8 +16,10 @@ License: [MIT](LICENSE)
 > built-in design skills, and an MCP server. The web app (`acp start`) runs
 > threads with live output, review and approval, agents, usage and memory.
 > Run agent threads from source with agents installed and signed in on the host;
-> the Docker image does not include agent executables or their sign-in state. The desktop and terminal apps come next. See
-> [Roadmap](#roadmap).
+> the Docker image does not include agent executables or their sign-in state.
+> The desktop app shows the same web app in a native window
+> ([Run the desktop app](#run-the-desktop-app)); its installers are unsigned
+> for now. The terminal app comes next. See [Roadmap](#roadmap).
 
 ## How it works
 
@@ -64,7 +66,7 @@ License: [MIT](LICENSE)
 | 3 | Agent runtime: start Claude Code, Codex and OpenCode in worktrees | Single runs work; threads next |
 | 4 | Web app | Planned |
 | 5 | Terminal (`acp` command) | Planned |
-| 6 | Desktop app for macOS, Windows and Linux | Planned |
+| 6 | Desktop app for macOS, Windows and Linux | Built, unsigned (`desktop/`) |
 | 7 | Forks, side chats, visual replies, screen captures as evidence | Planned |
 | 8 | Remote access and phone | Later |
 

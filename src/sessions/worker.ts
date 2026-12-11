@@ -17,7 +17,7 @@ import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { agentErrorDetail, newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
-import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
+import { checkpointMessage, nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
 const exec = promisify(execFile);
@@ -188,7 +188,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
   let reported = session.agentSessionId;
-  let lastMessage = '';
+  let messages: string[] = [];
   let latest = '';
   let pending = '';
   // A failure inside the output handler would happen outside this function's
@@ -212,7 +212,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
           latest = event.text;
           // Claude Code's turn is several messages between tool calls; the
           // checkpoint keeps all of them, as a summary would.
-          lastMessage = session.agent === 'claude' && lastMessage ? `${lastMessage}\n${event.text}` : event.text;
+          messages = session.agent === 'claude' ? [...messages, event.text] : [event.text];
         }
       }
 
@@ -297,7 +297,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     changed,
     commits,
     gitInspection,
-    lastMessage: shorten(lastMessage),
+    lastMessage: checkpointMessage(messages),
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };

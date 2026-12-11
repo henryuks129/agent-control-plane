@@ -536,6 +536,23 @@ test('a change to a submodule pointer cannot be approved, because writing files 
     });
 });
 
+test('a Git setting that hides submodules cannot hide a moved pointer from review', async () => {
+  const sub = tempProject();
+  const first = sub.git('rev-parse', 'HEAD').trim();
+  fs.writeFileSync(path.join(sub.root, 'more.txt'), 'x\n');
+  sub.git('add', '-A');
+  sub.git('commit', '-q', '-m', 'more');
+  const second = sub.git('rev-parse', 'HEAD').trim();
+  await threadThatEdits(
+    project => { project.git('update-index', '--add', '--cacheinfo', `160000,${first},vendor/lib`); project.git('config', 'diff.ignoreSubmodules', 'all'); return 'staged'; },
+    cwd => { execFileSync('git', ['update-index', '--cacheinfo', `160000,${second},vendor/lib`], { cwd }); fs.writeFileSync(path.join(cwd, 'notes.txt'), 'hi\n'); },
+    async (base, _project, id) => {
+      const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+      assert.equal(review.evidence.checks.find(check => check.name === 'Submodules')!.state, 'failed');
+      assert.match(review.evidence.blockedBy!, /submodule/i);
+    });
+});
+
 test('a diff too large to show whole can be read in full for the reviewed revision', async () => {
   const big = `${'x'.repeat(200)}\n`.repeat(2500);
   await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'big.txt'), big), async (base, _project, id) => {
@@ -662,6 +679,25 @@ test('the stream\'s thread state carries the decision', async () => {
       await reader.cancel().catch(() => {});
     }
     assert.equal(state.decided, 'rejected');
+  });
+});
+
+test('overlapping agent refreshes each report the time of their own check', async () => {
+  const project = tempProject();
+  const base = fakeAgents();
+  let probes = 0;
+  // The first refresh's probe is slow; the second one's is quick.
+  const run: CommandRunner = async (binary, args, options) => {
+    if (binary === 'codex' && args[0] === '--version') { const mine = ++probes; if (mine === 2) await new Promise(resolve => setTimeout(resolve, 150)); }
+    return base(binary, args, options);
+  };
+  await withApp(project, fakeDeps(run), async url => {
+    await get<AgentsResponse>(url, '/api/app/agents');
+    const first = get<AgentsResponse>(url, '/api/app/agents?refresh=1');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const second = await get<AgentsResponse>(url, '/api/app/agents?refresh=1');
+    const older = await first;
+    assert.ok(Date.parse(older.checkedAt) < Date.parse(second.checkedAt), `${older.checkedAt} should be before ${second.checkedAt}`);
   });
 });
 
