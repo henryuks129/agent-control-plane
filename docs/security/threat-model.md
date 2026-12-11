@@ -77,13 +77,24 @@ fixed by default:
   the session checkpoint's last message are not scanned and can hold
   whatever an agent printed, secrets included.
 - **Old task output stays on disk after upgrading.** The task engine is
-  removed, but if an earlier version ran tasks, two kinds of its output
-  remain, and neither was scanned for secrets:
+  removed, but if an earlier version ran tasks, three kinds of its output
+  remain, and none was scanned for secrets:
   - **Files.** Each agent's full response (`<node>.md`) and each patch it
-    extracted (`.patch`), under `artifacts/` in acp's data folder, or in the
-    folder `ACP_ARTIFACTS_DIR` named if you set it. Current acp does not use
-    that folder. Once you no longer need the old tasks, look through it and
-    delete it, including any copy at a path you set earlier.
+    extracted (`.patch`), under `.data/artifacts` in the folder you started
+    acp from, or in the folder `ACP_ARTIFACTS_DIR` named if you set it. That
+    default does not follow `ACP_DATA_DIR`: with a data folder elsewhere and
+    no `ACP_ARTIFACTS_DIR`, the files are still in `.data/artifacts` there.
+    Current acp does not use that folder. Once you no longer need the old
+    tasks, look through it and delete it, including any copy at a path you
+    set earlier.
+  - **Worktrees.** An approved patch was applied to its task's worktree, in
+    the worktrees folder (`worktrees/` in the folder you started acp from,
+    unless `ACP_WORKTREE_DIR` says otherwise), on a branch named after the
+    task, such as `acp/TASK-0001`. `acp runs` lists these next to current
+    runs; current sessions are the `acp/session-…` ones. Keep any you still
+    need. Remove an old task's worktree and branch with
+    `acp remove <name>` (add `--force` once you have checked it holds
+    nothing you want).
   - **Database rows.** `acp.sqlite` in acp's data folder keeps the engine's
     tables: task checkpoints, agent runs, review findings, and the lessons
     and learning records that copied their evidence and reasoning.
