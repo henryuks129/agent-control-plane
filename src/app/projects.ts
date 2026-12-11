@@ -2,8 +2,9 @@
 //
 // A project is a Git repository's top folder. The folder `acp ui` started in
 // is always on the list; others are added from a local folder or a clone.
-// Removing one takes it off the list only: its files, worktrees and threads
-// stay where they are.
+// Removing one takes it off the list: its files, worktrees and threads stay
+// where they are. Chats imported for it are dropped, being copies that can be
+// imported again (see forgetChats).
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
