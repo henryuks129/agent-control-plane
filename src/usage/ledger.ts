@@ -37,7 +37,7 @@ export function openExisting(file: string, urlPath: boolean = urlPathSupported()
 export class UsageLedger {
   // Undefined for a reader when there is nothing stored yet.
   private db: DatabaseSync | undefined;
-  private hasTable: boolean;
+  private hasTable = false;
   private reader: boolean;
 
   // The clock is passed in so retention follows the same time as the
@@ -48,11 +48,34 @@ export class UsageLedger {
     const file = path.join(dataDir, 'acp.sqlite');
     this.reader = options.mode === 'read' || options.lookup === true;
     if (this.reader) {
-      this.db = options.lookup ? openExisting(file) : fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined;
-      // `readOnly` is ignored before Node 22.12, which package.json still
-      // allows; query_only makes SQLite refuse writes on every version.
-      this.db?.exec(`PRAGMA query_only = ON; PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
-      this.hasTable = Boolean(this.db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_usage'").get());
+      const open = (db: DatabaseSync | undefined) => {
+        try {
+          // `readOnly` is ignored before Node 22.12, which package.json still
+          // allows; query_only makes SQLite refuse writes on every version.
+          db?.exec(`PRAGMA query_only = ON; PRAGMA busy_timeout = ${READ_BUSY_TIMEOUT_MS}`);
+          this.hasTable = Boolean(db?.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_usage'").get());
+        } catch (error) {
+          // A constructor that throws hands the caller nothing to close, so a
+          // failed setup (a lock taken between attempts, say) closes its own
+          // handle rather than leave it on the shared database.
+          db?.close();
+          throw error;
+        }
+        this.db = db;
+      };
+      if (options.lookup) { open(openExisting(file)); return; }
+      const readOnly = fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined;
+      try {
+        open(readOnly);
+      } catch (error) {
+        // `open` has already closed the read-only handle.
+        // A writer that died mid-write leaves a hot journal, which a read-only
+        // connection cannot roll back (SQLITE_READONLY_ROLLBACK). The
+        // non-creating open can: SQLite restores the last committed state,
+        // and query_only still refuses any change of our own.
+        if (!/readonly/i.test(String((error as Error).message)) || !urlPathSupported()) throw error;
+        open(openExisting(file));
+      }
       return;
     }
     fs.mkdirSync(dataDir, { recursive: true });

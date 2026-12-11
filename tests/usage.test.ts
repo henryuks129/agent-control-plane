@@ -11,6 +11,11 @@ import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/servi
 import { runUsageCommand } from '../src/usage/cli.js';
 import { AGENTS } from '../src/providers/registry.js';
 
+/** Resolves once the server listens; a listen error fails the test instead of passing it. */
+function listening(server: import('node:net').Server): Promise<void> {
+  return new Promise((resolve, reject) => { server.once('listening', () => resolve()); server.once('error', reject); });
+}
+
 // Real readings, copied from the tools on a maintainer's computer. Account
 // ids in them were replaced: the point of several tests is that ACP drops them.
 const NOW = new Date('2026-12-03T08:05:00.000Z');
@@ -131,9 +136,13 @@ test('capacity is what is left of the fullest window', () => {
   assert.deepEqual([capacity.remainingPercent, capacity.window, capacity.source], [30, 'week', 'reported']);
 });
 
-test('a window whose reset time has passed counts as empty again', () => {
-  const capacity = capacityFrom('codex', [reading({ used: 95, resetsAt: '2026-12-03T08:00:00.000Z' })], NOW);
-  assert.equal(capacity.remainingPercent, 100);
+test('a window whose reset time has passed is not counted as free: ACP has not seen the new window', () => {
+  // The plan may have been used up again outside ACP since the reset.
+  const expired = reading({ used: 95, resetsAt: '2026-12-03T08:00:00.000Z' });
+  assert.deepEqual(capacityFrom('codex', [expired], NOW), { agentId: 'codex', remainingPercent: null, source: 'none' });
+  // A window that has not reset yet still counts.
+  const week = reading({ window: 'week', windowMinutes: 10080, used: 40, resetsAt: '2026-12-09T00:00:00.000Z' });
+  assert.deepEqual([capacityFrom('codex', [expired, week], NOW).remainingPercent, capacityFrom('codex', [expired, week], NOW).window], [60, 'week']);
 });
 
 test('without a reading from the agent, capacity is unknown, never guessed', () => {
@@ -353,8 +362,7 @@ test('the server gives the same report at /api/usage, from stored readings', asy
   const dataDir = tempDir();
   await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => new Date(), stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
   const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
-  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
-  if (!started) return;
+  await listening(server);
   try {
     const { port } = server.address() as { port: number };
     const report = await (await fetch(`http://127.0.0.1:${port}/api/usage`,{headers:{authorization:'Bearer usage-test-instance-token'}})).json() as { agents: Array<{ id: string; readings: Array<{ used: number; source: string }> }> };
@@ -426,8 +434,7 @@ test('the refresh route sits behind the same write guard as every other POST', a
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
   const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
-  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
-  if (!started) return;
+  await listening(server);
   try {
     const { port } = server.address() as { port: number };
     // A cross-site form cannot ask for a refresh.
@@ -454,9 +461,8 @@ test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async ()
   process.env.CODEX_HOME = codexHome;
   process.env.PATH = tempDir();
   const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
-  const started = await new Promise<boolean>(resolve => { server.once('listening', () => resolve(true)); server.once('error', () => resolve(false)); });
   try {
-    if (!started) return;
+    await listening(server);
     const { port } = server.address() as { port: number };
     const response = await fetch(`http://127.0.0.1:${port}/api/usage?refresh=1`,{headers:{authorization:'Bearer usage-test-instance-token'}});
     assert.equal(response.status, 200);
@@ -610,4 +616,83 @@ test('unsupported SQLite versions refuse to open rather than risk creating a sto
   }
   assert.deepEqual(fs.readdirSync(empty), []);
 
+});
+
+test('POST /api/usage/refresh gives up on a held lock within the UI budget', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { startUi } = await import('../src/cli/ui.js');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).close();
+  // No codex on PATH, so the refresh reads this log and then must write it.
+  const codexHome = tempDir();
+  const day = path.join(codexHome, 'sessions', '2026', '12', '02');
+  fs.mkdirSync(day, { recursive: true });
+  fs.writeFileSync(path.join(day, 'rollout-x.jsonl'), `${JSON.stringify({ ...JSON.parse(CODEX_LOG_LINE), timestamp: new Date().toISOString() })}\n`);
+  const saved = { CODEX_HOME: process.env.CODEX_HOME, PATH: process.env.PATH };
+  process.env.CODEX_HOME = codexHome;
+  process.env.PATH = tempDir();
+  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', { ACP_API_TOKEN: 'usage-test-instance-token' });
+  try {
+    await listening(server);
+    const { port } = server.address() as { port: number };
+    const started = Date.now();
+    const response = await fetch(`http://127.0.0.1:${port}/api/usage/refresh`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer usage-test-instance-token' }, body: '{}' });
+    const waited = Date.now() - started;
+    assert.notEqual(response.status, 200);
+    assert.match(String((await response.json() as { error?: string }).error), /locked|busy/i);
+    assert.ok(waited < 2000, `the route waited ${waited} ms; the writer's own wait is 5 s`);
+  } finally {
+    holder.exec('ROLLBACK');
+    holder.close();
+    process.env.PATH = saved.PATH;
+    if (saved.CODEX_HOME === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = saved.CODEX_HOME;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('a usage report still reads the last committed readings after a writer died mid-write', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { spawnSync } = await import('node:child_process');
+  const dataDir = tempDir();
+  const file = path.join(dataDir, 'acp.sqlite');
+  const ledger = new UsageLedger(dataDir, () => NOW);
+  ledger.save([reading({ used: 42 })]);
+  ledger.close();
+  // A writer that spills changed pages into the file and is then killed
+  // leaves a hot rollback journal behind.
+  const script = `const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(${JSON.stringify(file)});
+    db.exec('PRAGMA cache_size = 1; BEGIN; CREATE TABLE filler (x BLOB)');
+    const insert = db.prepare('INSERT INTO filler VALUES (randomblob(4000))'); for (let i = 0; i < 200; i++) insert.run();
+    db.exec('UPDATE agent_usage SET used = 99');
+    process.kill(process.pid, 'SIGKILL');`;
+  spawnSync(process.execPath, ['-e', script]);
+  assert.ok(fs.existsSync(`${file}-journal`), 'the killed writer left a journal');
+  const report = usageReport({ dataDir, now: NOW });
+  assert.deepEqual(report.agents.find(agent => agent.id === 'codex')?.readings.map(r => r.used), [42]);
+  // Recovery restored the committed state; the reader added nothing.
+  const check = new DatabaseSync(file);
+  assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name='filler'").get(), undefined);
+  check.close();
+});
+
+test('a reader that fails while setting up closes the connection it opened', { skip: !fs.existsSync('/dev/fd') && 'needs /dev/fd to count open files' }, async () => {
+  // The same setup runs on the hot-journal recovery connection; a failure
+  // there must not leave a handle on the shared database for the runtime.
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = tempDir();
+  new UsageLedger(dataDir, () => NOW).close();
+  const before = fs.readdirSync('/dev/fd').length;
+  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  try {
+    assert.throws(() => new UsageLedger(dataDir, () => NOW, { lookup: true }), /locked|busy/i);
+  } finally {
+    holder.exec('ROLLBACK');
+    holder.close();
+  }
+  // Counted once the holder is gone: SQLite defers closing a file while
+  // another connection in the process still holds locks on it.
+  assert.equal(fs.readdirSync('/dev/fd').length, before, 'the failed reader left its connection open');
 });
