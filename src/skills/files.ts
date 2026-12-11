@@ -43,3 +43,53 @@ export function approvedLink(root: string, name: string): boolean {
     return false;
   }
 }
+
+/**
+ * Replaces a file as one step: the new text goes to a file beside it, which
+ * is then renamed over it, so a failed write (a full disk, say) never leaves
+ * it cut short. The file keeps its permission bits.
+ */
+export function replaceFile(file: string, text: string) {
+  let mode: number | undefined;
+  try { mode = fs.statSync(file).mode & 0o777; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  // A rename would replace a file even when it is read-only. A file the
+  // person cannot write is left alone, as a write in place would leave it.
+  if (mode !== undefined) fs.accessSync(file, fs.constants.W_OK);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const staged = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(staged, text, { flag: 'wx', mode: mode ?? 0o644 });
+    if (mode !== undefined) fs.chmodSync(staged, mode);
+    fs.renameSync(staged, file);
+  } finally {
+    fs.rmSync(staged, { force: true });
+  }
+}
+
+const readLines = (file: string) => { try { return fs.readFileSync(file, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; } };
+
+/**
+ * Adds a line to a Git ignore list, such as `info/exclude`. Returns whether
+ * this call added it. ACP writes that file from more than one place (imports,
+ * attachments); each writes the whole file, so the line is checked again
+ * afterwards and written once more if a write elsewhere replaced it.
+ */
+export function addIgnoreLine(file: string, line: string): boolean {
+  let added = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const existing = readLines(file);
+    if (existing.split(/\r?\n/).includes(line)) return added;
+    replaceFile(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
+    added = true;
+  }
+  if (!readLines(file).split(/\r?\n/).includes(line)) throw new Error(`could not add ${line} to ${file}`);
+  return added;
+}
+
+/** Takes lines out of a Git ignore list, written as one step. */
+export function removeIgnoreLines(file: string, lines: string[]) {
+  const existing = readLines(file);
+  if (!existing) return;
+  const kept = existing.split('\n').filter(line => !lines.includes(line.replace(/\r$/, '')));
+  if (kept.length !== existing.split('\n').length) replaceFile(file, kept.join('\n'));
+}

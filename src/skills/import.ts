@@ -16,7 +16,7 @@ import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
 import { cleanServer, type CleanServer } from './mcp.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
-import { CREDENTIAL_FILE, IMPORT_RECORD } from './files.js';
+import { addIgnoreLine, CREDENTIAL_FILE, IMPORT_RECORD, removeIgnoreLines } from './files.js';
 
 export type Mode = 'copy' | 'link';
 
@@ -158,8 +158,13 @@ function inspectSkill(dir: string): { keep: string[]; left: string[]; links: str
  * Undefined when a file now looks like a secret.
  */
 export function readLinkedSkill(dir: string): Map<string, SkillFile> | undefined {
+  return checkSkill(dir).files;
+}
+
+/** As `readLinkedSkill`, with the reason when the skill cannot be copied. */
+export function checkSkill(dir: string): { files?: Map<string, SkillFile>; problem?: string } {
   const check = inspectSkill(dir);
-  return check.secret ? undefined : check.contents;
+  return check.secret ? { problem: check.secret } : { files: check.contents };
 }
 
 /** Writes a checked file with its own permission bits, so scripts still run. */
@@ -204,24 +209,30 @@ function gitDirs(root: string): GitDirs | null {
 
 /** Adds a line to Git's own ignore list. Returns whether it was added (so a failure can take it back). */
 function excludeFromGit(git: GitDirs, line: string): boolean {
-  const existing = fs.existsSync(git.exclude) ? fs.readFileSync(git.exclude, 'utf8') : '';
-  if (existing.split('\n').includes(line)) return false;
-  fs.mkdirSync(path.dirname(git.exclude), { recursive: true });
-  fs.writeFileSync(git.exclude, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
-  return true;
+  return addIgnoreLine(git.exclude, line);
 }
 
 function unexclude(git: GitDirs, lines: string[]) {
-  if (!fs.existsSync(git.exclude)) return;
-  const existing = fs.readFileSync(git.exclude, 'utf8');
-  const kept = existing.split('\n').filter(line => !lines.includes(line));
-  if (kept.length !== existing.split('\n').length) fs.writeFileSync(git.exclude, kept.join('\n'));
+  removeIgnoreLines(git.exclude, lines);
 }
 
 // Each worktree records, in its own Git folder, the ignore lines its links
 // need. A line is taken out only when no worktree records it any more.
 const ownershipFile = (gitDir: string) => path.join(gitDir, 'acp-import-exclusions.json');
-const ownedLines = (gitDir: string) => readJson<{ [name: string]: string }>(ownershipFile(gitDir), {});
+// A claim file that is missing means no claims. One that cannot be read or
+// parsed is an error: treating it as empty could remove a rule another
+// checkout's link still needs.
+function ownedLines(gitDir: string): { [name: string]: string } {
+  let text: string;
+  try { text = fs.readFileSync(ownershipFile(gitDir), 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+  let data: unknown;
+  try { data = JSON.parse(text); } catch { throw new Error(`${ownershipFile(gitDir)} is not valid JSON, so ACP cannot tell which links still need their Git rules`); }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error(`${ownershipFile(gitDir)} does not hold ACP's claims`);
+  return data as { [name: string]: string };
+}
 
 function setOwned(git: GitDirs, name: string, line?: string) {
   const lines = ownedLines(git.own);
@@ -234,7 +245,9 @@ function setOwned(git: GitDirs, name: string, line?: string) {
 /** The other checkouts whose links still need `line`, by their folders. */
 function claimants(git: GitDirs, name: string, line: string): string[] {
   const dirs = [git.common];
-  try { for (const entry of fs.readdirSync(path.join(git.common, 'worktrees'))) dirs.push(path.join(git.common, 'worktrees', entry)); } catch { /* no linked worktrees */ }
+  // No `worktrees` folder means no linked worktrees; any other failure to
+  // list them is thrown, so no checkout's claim goes unseen.
+  try { for (const entry of fs.readdirSync(path.join(git.common, 'worktrees'))) dirs.push(path.join(git.common, 'worktrees', entry)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   return dirs.filter(dir => dir !== git.own)
     .filter(dir => { const lines = ownedLines(dir); return Object.hasOwn(lines, name) && lines[name] === line; })
     .map(dir => {
@@ -397,6 +410,12 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
     report.refused.push(`${item.id}: ${check.secret}. Not imported; remove it from the skill and try again.`);
     return;
   }
+  // Without a real SKILL.md the folder is not a skill, in either mode: a copy
+  // would leave the link behind, and a link would point anywhere.
+  if (!check.keep.includes('SKILL.md')) {
+    report.refused.push(`${item.id}: ${check.links.includes('SKILL.md') ? 'SKILL.md is a link' : 'there is no SKILL.md file'}, so it is not a skill ACP can import. Make SKILL.md a regular file in the skill folder and try again.`);
+    return;
+  }
   // A link shows the whole folder, so it cannot leave anything behind. A
   // skill with files a copy would skip has to be copied instead.
   const hidden = [...check.left, ...check.links, ...check.skipped];
@@ -416,14 +435,18 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
     // later removes a line someone else keeps there.
     const line = `/.acp/skills/${item.name}`;
     const git = gitDirs(root);
-    const added = git ? excludeFromGit(git, line) : false;
+    // Every claim is read before Git's list changes, so a claim file that
+    // cannot be read stops the import with nothing to take back.
     const mine = git ? ownedLines(git.own)[item.name] === line : false;
+    const elsewhere = git && !mine ? ownedElsewhere(git, item.name, line) : false;
+    const added = git ? excludeFromGit(git, line) : false;
     // A line another worktree's link already needs is shared: this worktree
     // records it too, so neither removes it while the other still needs it.
-    const claim = git ? added || (!mine && ownedElsewhere(git, item.name, line)) : false;
+    const claim = git ? added || (!mine && elsewhere) : false;
     if (added || mine || claim) entry.excluded = line;
+    let claimed = false;
     try {
-      if (git && claim) setOwned(git, item.name, line);
+      if (git && claim) { setOwned(git, item.name, line); claimed = true; }
       install(root, item.name, report.notes, record, entry, staged => {
         // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
         fs.symlinkSync(source, staged, 'junction');
@@ -435,9 +458,13 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
         }
       });
     } catch (error) {
-      // The earlier folder is back in place; it must not be newly hidden from Git.
-      if (git && claim) setOwned(git, item.name);
-      if (git && added) unexclude(git, [line]);
+      // The earlier folder is back in place; it must not be newly hidden from
+      // Git. Each step is undone on its own, so one failing never keeps the
+      // other, and the first error is the one reported.
+      const problems: string[] = [];
+      if (git && claimed) { try { setOwned(git, item.name); } catch (undo) { problems.push(`its claim could not be taken back (${undo instanceof Error ? undo.message : undo})`); } }
+      if (git && added) { try { unexclude(git, [line]); } catch (undo) { problems.push(`${line} could not be taken out of ${git.exclude} (${undo instanceof Error ? undo.message : undo})`); } }
+      if (problems.length) throw new Error(`${error instanceof Error ? error.message : error}; also ${problems.join('; ')}`);
       throw error;
     }
     report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);
