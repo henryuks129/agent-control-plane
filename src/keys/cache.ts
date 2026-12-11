@@ -1,0 +1,53 @@
+// The last model list each service gave, kept in acp's data folder so the
+// commands and the app do not ask every service on every call. It holds
+// model names only, never a key.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+// Services add models every few weeks, not every hour; a day keeps lists
+// current without asking on each view. `acp models --refresh` asks now.
+export const MODELS_FRESH_MS = 24 * 60 * 60_000;
+
+interface Entry { models: string[]; at: string }
+
+const fileOf = (dataDir: string) => path.join(dataDir, 'api-models.json');
+
+function readAll(dataDir: string): Record<string, Entry> {
+  try {
+    const value = JSON.parse(fs.readFileSync(fileOf(dataDir), 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveModels(dataDir: string, provider: string, models: string[], now: Date = new Date()): void {
+  const all = readAll(dataDir);
+  all[provider] = { models, at: now.toISOString() };
+  saveAll(dataDir, all);
+}
+
+export function forgetModels(dataDir: string, provider: string): void {
+  const all = readAll(dataDir);
+  if (!(provider in all)) return;
+  delete all[provider];
+  saveAll(dataDir, all);
+}
+
+function saveAll(dataDir: string, all: Record<string, Entry>): void {
+  fs.mkdirSync(dataDir, { recursive: true });
+  // Written whole and then moved, so a reader never sees half a file.
+  const temp = `${fileOf(dataDir)}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(all, null, 2));
+  fs.renameSync(temp, fileOf(dataDir));
+}
+
+/** The cached list while it is fresh, or undefined. `maxAgeMs` Infinity: any list ever fetched. */
+export function cachedModels(dataDir: string, provider: string, now: Date = new Date(), maxAgeMs: number = MODELS_FRESH_MS): { models: string[]; at: Date } | undefined {
+  const entry = readAll(dataDir)[provider];
+  if (!entry || !Array.isArray(entry.models)) return undefined;
+  const at = new Date(entry.at);
+  if (Number.isNaN(at.getTime()) || now.getTime() - at.getTime() > maxAgeMs) return undefined;
+  return { models: entry.models.filter((model): model is string => typeof model === 'string'), at };
+}

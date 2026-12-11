@@ -14,8 +14,10 @@ import { detectDesignTask } from '../design/detect.js';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import type { CommandRunner } from '../providers/detect.js';
+import { defaultKeyStore, type KeyStore } from '../keys/store.js';
+import { redact } from '../keys/redact.js';
 import { agentById } from '../providers/registry.js';
-import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
+import { apiModelLaunch, composePrompt, withApiModelArgs, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
 import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
@@ -127,6 +129,8 @@ export async function gitState(session: Session, inspect: (args: string[]) => Pr
 
 export interface TurnDeps {
   run: CommandRunner;
+  /** Where API keys are read, for an API-key model. Without it: the system keychain, then the project's .env. */
+  keys?: KeyStore;
   /**
    * Resolves true once the agent and anything it started have exited, false
    * when that cannot be confirmed. Without it the agent's own exit is taken
@@ -181,6 +185,17 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier) : request;
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
+  // The key goes only into this turn's environment; the session's record,
+  // log and checkpoint hold the model's name and nothing else. Should the
+  // agent print the key, it is removed before any line is kept.
+  const api = await apiModelLaunch(session.agent, session.model, () => deps.keys ?? defaultKeyStore(session.project), async () => {
+    const version = await deps.run(agent.binary, agent.versionArgs);
+    return /\d+\.\d+\.\d+/.exec(`${version.stdout}${version.stderr}`)?.[0];
+  });
+  const secrets = api?.secrets ?? [];
+  // Parsed first and redacted after, so removing a key never breaks a line's JSON.
+  const clean = (text: string | undefined) => (text === undefined || !secrets.length ? text : redact(text, secrets));
+
   let reported = session.agentSessionId;
   let lastMessage = '';
   let latest = '';
@@ -190,7 +205,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // marked as needing the person instead of staying "working".
   let readFailure: { error: unknown } | undefined;
   const read = (line: string) => {
-    for (const event of readAgentEvents(session.agent, line)) {
+    for (const found of readAgentEvents(session.agent, line)) {
+      const event = { ...found, text: clean(found.text) };
       // Claude Code's ID is the one ACP chose; it is recorded only once a turn
       // has gone through (below), even though its first event repeats it.
       if (event.sessionId && session.agent !== 'claude' && event.sessionId !== reported && store.turnOpen(session.id, n)) {
@@ -218,7 +234,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
   if (!store.turnOpen(session.id, n)) return;
 
-  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
+  const result = await deps.run(agent.binary, withApiModelArgs(sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), api), {
+    ...(api ? { env: api.env } : {}),
     cwd: session.worktree,
     timeoutMs: minutes * 60_000,
     input: prompt,

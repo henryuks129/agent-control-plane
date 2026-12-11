@@ -31,6 +31,14 @@ export type CommandRunner = (
     input?: string;
     /** Called with each piece of standard output as it arrives, for callers that show progress somewhere other than this terminal. */
     onStdout?: (chunk: string) => void;
+    /** The same for standard error. */
+    onStderr?: (chunk: string) => void;
+    /**
+     * Variables added to the program's environment, for this program only.
+     * How an API key reaches OpenCode: never as an argument, which the
+     * process list shows, and never in a file.
+     */
+    env?: Record<string, string>;
   },
 ) => Promise<CommandResult>;
 
@@ -96,7 +104,7 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...options.env }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
 
     let stdout = '';
     let stderr = '';
@@ -116,7 +124,8 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
     // Decoded as a stream, so a character split across two pieces arrives whole.
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', chunk => { stdout += chunk; if (options.stream) process.stdout.write(chunk); options.onStdout?.(String(chunk)); });
-    child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); });
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); options.onStderr?.(String(chunk)); });
     child.on('error', error => finish({ code: null, stdout, stderr: String(error), missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
   });

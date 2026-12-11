@@ -356,6 +356,68 @@ export interface SlashEntry {
   source: string | null;
 }
 
+// ---- API keys and their models (Settings) ----
+//
+// A key never comes back from the server: only where it is kept and, for a
+// long key, its last four characters.
+
+export interface KeyInfo {
+  /** The service, as `acp keys add <id>` takes it. */
+  id: string;
+  name: string;
+  local: boolean;
+  keyRequired: boolean;
+  /** Where the key was found, or null when none is saved. */
+  source: 'keychain' | '.env' | 'environment' | null;
+  masked: string;
+  extra: Array<{ env: string; label: string; set: boolean }>;
+  capabilities: { chat: boolean; tools: boolean; vision: boolean; streaming: boolean };
+  docs: string[];
+  /** Routes acp uses that the service's docs do not show. */
+  notInDocs: string[];
+  /** Models in the cached list, and when it was fetched; null when never. */
+  models: number | null;
+  checkedAt: string | null;
+}
+
+export interface KeysResponse {
+  providers: KeyInfo[];
+}
+
+export interface SaveKeyRequest {
+  /** Empty for a local server that needs none. */
+  key?: string;
+  /** Extra settings by variable name, such as CLOUDFLARE_ACCOUNT_ID. */
+  extra?: Record<string, string>;
+}
+
+export interface KeyTestResponse {
+  provider: KeyInfo;
+  ok: boolean;
+  /** The models found, when the test passed. */
+  models: string[];
+  /** Why it failed, with any key removed. */
+  error: string | null;
+  /** Set when the key was saved but the service has no free way to check it. */
+  note: string | null;
+}
+
+export interface ApiModel {
+  provider: string;
+  /** The model as its service names it. */
+  id: string;
+  /** `<service>/<model>`: what `acp run api --model` and routing take. */
+  name: string;
+  /** What an OpenCode thread takes: `acp-<service>/<model>`. */
+  opencode: string;
+}
+
+export interface ApiModelsResponse {
+  models: ApiModel[];
+  /** Services whose list could not be fetched, and why (redacted). */
+  errors: Array<{ provider: string; error: string }>;
+}
+
 // ---- Chats imported from the agents (src/chats/) ----
 
 export type { ChatAgent, ChatSummary, ChatMessage, ChatDetail, ChatHit, MessageRole, MessageKind } from '../chats/types.js';

@@ -21,6 +21,8 @@ export const WORDS: readonly Word[] = [
   { word: 'run', name: 'agents:run', hint: '[agent] [--edit] [--files a,b] [--model name] [--size S|M|L] [--why] [--timeout minutes] "<request>"', about: 'Run a request in its own worktree, on a model sized to it' },
   { word: 'agents', name: 'agents:list', hint: '', about: 'Each agent: installed, signed in, models, what to fix' },
   { word: 'connect', name: 'agents:connect', hint: '<agent> [--again]', about: "Open an agent's own sign-in, then check it again" },
+  { word: 'keys', name: 'keys:list', hint: '[add|remove|test] [<service>]', about: 'API keys for model services: list, add, remove, test' },
+  { word: 'models', name: 'models:list', hint: '[<service>] [--refresh]', about: 'The models each saved API key can use' },
   { word: 'usage', name: 'usage:show', hint: '[--json] [--cached] [--statusline]', about: 'How much of each agent\'s plan is used and left' },
   { word: 'runs', name: 'runs:list', hint: '', about: 'Agent runs still on this computer and what each holds' },
   { word: 'clean', name: 'runs:clean', hint: '', about: 'Remove runs that changed nothing' },
@@ -97,6 +99,8 @@ export function resolveCommand(argv: string[]): { command: string; args: string[
 
   // One word asks two things: with a request it says which skills that request would get.
   if (word === 'skills' && rest.length > 0) return { command: 'skills:check', args: rest };
+  // `acp keys add xai`: the second word picks what to do; without one, the list.
+  if (word === 'keys' && ['add', 'remove', 'test', 'list'].includes(rest[0] ?? '')) return { command: `keys:${rest[0]}`, args: rest.slice(1) };
   const entry = byWord.get(word);
   if (entry) return { command: entry.name, args: rest };
 
