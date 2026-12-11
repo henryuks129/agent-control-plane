@@ -47,7 +47,7 @@ is missing from your copy, your copy predates the protection.
 | Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/cli/config.ts`, `compose.yaml` |
 | Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/process/launch.ts` |
 | A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
-| An agent's changes reaching the project unreviewed | Each session works in a Git worktree of its own. Its changes reach the project only when a person approves the exact revision they reviewed, and approval is refused while something blocks it, such as a secret in the added lines or your own uncommitted edits to the same files. | `src/app/api.ts`, `src/git/worktrees.ts` |
+| An agent's changes reaching the project unreviewed | Each session works in a Git worktree of its own. Its changes reach the project only when a person approves the exact revision they reviewed, and approval is refused while something blocks it, such as an added line that matches the secret scan's patterns (`findSecrets`; a short value such as `password=abc123` does not match) or your own uncommitted edits to the same files. | `src/app/api.ts`, `src/git/worktrees.ts` |
 | A read-only request that edits | `ask` mode uses each agent's own read-only mode. Agents with no read-only mode run only for edits. Every run gets its own worktree. | `src/providers/registry.ts` |
 | Secrets in memory, rules or agent checkpoints | Proposed rules and the checkpoints agents write to `.acp/local/checkpoints/` are scanned before they are written, and refused. `.acp/knowledge.md` is scanned on sync: sync writes nothing to `AGENTS.md` or `CLAUDE.md` while it holds a secret. | `src/memory/local.ts`, `src/memory/agents-file.ts` |
 | Secrets in imported configs | Every `env` and header value is dropped. Secret-looking arguments and header argument values are removed. In addresses, given as `url` or as an argument, passwords, queries, fragments and key-like path parts are removed, and an address that still looks like it holds a key, as written or after cleaning, is removed whole. Credential files are left behind. A skill holding a secret that matches one of the scan's patterns is refused. The scan is a safety net, not a guarantee: a short value such as `password=abc123` passes, so read a skill before sharing it. A skill linked with `--link` reaches worktrees as a copy of the same files, never as the link. | `src/skills/mcp.ts`, `src/skills/import.ts`, `src/design/skills.ts` |
@@ -76,13 +76,19 @@ fixed by default:
   whatever an agent printed, secrets included.
 - **Old task checkpoints stay on disk after upgrading.** The task engine is
   removed, but if an earlier version ran tasks, the `checkpoints` table in
-  `.data/acp.sqlite` still holds what they saved. Those checkpoints were
+  `acp.sqlite` in acp's data folder still holds what they saved. Those checkpoints were
   not scanned and can hold secrets. Upgrading does not delete them, and
   `acp purge-legacy-auth` removes only the old sign-in data. The same file
   holds current sessions, so do not delete it. Deleting rows is not enough
   either: SQLite can keep deleted content in free pages and in the
-  write-ahead log. Once you no longer need the old tasks, stop every acp
-  that uses this data folder and run:
+  write-ahead log. Once you no longer need the old tasks:
+
+  1. Find the data folder: run `acp doctor` from the folder you start acp
+     in and read `dataDir` (it is `.data/` there unless `ACP_DATA_DIR` says
+     otherwise). Check that `acp.sqlite` is in it; if it is not, you are
+     looking at the wrong folder.
+  2. Stop every acp that uses that folder.
+  3. Run, with that folder in place of `.data`:
 
   ```bash
   sqlite3 .data/acp.sqlite "PRAGMA secure_delete = ON;
@@ -93,9 +99,12 @@ fixed by default:
 
   These tables belong only to the removed engine; current acp does not use
   them. `VACUUM` rewrites the file without the freed pages, and the
-  checkpoints empty the write-ahead log. It worked if the output ends with
-  two `0|0|0` lines; anything else means an acp or another reader still
-  has the file open. Backups and other copies of the file still hold the old
+  checkpoints empty the write-ahead log. It worked if each of the last two
+  lines starts with `0` and its other two numbers are equal: `0|0|0` when
+  the file uses a write-ahead log, `0|-1|-1` when it does not. A first
+  number of `1`, or two different numbers after it, means an acp or
+  another reader still has the file open: stop it and run the command
+  again. Backups and other copies of the file still hold the old
   data until you delete them.
 - **Local files use the default permissions.** On a shared server, make
   `.data/` and the worktrees folder private to the user (`chmod 700`).
