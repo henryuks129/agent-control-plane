@@ -33,16 +33,28 @@ export class ChatStore {
         tool TEXT, text TEXT NOT NULL, at TEXT,
         PRIMARY KEY(project, chat_id, n)
       );
+      CREATE TABLE IF NOT EXISTS chat_generations (project TEXT PRIMARY KEY, generation INTEGER NOT NULL);
     `);
     this.db.function('acp_fold', { deterministic: true }, (value: unknown) => fold(String(value ?? '')));
   }
 
   close() { this.db.close(); }
 
-  /** Replaces whatever was imported for this chat before, in one transaction. */
-  save(project: string, chat: FoundChat, messages: ChatMessage[], redacted: number, importedAt: string): ChatSummary {
+  /** Goes up each time the project's chats are dropped. An import saves only while it is unchanged. */
+  generation(project: string): number {
+    const row = this.db.prepare('SELECT generation FROM chat_generations WHERE project = ?').get(project) as Row | undefined;
+    return row?.generation ?? 0;
+  }
+
+  /**
+   * Replaces whatever was imported for this chat before, in one transaction.
+   * Refused if the project's chats were dropped since `generation` was read,
+   * so an import already under way cannot bring them back.
+   */
+  save(project: string, chat: FoundChat, messages: ChatMessage[], redacted: number, importedAt: string, generation: number): ChatSummary {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (this.generation(project) !== generation) throw new Error('The project was removed while this import was under way; nothing more is stored');
       this.db.prepare('DELETE FROM chat_messages WHERE project = ? AND chat_id = ?').run(project, chat.id);
       this.db.prepare(`INSERT OR REPLACE INTO chats (project, id, agent, source_id, kind, parent_id, title, cwd, source_path, started_at, updated_at, imported_at, messages, redacted)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -63,6 +75,7 @@ export class ChatStore {
     try {
       this.db.prepare('DELETE FROM chat_messages WHERE project = ?').run(project);
       this.db.prepare('DELETE FROM chats WHERE project = ?').run(project);
+      this.db.prepare('INSERT INTO chat_generations (project, generation) VALUES (?, 1) ON CONFLICT(project) DO UPDATE SET generation = generation + 1').run(project);
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');

@@ -726,9 +726,10 @@ export function createAppApi(where: AppWhere, deps: SessionDeps, trusted: Set<st
           const entry = (await projects()).find(candidate => candidate.id === ref);
           if (!entry) throw new HttpError(404, 'No such project on the list');
           if (entry.current) throw new HttpError(400, 'The folder acp ui runs in stays on the list');
-          withRegistry(where.dataDir, registry => registry.remove(ref));
           // Imported chats leave with the project: kept, they would show in a different repository added later at this folder.
+          // Dropped first, so if that fails the project stays on the list and removing it can be tried again.
           forgetChats({ root: entry.root, dataDir: where.dataDir });
+          withRegistry(where.dataDir, registry => registry.remove(ref));
           return json(response, 200, { projects: await projects() }), true;
         }
         return false;

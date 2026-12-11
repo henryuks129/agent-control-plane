@@ -129,6 +129,7 @@ export async function importChats(where: ChatWhere, ids: string[] | 'all', deps:
   const result: ImportResult = { imported: [], failed: [] };
   const store = new ChatStore(where.dataDir);
   try {
+    const generation = store.generation(where.root);
     for (const chat of picked) {
       let redacted = 0;
       const clean = (text: string) => { const cleaned = redactSecrets(text); redacted += cleaned.count; return cleaned.text; };
@@ -137,7 +138,7 @@ export async function importChats(where: ChatWhere, ids: string[] | 'all', deps:
         const parsed = await readMessages(chat, rootsOf(where.root), deps);
         // Secrets are removed from the whole text first; only then is it cut, so a cut cannot leave part of one.
         const messages: ChatMessage[] = parsed.map((message, index) => ({ ...message, n: index + 1, text: cut(clean(message.text)) }));
-        result.imported.push(store.save(where.root, { ...chat, title }, messages, redacted, now().toISOString()));
+        result.imported.push(store.save(where.root, { ...chat, title }, messages, redacted, now().toISOString(), generation));
       } catch (error) {
         result.failed.push({ id: chat.id, title, error: error instanceof Error ? error.message : String(error) });
       }

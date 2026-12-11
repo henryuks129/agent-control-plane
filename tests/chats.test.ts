@@ -12,7 +12,8 @@ import { accessGate } from '../src/app/access.js';
 import { createAppApi } from '../src/app/api.js';
 import { redactSecrets } from '../src/memory/agents-file.js';
 import { runChatsCommand } from '../src/chats/cli.js';
-import { findChats, importChats, searchChats, showChat, type ChatDeps } from '../src/chats/service.js';
+import { DatabaseSync } from 'node:sqlite';
+import { findChats, forgetChats, importChats, searchChats, showChat, type ChatDeps } from '../src/chats/service.js';
 import type { SessionDeps } from '../src/sessions/service.js';
 import { chatId as chatIdFor } from '../src/chats/files.js';
 
@@ -485,4 +486,59 @@ test('removing a project forgets the chats imported for it, so a repository adde
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+test('a project whose chats cannot be dropped stays on the list, so removing it can be tried again', async () => {
+  const { base: tmp, root, home, dataDir, worktreeDir } = setup();
+  const other = path.join(tmp, 'other-app');
+  fs.mkdirSync(other);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: other });
+  claudeChats(home, other);
+  const sessionDeps = { run: async () => ({ code: null, stdout: '', stderr: '', missing: true }), startWorker: () => 1, stopProcess: () => {}, isAlive: () => false } as unknown as SessionDeps;
+  const api = createAppApi({ root, worktreeDir, dataDir, version: '0.0.0' }, sessionDeps, new Set(), { home, rpc: noAppServer });
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (where: string, body: unknown) => fetch(`${base}${where}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const added = await (await post('/api/app/projects', { path: other })).json() as { id: string };
+    const { chats } = await (await fetch(`${base}/api/app/chats?project=${added.id}`)).json() as { chats: Array<{ id: string; kind: string }> };
+    assert.equal((await post(`/api/app/chats/import?project=${added.id}`, { ids: [chats.find(chat => chat.kind === 'main')!.id] })).status, 200);
+
+    const db = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
+    db.exec("CREATE TRIGGER refuse BEFORE DELETE ON chats BEGIN SELECT RAISE(ABORT, 'cannot drop'); END;");
+    assert.notEqual((await post(`/api/app/projects/${added.id}/remove`, {})).status, 200);
+    const listed = await (await fetch(`${base}/api/app/projects`)).json() as { projects: Array<{ id: string }> };
+    assert.ok(listed.projects.some(entry => entry.id === added.id), 'still on the list');
+
+    db.exec('DROP TRIGGER refuse');
+    db.close();
+    assert.equal((await post(`/api/app/projects/${added.id}/remove`, {})).status, 200);
+    assert.equal(new DatabaseSync(path.join(dataDir, 'acp.sqlite')).prepare('SELECT COUNT(*) AS n FROM chats').get()!.n, 0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('an import under way when the chats are dropped stores nothing more, and a later import works', async () => {
+  const { root, home, dataDir } = setup();
+  claudeChats(home, root);
+  const where = { root, dataDir };
+  const deps = { home, rpc: noAppServer };
+  let dropped = false;
+  // The chats are dropped while the import is still reading, before its first save.
+  const during = () => { if (!dropped) { dropped = true; forgetChats(where); } return new Date(); };
+  const result = await importChats(where, 'all', deps, during);
+  assert.equal(result.imported.length, 0);
+  assert.ok(result.failed.length > 0);
+  assert.ok(result.failed.every(failure => /removed while/.test(failure.error)));
+  assert.ok((await findChats(where, deps)).every(chat => !chat.imported));
+
+  const again = await importChats(where, 'all', deps);
+  assert.equal(again.failed.length, 0);
+  assert.ok(again.imported.length > 0);
 });
