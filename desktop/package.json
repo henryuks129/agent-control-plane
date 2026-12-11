@@ -16,7 +16,8 @@
     "build": "tsc -p tsconfig.json",
     "stage": "node scripts/stage-acp.mjs",
     "start": "npm run build && electron .",
-    "dist": "npm run build && npm run stage && electron-builder --publish never"
+    "dist": "npm run build && npm run stage && electron-builder --publish never",
+    "check-release": "node scripts/check-release.mjs"
   },
   "devDependencies": {
     "electron": "^45.6.1",

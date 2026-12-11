@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
 import { navigation, permissionAllowed, authorizeDesktopRequest } from './core/policy.js';
@@ -18,6 +18,7 @@ import { rememberProject } from './core/recent.js';
 import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
+import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -30,7 +31,11 @@ app.setName('acp');
 // Every renderer is sandboxed, including any created by mistake later.
 app.enableSandbox();
 
-if (!app.requestSingleInstanceLock()) {
+// acp's server starts session workers by running this binary again in worker mode.
+const worker = parseWorkerArgs(process.argv);
+if (worker !== undefined) {
+  runWorker(worker);
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -40,6 +45,22 @@ if (!app.requestSingleInstanceLock()) {
     window.focus();
   });
   app.whenReady().then(start).catch(error => fail(error));
+}
+
+/**
+ * A session's background worker: acp's own CLI with `sessions:work`, run in
+ * this process. No window, no Dock icon, and not the single instance (the
+ * worker must not wake the open window). It keeps going after the app quits.
+ */
+function runWorker(request: WorkerRequest | 'invalid') {
+  if (request === 'invalid') {
+    console.error('acp: refused a malformed session worker request');
+    return app.exit(2);
+  }
+  app.dock?.hide();
+  const entry = path.join(acpRoot(), 'dist', 'src', 'cli', 'main.js');
+  process.argv = workerArgv(process.execPath, entry, request);
+  import(pathToFileURL(entry).href).catch(error => { console.error(error); app.exit(1); });
 }
 
 // ---- Settings: the app's own preferences, never acp's state ----
@@ -60,7 +81,7 @@ function writeSettings(settings: Settings) {
 // ---- acp's server ----
 
 /** acp inside the app, or the repository itself while developing. */
-const acpRoot = () => (app.isPackaged ? path.join(process.resourcesPath, 'acp') : path.resolve(here, '..', '..'));
+function acpRoot() { return app.isPackaged ? path.join(process.resourcesPath, 'acp') : path.resolve(here, '..', '..'); }
 
 let server: { process: UtilityProcess; origin: string; project: string; token: string; exit?: string } | undefined;
 let shellPath: Promise<string | undefined> | undefined;
@@ -90,6 +111,8 @@ async function startServer(project: string) {
   const token = randomBytes(32).toString('hex');
   env.ACP_DESKTOP_INSTANCE = instance;
   env.ACP_API_TOKEN = token;
+  // In development Electron needs the app folder to start the worker mode again.
+  if (!app.isPackaged) env.ACP_DESKTOP_APP = app.getAppPath();
   const log = serverLog();
   log.write(`\n--- ${new Date().toISOString()} starting acp in ${project} on ${origin}\n`);
   const child = utilityProcess.fork(path.join(here, 'server-bootstrap.cjs'), [], { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
@@ -268,7 +291,8 @@ async function smoke() {
   const agents = await fetch(`${server?.origin}/api/app/agents`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json() as Promise<{ agents?: Array<{ id: string; installed: boolean }> }>).then(body => body.agents?.filter(agent => agent.installed).map(agent => agent.id) ?? null, () => null);
   const overview = await fetch(`${server?.origin}/api/app/overview`, {headers:{Authorization:`Bearer ${server?.token}`}}).then(response=>response.json()) as {project?:{root?:string;problem?:string}};
   const shot = process.env.ACP_DESKTOP_SMOKE_SHOT;
-  if (shot) fs.writeFileSync(shot, (await shown.webContents.capturePage()).toPNG());
+  // The screenshot is evidence for people, not a check: a GPU-less runner can fail to capture.
+  if (shot) await shown.webContents.capturePage().then(image => fs.writeFileSync(shot, image.toPNG()), error => console.warn(`No screenshot: ${error instanceof Error ? error.message : String(error)}`));
   console.log(`ACP_DESKTOP_SMOKE ${JSON.stringify({ url: shown.webContents.getURL().split('#')[0], title, text, cspBlocked: blocked, nodeInPage: hasNode, agentsFound: agents, project: overview.project, acpDesktop: desktop, platform: process.platform, arch: process.arch })}`);
   if (hasNode) throw new Error('The page can reach Node');
   if (blocked.length) throw new Error('The Content Security Policy blocked part of the page');

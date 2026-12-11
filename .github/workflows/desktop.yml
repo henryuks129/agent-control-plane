@@ -61,6 +61,13 @@ jobs:
         run: |
           npm ci
           npm run dist -- ${{ matrix.target }}
+      - name: Release-exposure check
+        # Reads the built app itself: its Electron fuses (not running as
+        # Node, no NODE_OPTIONS or --inspect, archive checked) and every
+        # file it ships (no source maps, sources, keys, env files, local
+        # state or secrets). See desktop/src/core/release.ts.
+        working-directory: desktop
+        run: node scripts/check-release.mjs
       - name: Install the deb and start it (Linux, stock settings)
         # The deb installs an AppArmor profile, so it must start with Ubuntu
         # 24.04's own restriction on user namespaces still in place.

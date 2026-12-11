@@ -117,11 +117,19 @@ test('outside the desktop app a worker is plain Node with acp’s entry point', 
   assert.deepEqual(launch, { file: '/usr/local/bin/node', args: ['/acp/dist/src/cli/main.js', 'sessions:work', 's1'], env: { PATH: '/usr/bin' } });
 });
 
-test('inside the desktop app a worker runs Electron’s binary as Node', () => {
-  const launch = workerLaunch('s1', { execPath: '/Applications/acp.app/Contents/MacOS/acp', execArgv: [], entry: '/x/main.js', env: { PATH: '/usr/bin' }, electron: true });
+test('inside the packaged desktop app a worker is the app itself in worker mode, never Node', () => {
+  const launch = workerLaunch('s1', { execPath: '/Applications/acp.app/Contents/MacOS/acp', execArgv: ['--inspect'], entry: '/x/main.js', env: { PATH: '/usr/bin' }, electron: true });
   assert.equal(launch.file, '/Applications/acp.app/Contents/MacOS/acp');
-  assert.equal(launch.env.ELECTRON_RUN_AS_NODE, '1');
+  // The RunAsNode fuse is off, so the flag would do nothing; the app picks acp's entry itself.
+  assert.deepEqual(launch.args, ['--acp-session-worker', 's1']);
+  assert.equal('ELECTRON_RUN_AS_NODE' in launch.env, false);
   assert.equal(launch.env.PATH, '/usr/bin');
+});
+
+test('in desktop development the worker names the app folder Electron should load', () => {
+  const launch = workerLaunch('s1', { execPath: '/repo/desktop/node_modules/electron/dist/Electron', execArgv: [], entry: '/repo/dist/src/cli/main.js', env: { PATH: '/usr/bin', ACP_DESKTOP_APP: '/repo/desktop' }, electron: true });
+  assert.deepEqual(launch.args, ['/repo/desktop', '--acp-session-worker', 's1']);
+  assert.equal('ACP_DESKTOP_APP' in launch.env, false, 'agents never see it');
 });
 
 test('a loader such as tsx is kept for the worker', () => {

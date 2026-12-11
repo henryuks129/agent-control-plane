@@ -19,8 +19,10 @@ asar: true
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 # Electron's switches that cannot be changed after packaging.
 electronFuses:
-  # acp starts its session workers by running this binary as Node.
-  runAsNode: true
+  # Off: with it, anyone who can start the app could run any script with
+  # the app's signature and permissions. Session workers use the app's own
+  # worker mode instead (src/core/worker.ts).
+  runAsNode: false
   # Off until the Mac build is signed. On macOS the key lives in the
   # Keychain, which ties access to the app's signature; an unsigned build's
   # ad-hoc signature changes with every build, so macOS asks again and the

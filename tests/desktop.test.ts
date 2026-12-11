@@ -269,3 +269,95 @@ test('the utility bootstrap restores empty variables without carrying credential
  assert.deepEqual(message,{entry:'/app/main.js',args:['ui'],emptyEnvironment:['GIT_CONFIG_VALUE_0']});
  assert.equal(JSON.stringify(message).includes('synthetic-value'),false);
 });
+
+// ---- Electron fuses and the release-exposure check ----
+
+test('the app runs as a session worker only for a well-formed session id, with acp’s own entry', async () => {
+  const { parseWorkerArgs, workerArgv } = await import('../desktop/src/core/worker.js');
+  assert.equal(parseWorkerArgs(['/app/acp']), undefined, 'a normal start');
+  assert.deepEqual(parseWorkerArgs(['/app/acp', '--acp-session-worker', 's-mxhjj7ld62d3']), { sessionId: 's-mxhjj7ld62d3' });
+  assert.deepEqual(parseWorkerArgs(['/electron', '/repo/desktop', '--no-sandbox', '--acp-session-worker', 's-abc', '3']), { sessionId: 's-abc', turn: 3 });
+  for (const bad of [[], ['../x'], ['-x'], ['s-abc;rm'], ['S-ABC'], ['s-abc', '0'], ['s-abc', '1e3'], ['s-abc', '2', '/tmp/evil.js'], ['s-' + 'a'.repeat(80)]]) {
+    assert.equal(parseWorkerArgs(['/app/acp', '--acp-session-worker', ...bad]), 'invalid', JSON.stringify(bad));
+  }
+  assert.deepEqual(workerArgv('/app/acp', '/res/acp/dist/src/cli/main.js', { sessionId: 's-abc', turn: 2 }), ['/app/acp', '/res/acp/dist/src/cli/main.js', 'sessions:work', 's-abc', '2']);
+  assert.deepEqual(workerArgv('/app/acp', '/m.js', { sessionId: 's-abc' }), ['/app/acp', '/m.js', 'sessions:work', 's-abc']);
+});
+
+test('the packaged app turns off running as Node, NODE_OPTIONS and --inspect, and checks its archive', () => {
+  const config = fs.readFileSync(new URL('../../desktop/electron-builder.yml', import.meta.url), 'utf8');
+  const fuses = config.slice(config.indexOf('electronFuses:')).split('\n').slice(1).filter(line => /^\s+\w+:/.test(line)).map(line => line.trim().split(/:\s*/));
+  const set = Object.fromEntries(fuses.filter(([, value]) => value === 'true' || value === 'false'));
+  assert.deepEqual({ runAsNode: set.runAsNode, enableNodeOptionsEnvironmentVariable: set.enableNodeOptionsEnvironmentVariable, enableNodeCliInspectArguments: set.enableNodeCliInspectArguments, enableEmbeddedAsarIntegrityValidation: set.enableEmbeddedAsarIntegrityValidation, onlyLoadAppFromAsar: set.onlyLoadAppFromAsar },
+    { runAsNode: 'false', enableNodeOptionsEnvironmentVariable: 'false', enableNodeCliInspectArguments: 'false', enableEmbeddedAsarIntegrityValidation: 'true', onlyLoadAppFromAsar: 'true' });
+});
+
+const SENTINEL = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX';
+const wire = (states: string) => Buffer.concat([Buffer.from('junk'), Buffer.from(SENTINEL), Buffer.from([1, states.length]), Buffer.from(states), Buffer.from('tail')]);
+
+test('fuses are read from the binary, and every wire in a universal binary must be safe', async () => {
+  const { readFuseWires, fuseProblems } = await import('../desktop/src/core/release.js');
+  const safe = '00001100';
+  assert.deepEqual(readFuseWires(wire(safe))[0].runAsNode, 'off');
+  assert.deepEqual(fuseProblems(readFuseWires(wire(safe))), []);
+  assert.match(fuseProblems(readFuseWires(wire('10001100'))).join('\n'), /runAsNode is on/);
+  assert.match(fuseProblems(readFuseWires(wire('00101100'))).join('\n'), /enableNodeOptionsEnvironmentVariable is on/);
+  assert.match(fuseProblems(readFuseWires(wire('00011100'))).join('\n'), /enableNodeCliInspectArguments is on/);
+  assert.match(fuseProblems(readFuseWires(wire('00000100'))).join('\n'), /enableEmbeddedAsarIntegrityValidation is off/);
+  assert.match(fuseProblems(readFuseWires(Buffer.concat([wire(safe), wire('10001100')]))).join('\n'), /runAsNode is on/, 'the second slice counts too');
+  assert.throws(() => readFuseWires(Buffer.from('no fuses here')), /fuse/);
+});
+
+/** A minimal asar archive: the header pickle, then the files' bytes. */
+function asar(files: Record<string, string>) {
+  const tree: Record<string, unknown> = {};
+  const bodies: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const parts = name.split('/');
+    let folder = tree;
+    for (const part of parts.slice(0, -1)) folder = ((folder[part] ??= { files: {} }) as { files: Record<string, unknown> }).files;
+    const body = Buffer.from(text);
+    folder[parts.at(-1)!] = { size: body.length, offset: String(offset) };
+    offset += body.length;
+    bodies.push(body);
+  }
+  const json = Buffer.from(JSON.stringify({ files: tree }));
+  const padded = Buffer.alloc(Math.ceil(json.length / 4) * 4);
+  json.copy(padded);
+  const pickle = Buffer.alloc(8 + padded.length);
+  pickle.writeUInt32LE(4 + padded.length, 0);
+  pickle.writeUInt32LE(json.length, 4);
+  padded.copy(pickle, 8);
+  const head = Buffer.alloc(8);
+  head.writeUInt32LE(4, 0);
+  head.writeUInt32LE(pickle.length, 4);
+  return Buffer.concat([head, pickle, ...bodies]);
+}
+
+test('the archive is listed and read without any package', async () => {
+  const { asarEntries } = await import('../desktop/src/core/release.js');
+  const entries = asarEntries(asar({ 'package.json': '{}', 'dist/main.js': 'console.log(1)' }));
+  assert.deepEqual(entries.map(entry => [entry.path, entry.data.toString()]), [['package.json', '{}'], ['dist/main.js', 'console.log(1)']]);
+});
+
+test('a release must not carry source maps, sources, keys, env files, local state or secrets', async () => {
+  const { exposureProblems } = await import('../desktop/src/core/release.js');
+  const clean = [{ path: 'app.asar/dist/main.js', data: Buffer.from('const a = 1;') }, { path: 'acp/dist/src/cli/main.js', data: Buffer.from('ok') }, { path: 'acp/web/dist/index.html', data: Buffer.from('<html>') }];
+  assert.deepEqual(exposureProblems(clean), []);
+  const fake = ['gh', 'p_', 'A'.repeat(36)].join('');
+  const bad = [
+    { path: 'app.asar/dist/main.js.map', data: Buffer.from('{}') },
+    { path: 'acp/src/cli/main.ts', data: Buffer.from('') },
+    { path: 'acp/.env', data: Buffer.from('') },
+    { path: 'acp/certs/signing.p12', data: Buffer.from('') },
+    { path: 'acp/.acp/local/handoff.md', data: Buffer.from('') },
+    { path: 'acp/.data/acp.sqlite', data: Buffer.from('') },
+    { path: 'acp/.git/config', data: Buffer.from('') },
+    { path: 'acp/dist/src/leak.js', data: Buffer.from(`const token = "${fake}";`) },
+    { path: 'acp/dist/src/key.js', data: Buffer.from('-----BEGIN PRIVATE KEY-----') },
+  ];
+  const problems = exposureProblems(bad);
+  assert.equal(problems.length, bad.length, problems.join('\n'));
+  assert.equal(problems.join('\n').includes(fake), false, 'the report never repeats a secret');
+});
