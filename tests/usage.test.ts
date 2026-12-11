@@ -657,6 +657,10 @@ test('the task store waits out a lock that clears within a moment', async () => 
   const { Store } = await import('../src/storage/db.js');
   const dataDir = tempDir();
   const store = new Store(dataDir);
+  // The wait itself, checked directly: the brief contention below can pass
+  // without it when this process is slow to reach its write.
+  const timeout = (store as unknown as { db: { prepare(sql: string): { get(): unknown } } }).db.prepare('PRAGMA busy_timeout').get() as Record<string, number>;
+  assert.equal(Object.values(timeout)[0], 100);
   // Another process holds the write lock for 10 ms, as a usage refresh's
   // brief write does. Short, so a busy test machine still fits in the 100 ms wait.
   const holder = spawn(process.execPath, ['--input-type=module', '-e', `
