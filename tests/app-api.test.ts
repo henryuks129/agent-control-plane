@@ -1379,6 +1379,18 @@ test('an assignment the label cannot split safely never shows its value', async 
 });
 
 
+test('a symlink whose target is not UTF-8 is hashed from its bytes', async t => {
+  if (process.platform === 'win32') return t.skip('Windows links have Unicode targets');
+  const { stateOf } = await import('../src/app/changes.js');
+  const project = tempProject();
+  const target = Buffer.from([0x61, 0xff]);
+  try { fs.symlinkSync(target, path.join(project.root, 'link')); }
+  catch (error) { if (['EILSEQ', 'EINVAL'].includes((error as NodeJS.ErrnoException).code ?? '')) return t.skip('The file system refuses non-UTF-8 link targets'); throw error; }
+  const [state] = await stateOf(project.root, ['link']);
+  assert.equal(state.mode, '120000');
+  assert.equal(state.sha, execFileSync('git', ['hash-object', '--stdin'], { input: target, encoding: 'utf8' }).trim());
+});
+
 test('a review refuses paths that cannot round-trip through its UTF-8 wire format', async t => {
   if (process.platform === 'win32') return t.skip('Windows file names use Unicode paths');
   const { readChanges } = await import('../src/app/changes.js');

@@ -92,8 +92,9 @@ test('a folder ending in a slash counts as already on PATH', () => {
   assert.equal(result, '/opt/homebrew/bin/:/usr/bin');
 });
 
+// Set but empty, unlike an unset PATH, which means the system folders.
 test('an empty PATH gets the folders that exist', () => {
-  assert.equal(widenPath({}, { platform: 'linux', home: '/home/dev', exists: onDisk('/usr/local/bin') }), '/usr/local/bin');
+  assert.equal(widenPath({ PATH: '' }, { platform: 'linux', home: '/home/dev', exists: onDisk('/usr/local/bin') }), '/usr/local/bin');
 });
 
 test('Windows uses ; and matches folders without regard to case, whatever the variable is called', () => {
