@@ -39,7 +39,7 @@ export const WORDS: readonly Word[] = [
   { word: 'skills', name: 'skills:list', hint: '["<request>"]', about: 'Design skills, or which ones a request would get' },
   { word: 'import', name: 'import:scan', hint: '[<name or id>...] [--link] [--yes]', about: 'Bring in skills and MCP servers from your other agents' },
   { word: 'check', name: 'design:check', hint: '<files...>', about: 'Look for design mistakes in these files' },
-  { word: 'start', name: 'ui', hint: '', about: 'Start ACP and open it in the browser' },
+  { word: 'start', name: 'ui', hint: '', about: 'Start ACP and print its URL' },
   { word: 'mcp', name: 'mcp', hint: '', about: 'Run ACP as an MCP server for another agent' },
   { word: 'doctor', name: 'doctor', hint: '', about: 'Show ACP settings and what is configured' },
   { word: 'help', name: 'help', hint: '', about: 'List the commands' },

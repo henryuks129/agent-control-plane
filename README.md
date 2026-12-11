@@ -3,7 +3,8 @@
 **All your coding agents. One memory.**
 
 ACP is a free, open-source workspace for the coding agents you already use:
-Claude Code, Codex, Antigravity, and free or local models through OpenCode.
+Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot CLI, OpenCode and
+more, including free or local models.
 They share one memory, work in parallel in their own Git worktrees, and hand
 off to each other without losing the thread. Nothing in your project changes
 until you approve it.
@@ -11,25 +12,30 @@ until you approve it.
 Website: <https://henryuks129.github.io/agent-control-plane/> ·
 License: [MIT](LICENSE)
 
-> **Status: in development.** Working today, from the command line: shared
-> memory, running Claude Code, Codex and OpenCode in their own worktrees,
-> built-in design skills, and an MCP server. The web app (`acp start`) runs
-> threads with live output, review and approval, agents, usage and memory, also
-> in Docker. The desktop and terminal apps come next. See
-> [Roadmap](#roadmap).
-
 ## How it works
 
-1. **Connect what you have.** Sign in to Claude Code, Codex or Antigravity in
-   their own apps. ACP starts them for you and never sees your password or
-   tokens. No paid plan? Use free or local models through OpenCode.
-2. **Pick an orchestrator.** Star one or two agents. They split your goal
-   into tasks and hand each to the agent best suited to it.
-3. **Work runs in parallel.** Each task runs in its own Git worktree. If an
-   agent stops or its plan runs low, another picks up from the latest
-   checkpoint, not the whole chat.
-4. **You approve every change.** Each change is tested and scanned and
-   arrives with a report. Tool results are evidence; AI comments are marked
+1. **Connect what you have.** Sign in to each agent in its own app or
+   command. ACP delegates subscription sign-in to the agent's own tool.
+   For API-key agents, prefer credentials in the process environment. If you
+   use a `.env` in the current working directory, first verify that the target
+   repository ignores it and does not already track it; ACP loads that file
+   before starting an agent. ACP does not search parent folders for `.env`.
+   `acp agents` shows which are installed and signed in, and what to fix. No
+   paid plan? Use free or local models through OpenCode.
+2. **Hand out the work.** Send a request to one agent with `acp run`, or
+   start named sessions with `acp new` that work in the background. Planned:
+   star one or two agents as orchestrators that split a goal into tasks and
+   hand each to the agent best suited to it.
+3. **Work runs in parallel.** Each task runs in its own Git worktree. If a
+   session stops or times out, it is marked as needing you and its worktree
+   is kept, so you can send a follow-up with `acp send`. If Claude's first turn
+   stopped or timed out before ACP recorded its conversation ID, that follow-up
+   starts a fresh conversation with earlier requests and shared project memory;
+   the original conversation's full context is not restored. Planned: another agent
+   takes over from the latest checkpoint, not the whole chat.
+4. **You approve every change.** Each change arrives for review with a
+   report: a secret scan, whether it applies cleanly to your project, and
+   the files it touches. Tool results are evidence; AI comments are marked
    as opinion.
 
 ## What makes ACP different
@@ -54,149 +60,120 @@ License: [MIT](LICENSE)
 - **Evidence-first review.** Every change passes the same checks, whichever
   model wrote it, and merges one at a time.
 
-## Roadmap
+## Run acp
 
-| # | Milestone | Status |
-|---|---|---|
-| 1 | Memory core: layers, folder rules, mistake guard, `AGENTS.md` summary | Works |
-| 2 | ACP's MCP server, so any agent can read the memory, propose rules and leave checkpoints | Works |
-| 3 | Agent runtime: start Claude Code, Codex and OpenCode in worktrees | Single runs work; threads next |
-| 4 | Web app | Planned |
-| 5 | Terminal (`acp` command) | Planned |
-| 6 | Desktop app for macOS, Windows and Linux | Planned |
-| 7 | Forks, side chats, visual replies, screen captures as evidence | Planned |
-| 8 | Remote access and phone | Later |
+acp has three faces that share one server: the **web app** in your browser,
+the **desktop app**, and the **`acp` command**. Install once, then use
+whichever you like.
 
-Decisions and their reasons are in [docs/decisions](docs/decisions). To help,
-read [CONTRIBUTING.md](CONTRIBUTING.md).
+You need Git and Node.js 22.15 or newer on the 22.x line, or 23.10 and newer.
 
-## Quick start
-
-With Docker (step by step in [docs/guides/docker.md](docs/guides/docker.md)):
+### Install
 
 ```bash
 git clone https://github.com/henryuks129/agent-control-plane.git
 cd agent-control-plane
+npm install
+npm run build   # builds the server, the command and the web app
+npm link        # once: makes the `acp` command available everywhere
+```
+
+Without `npm link`, run the command by its full path from the project you
+are working on, for example
+`node /path/to/agent-control-plane/dist/src/cli/main.js <word>`, instead of
+`acp <word>`. acp treats the folder you run it from as the project.
+
+### The web app
+
+From the project you want to work on:
+
+```bash
+acp start
+```
+
+acp prints the address it listens on, `http://127.0.0.1:4317` unless you
+change it. Open it in your browser. If the page asks for an access token,
+use `ACP_API_TOKEN` if you set it; otherwise copy it from the `api-token`
+file in acp's data folder (`.data/` in that project). `acp doctor` shows the settings in use, such as the data folder
+and host.
+
+To run it in Docker instead, see [docs/guides/docker.md](docs/guides/docker.md):
+
+```bash
 docker compose up -d
 # open http://127.0.0.1:4317
 ```
 
-From source (Node.js 22.15+ (or 23.10+ for Node 23)):
+### The desktop app
+
+The desktop app is the same web app in its own window, with acp's server
+running inside it. It lives in `desktop/` and is still in review, so it is
+not in this branch yet. Once it lands, run it from the repository root
+after the install steps above:
 
 ```bash
-npm install
-npm run build   # builds the server and the web UI
-npm run web:build
-npm link        # once: makes the `acp` command available everywhere
-acp doctor
-acp start       # the web app, at http://127.0.0.1:4317
+cd desktop
+npm ci
+npm start
 ```
 
-Everyday commands are one word after `acp`: `acp agents`, `acp run codex "..."`,
-`acp memory <files>`, `acp runs`, `acp clean`. `acp help` lists them all. In
-the app's message box, type `/` and the same word. Without `npm link`,
-`node dist/src/cli/main.js doctor` does the same.
+It asks for a project folder the first time. `desktop/README.md` will
+explain how to build the installers for each operating system.
 
-Settings are optional and go in a `.env` file you create; the Docker guide
-lists them. `.env` is never committed.
+### The `acp` command
 
-## Capabilities so far (v0.3–v0.5)
+Everyday commands are one word after `acp`; `acp help` lists them all.
 
-- dependency-graph task planning
-- sequential, parallel and bounded swarm execution
-- configurable low / medium / high / maximum effort budgets
-- task/node token, request, duration and agent caps
-- task-scoped context routing and compact checkpoints
-- configurable model routing and retry/failover
-- per-model + global concurrency control
-- Git worktree isolation and patch artifacts
-- deterministic tests/typecheck + optional Fallow review
-- LLM review with structured findings
-- recursive evidence-backed learning loop with bounded upgrade iterations; candidates never become canonical silently
-- SQLite state + local artifact store
-- governed design library with anti-AI-slop rules
-- local operational UI
+| Command | What it does |
+|---|---|
+| `acp agents` | Each agent: installed, signed in, its models, what to fix |
+| `acp connect <agent> [--again]` | Open the agent's own sign-in and check its connection |
+| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree. Agents with no read-only mode (Antigravity CLI, Amp, Cline CLI, Goose) need `--edit`. acp cannot start Grok Build yet, with or without it |
+| `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
+| `acp sessions` / `acp send` / `acp follow` / `acp stop` | List sessions, send a follow-up in the same conversation, stream a session's output, stop one (its worktree is kept) |
+| `acp usage` | How much of each agent's plan is left |
+| `acp runs` / `acp clean` / `acp remove` | Runs still on this computer; remove ones that changed nothing, or one by name |
+| `acp init` / `acp memory <files>` / `acp sync` | Start project memory, see what an agent would be told, copy the summary into `AGENTS.md` and `CLAUDE.md` |
+| `acp proposals` / `acp accept <name>` | Rules agents have proposed, and accepting one |
+| `acp import` / `acp import <name> --yes` | List the skills, commands and MCP servers your other agents have; import the ones you name |
+| `acp skills` / `acp check <files>` | Design skills a request would get; look for design mistakes |
+| `acp start` / `acp mcp` / `acp doctor` | Start ACP and print its URL, run it as an MCP server, show settings |
 
-## Cost
+In the app, typing `/` in the message box opens a menu of these words and
+your agents' skills and commands. Picking one only adds it to your message
+for the agent; the app does not run it as an `acp` command. Use the terminal
+for that.
 
-ACP itself has no subscription requirement. NVIDIA/API usage and optional external tools are separate costs/limits.
+### Settings
 
-## Command line
+Settings are optional and go in a `.env` file you create in the folder you
+start acp from. acp reads it from there only, even when you pick another
+project in the app. The Docker guide lists the settings. Verify that your `.env` is ignored and
+untracked before putting credentials in it.
 
-```bash
-acp task create tasks/TASK-0001.json
-acp task plan TASK-0001
-```
+### Coming from the old task engine
 
-The initial implementation deliberately uses Node built-ins for storage and the UI so ACP has no required runtime framework subscription or hosted service.
+Earlier versions had a two-word task engine (`acp task`, `acp patch`,
+`acp upgrade` and others). It is removed, and the web app and sessions do
+not pick up its tasks. If you have unfinished engine tasks, finish them on
+the version you have before you upgrade, or keep that version's build, its
+`.data/` folder and its worktrees so you can go back to them. Upgrading
+leaves the old task records in `.data/acp.sqlite`; the
+[threat model](docs/security/threat-model.md) says how to remove them
+safely.
 
-## Recursive learning and upgrade loop
+## Guides
 
-ACP treats learning as a bounded feedback system:
+- [Agents](docs/guides/agents.md): connecting each agent and what it can do
+- [Free models](docs/guides/free-models.md): free or local models through OpenCode
+- [Memory](docs/guides/memory.md): the memory layers and how agents read them
+- [Import](docs/guides/import.md): bringing in skills and MCP servers from your other agents
+- [MCP](docs/guides/mcp.md): running acp as an MCP server for another agent
+- [Design skills](docs/guides/design-skills.md): the built-in design skills
+- [Docker](docs/guides/docker.md): running acp in Docker, and every setting
 
-```text
-run → evidence → findings → lessons → candidate upgrade
-  ↑                                      │
-  └──── approved → applied → validated ──┘
-```
+## More
 
-A candidate upgrade is never promoted automatically. Use the CLI to inspect and gate an iteration:
-
-```bash
-acp learning propose-upgrade TASK-0001 1
-acp upgrade list candidate
-acp upgrade approve <UPGRADE-ID>
-acp upgrade apply <UPGRADE-ID>
-# make the bounded product/code change, then run deterministic + AI review
-acp upgrade validate <UPGRADE-ID>
-```
-
-This is intentionally recursive but not unrestricted self-modification. ACP may generate the next improvement candidate from evidence, while safety boundaries, secret handling, and approval policy remain human-controlled.
-
-## v0.4 patch gate
-
-Builder output is stored as a patch artifact. ACP will not apply it automatically: validate it against the task scope and current worktree, inspect it, then approve and apply it explicitly.
-
-```bash
-acp patch list <TASK-ID>
-acp patch validate <TASK-ID> <PATCH-ARTIFACT-ID>
-acp patch show <TASK-ID> <PATCH-ARTIFACT-ID>
-acp patch approve <TASK-ID> <PATCH-ARTIFACT-ID>
-acp patch apply <TASK-ID> <PATCH-ARTIFACT-ID>
-```
-
-## v0.5 local project onboarding
-
-Register an existing local Git checkout without cloning it, changing its remote, or storing its secrets:
-
-```bash
-acp project onboard /absolute/path/to/repository
-acp project list
-acp project show PROJECT-ID
-```
-
-Project settings are stored separately from `.env` and reject secret-looking fields. Use a JSON file containing only routing, budget, timeout and non-secret profile overrides:
-
-```bash
-acp project settings PROJECT-ID
-acp project settings set PROJECT-ID settings.json
-```
-
-To use those settings for a task, add its registered `projectId` to the task JSON. Project-specific profiles, role preferences, budgets and timeouts are resolved for that run; API keys remain in `.env`.
-
-Read-only task history is available through `acp history show TASK-0002`; use `acp artifact preview TASK-0002 ARTIFACT-ID` to preview a stored text artifact safely.
-
-Use `acp task graph TASK-0002` for the validated, read-only dependency graph of a task.
-
-## v0.4 graph and test gate
-
-Custom task graphs are checked for duplicate IDs, missing dependencies, self-dependencies and cycles before execution. The `test` node is a dedicated deterministic worker: it runs typecheck, build and tests, then saves command evidence as an artifact. The reviewer graph node only opens the review gate; ACP performs its authoritative deterministic and optional LLM review once after the graph completes.
-
-The task engine's patch gate is used from the command line (`acp patch validate`, `approve`, `apply`); apply always revalidates the patch against the worktree. In the web app, a thread's change is reviewed and approved on its Review page.
-
-External review is optional. Set `CODERABBIT_ENABLED=true` and set `CODERABBIT_COMMAND` to the complete command you want ACP to run; then use `acp review external <TASK-ID>`. ACP stores its evidence and does not enable or contact an external review service by default.
-
-
-## v0.3.1 recursive learning release
-
-v0.3.1 adds the first concrete upgrade-iteration engine. Review evidence is clustered into bounded candidate upgrades, linked through parent IDs, and moved through an explicit lifecycle: candidate → approved → applied → validated (or rejected/rolled back). The loop is deliberately evidence-backed and approval-gated.
+- Decisions and their reasons are in [docs/decisions](docs/decisions);
+  ADR-0008 holds the build order.
+- To help, read [CONTRIBUTING.md](CONTRIBUTING.md).
