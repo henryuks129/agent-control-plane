@@ -1422,6 +1422,12 @@ test('a skill attached earlier whose source is now refused keeps its copy when a
   await assert.rejects(attachSkills(worktree, fresh), /first skill failed/);
   t.mock.restoreAll();
   for (const folder of ['.claude/skills', '.agents/skills']) assert.ok(fs.existsSync(path.join(worktree, folder, 'standup/SKILL.md')), `${folder} standup copy is kept`);
+  // A failure after one of its copies has been taken out puts that copy back.
+  failOn(t, 'renameSync', file => file.endsWith('/.agents/skills/standup'), () => new Error('second removal failed'));
+  await assert.rejects(attachSkills(worktree, fresh), /second removal failed/);
+  t.mock.restoreAll();
+  for (const folder of ['.claude/skills', '.agents/skills']) assert.ok(fs.existsSync(path.join(worktree, folder, 'standup/SKILL.md')), `${folder} standup copy is back`);
+  assert.ok(fs.existsSync(path.join(worktree, '.claude/skills/review-helper/SKILL.md')));
 });
 
 test('a marker rewrite cut short by a failed write is put back as it was', async (t) => {
