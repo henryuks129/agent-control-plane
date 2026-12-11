@@ -119,6 +119,8 @@ export interface ImportResult {
  * what is reported as imported is exactly what is stored.
  */
 export async function importChats(where: ChatWhere, ids: string[] | 'all', deps: ChatDeps, now: () => Date = () => new Date()): Promise<ImportResult> {
+  // Read before discovery, which can wait on Codex's app server: chats dropped at any point after this are not brought back.
+  const generation = withStore(where.dataDir, store => store.generation(where.root));
   const found = await discover(where, deps);
   const byId = new Map(found.map(chat => [chat.id, chat]));
   const picked = ids === 'all' ? found : ids.map(id => {
@@ -129,7 +131,6 @@ export async function importChats(where: ChatWhere, ids: string[] | 'all', deps:
   const result: ImportResult = { imported: [], failed: [] };
   const store = new ChatStore(where.dataDir);
   try {
-    const generation = store.generation(where.root);
     for (const chat of picked) {
       let redacted = 0;
       const clean = (text: string) => { const cleaned = redactSecrets(text); redacted += cleaned.count; return cleaned.text; };

@@ -542,3 +542,15 @@ test('an import under way when the chats are dropped stores nothing more, and a 
   assert.equal(again.failed.length, 0);
   assert.ok(again.imported.length > 0);
 });
+
+test('chats dropped while an import is still finding chats are not brought back', async () => {
+  const { root, home, dataDir } = setup();
+  claudeChats(home, root);
+  const where = { root, dataDir };
+  // Codex's app server answers only after the chats have been dropped.
+  const rpc: ChatDeps['rpc'] = async () => { forgetChats(where); return [{ id: 2, result: { data: [], nextCursor: null } }]; };
+  const result = await importChats(where, 'all', { home, rpc });
+  assert.equal(result.imported.length, 0);
+  assert.ok(result.failed.length > 0 && result.failed.every(failure => /removed while/.test(failure.error)));
+  assert.ok((await findChats(where, { home, rpc: noAppServer })).every(chat => !chat.imported));
+});
