@@ -85,8 +85,11 @@ export function parseJsonc(text: string): unknown {
       i = text.indexOf('*/', i + 2);
       if (i < 0) break;
       i++;
-    } else if (c === ',' && /^\s*[}\]]/.test(text.slice(i + 1))) {
-      continue;
+    } else if (c === '}' || c === ']') {
+      // Comments are already gone from `out`, so a trailing comma is found
+      // even with a comment between it and the bracket. `out` never ends
+      // inside a string here: strings are copied whole above.
+      out = out.replace(/,\s*$/, '') + c;
     } else out += c;
   }
   return JSON.parse(out);

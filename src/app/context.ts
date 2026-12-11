@@ -14,7 +14,9 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { attachSkills, availableSkills, type DesignSkill } from '../design/skills.js';
+import { addIgnoreLine } from '../skills/files.js';
+import { lockGitRepository, LockBusy } from '../skills/import.js';
+import { attachSkills, availableSkills, CHOSEN_SCOPE, SkillNotAttached, type DesignSkill } from '../design/skills.js';
 import { loadMcp } from '../skills/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
 
@@ -107,6 +109,34 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
 }
 
 /** Copies the files and skills into the worktree, hidden from Git there. */
+/** The skills chosen for this turn, and only those, are in the worktree. */
+export async function syncChosenSkills(worktree: string, skills: DesignSkill[]): Promise<void> {
+  // A chosen skill that cannot be copied refuses the turn, by name, before
+  // anything changes: the agent must never be told to read a skill that is
+  // not there.
+  try {
+    await attachSkills(worktree, skills, undefined, { scope: CHOSEN_SCOPE, strict: true });
+  } catch (error) {
+    if (error instanceof SkillNotAttached) throw new ContextError(400, error.message);
+    throw error;
+  }
+}
+
+// An import holds the lock for well under a second; one left behind by a
+// stopped import is never taken over, so the turn is refused after a wait.
+const LOCK_WAIT_MS = 5000;
+
+async function repositoryLock(worktree: string): Promise<(() => void) | null> {
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { return lockGitRepository(worktree); } catch (error) {
+      if (!(error instanceof LockBusy)) throw error;
+      if (Date.now() > until) throw new ContextError(409, `${error.message} acp did not add the attachments.`);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
+
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {
   // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
   const placed: string[] = [];
@@ -117,12 +147,11 @@ export async function placeContext(worktree: string, dataDir: string, context: R
       // `info/exclude` is never committed, so the person's repository is unchanged.
       const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
       const exclude = path.resolve(worktree, stdout.trim());
-      const line = `/${ATTACHMENTS_IN_WORKTREE}/`;
-      const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-      if (!existing.split('\n').includes(line)) {
-        fs.mkdirSync(path.dirname(exclude), { recursive: true });
-        fs.writeFileSync(exclude, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
-      }
+      // `acp import` writes the same file under the repository lock, so this
+      // waits for that lock: a list read before an import changed it would
+      // otherwise replace the import's lines.
+      const release = await repositoryLock(worktree);
+      try { addIgnoreLine(exclude, `/${ATTACHMENTS_IN_WORKTREE}/`); } finally { release?.(); }
       for (const file of context.attachments) {
         const destination = path.join(target, `${file.id}-${file.name}`);
         const there = fs.lstatSync(destination, { throwIfNoEntry: false });
@@ -136,7 +165,10 @@ export async function placeContext(worktree: string, dataDir: string, context: R
         fs.copyFileSync(payload(dataDir, file.id), destination);
       }
     }
-    if (context.skills.length) await attachSkills(worktree, context.skills);
+    // Every turn sets the chosen skills, none included, so a skill chosen for
+    // an earlier turn does not stay. Its own scope keeps the worker's
+    // automatic design skills from withdrawing these.
+    await syncChosenSkills(worktree, context.skills);
   } catch (error) {
     for (const file of placed) fs.rmSync(file, { force: true });
     throw error;

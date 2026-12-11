@@ -16,6 +16,7 @@ import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
 import { cleanServer, type CleanServer } from './mcp.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
+import { addIgnoreLine, CREDENTIAL_FILE, IMPORT_RECORD, removeIgnoreLines } from './files.js';
 
 export type Mode = 'copy' | 'link';
 
@@ -28,18 +29,17 @@ export interface ImportReport {
 }
 
 interface Record {
-  skills: { [name: string]: { id: string; from: string; summary: string; mode: Mode; licence: string } };
+  /** `linkedTo` is the real path a `--link` import points at; a link that no longer matches it is not used. */
+  /** `excluded` is the line ACP itself added to Git's ignore list for a link, so it removes only that line. */
+  skills: { [name: string]: { id: string; from: string; summary: string; mode: Mode; licence: string; linkedTo?: string; excluded?: string } };
 }
 
-const RECORD = '.acp/imported.json';
+const RECORD = IMPORT_RECORD;
 const MCP_FILE = '.acp/mcp.json';
 const BLOCK_START = '<!-- acp:imported -->';
 const BLOCK_END = '<!-- /acp:imported -->';
 
-// Files that hold credentials by convention. They are left behind even when
-// their content matches no secret pattern.
-const CREDENTIAL_FILE = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx)|id_rsa.*|id_ed25519.*|credentials.*|\.netrc|\.npmrc)$/i;
-const SKIPPED_FOLDER = new Set(['.git', 'node_modules', '.DS_Store']);
+const SKIPPED_FOLDER = new Set(['.git', 'node_modules']);
 const SCRIPT = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|ps1|bat|cmd|exe)$/i;
 const LICENCE = /^(?:licen[cs]e|copying)(?:\.[a-z]+)?$/i;
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -71,11 +71,17 @@ export function loadMcp(root: string): { [name: string]: CleanServer } {
   return readJson<{ servers?: { [name: string]: CleanServer } }>(path.join(root, MCP_FILE), {}).servers ?? {};
 }
 
-function filesIn(dir: string, base = dir): string[] {
+// `skipped` and `links` collect what a copy leaves out, so link mode, which
+// cannot leave anything out, can refuse when either is not empty.
+function filesIn(dir: string, links: string[], skipped: string[], base = dir): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-    if (SKIPPED_FOLDER.has(entry.name)) return [];
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return filesIn(full, base);
+    // Only the plain file the Mac Finder writes is harmless. A folder or link
+    // with that name goes through the same checks as anything else.
+    if (entry.name === '.DS_Store' && entry.isFile()) return [];
+    if (SKIPPED_FOLDER.has(entry.name)) { skipped.push(path.relative(base, full)); return []; }
+    if (entry.isSymbolicLink()) { links.push(path.relative(base, full)); return []; }
+    if (entry.isDirectory()) return filesIn(full, links, skipped, base);
     return entry.isFile() ? [path.relative(base, full)] : [];
   });
 }
@@ -118,29 +124,31 @@ export function readWithin(file: string, budget: number): SkillFile | undefined 
 }
 
 /** What a skill folder holds, and whether it can come in. */
-function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: string[]; contents: Map<string, SkillFile>; secret?: string } {
+function inspectSkill(dir: string): { keep: string[]; left: string[]; links: string[]; skipped: string[]; scripts: string[]; contents: Map<string, SkillFile>; secret?: string } {
   const keep: string[] = [];
   const contents = new Map<string, SkillFile>();
   let total = 0;
   const left: string[] = [];
+  const links: string[] = [];
+  const skipped: string[] = [];
   const scripts: string[] = [];
-  for (const file of filesIn(dir)) {
+  for (const file of filesIn(dir, links, skipped)) {
     if (CREDENTIAL_FILE.test(path.basename(file))) { left.push(file); continue; }
     // A size is checked before anything is held, then the read itself is bounded.
-    if (total + fs.statSync(path.join(dir, file)).size > MAX_SKILL_BYTES) return { keep, left, scripts, contents, secret: 'the skill is larger than 32 MB' };
+    if (total + fs.statSync(path.join(dir, file)).size > MAX_SKILL_BYTES) return { keep, left, links, skipped, scripts, contents, secret: 'the skill is larger than 32 MB' };
     const read = readWithin(path.join(dir, file), MAX_SKILL_BYTES - total);
-    if (!read) return { keep, left, scripts, contents, secret: 'the skill is larger than 32 MB' };
+    if (!read) return { keep, left, links, skipped, scripts, contents, secret: 'the skill is larger than 32 MB' };
     total += read.bytes.length;
     const buffer = read.bytes;
     if (looksLikeText(buffer)) {
       const kinds = findSecrets(buffer.toString('utf8'));
-      if (kinds.length) return { keep, left, scripts, contents, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
+      if (kinds.length) return { keep, left, links, skipped, scripts, contents, secret: `${file} looks like it contains a secret (${kinds.join(', ')})` };
     }
     if (SCRIPT.test(file) || file.split(path.sep)[0] === 'scripts') scripts.push(file);
     keep.push(file);
     contents.set(file, read);
   }
-  return { keep, left, scripts, contents };
+  return { keep, left, links, skipped, scripts, contents };
 }
 
 /**
@@ -150,8 +158,13 @@ function inspectSkill(dir: string): { keep: string[]; left: string[]; scripts: s
  * Undefined when a file now looks like a secret.
  */
 export function readLinkedSkill(dir: string): Map<string, SkillFile> | undefined {
+  return checkSkill(dir).files;
+}
+
+/** As `readLinkedSkill`, with the reason when the skill cannot be copied. */
+export function checkSkill(dir: string): { files?: Map<string, SkillFile>; problem?: string } {
   const check = inspectSkill(dir);
-  return check.secret ? undefined : check.contents;
+  return check.secret ? { problem: check.secret } : { files: check.contents };
 }
 
 /** Writes a checked file with its own permission bits, so scripts still run. */
@@ -172,50 +185,348 @@ function licenceOf(dir: string, files: string[], licenceDir?: string): { name: s
   return { name: declared ? `${declared} (stated in SKILL.md)` : '' };
 }
 
-function excludeFromGit(root: string, line: string) {
-  let file: string;
+interface GitDirs { own: string; common: string; exclude: string }
+
+/**
+ * Where this checkout keeps Git's data, or null outside Git, where there is
+ * nothing to keep a link out of. Any other Git failure is thrown, so a link is
+ * never published believing it is ignored when it is not.
+ */
+function gitDirs(root: string): GitDirs | null {
+  let out: string;
   try {
-    file = path.resolve(root, execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
-  } catch {
-    return; // Not a Git repository: there is nothing to keep it out of.
+    out = execFileSync('git', ['rev-parse', '--git-dir', '--git-common-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: unknown };
+    if (failure.code === 'ENOENT' || /not a git repository/i.test(String(failure.stderr ?? ''))) return null;
+    throw error;
   }
-  const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (existing.split('\n').includes(line)) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
+  const [own, common] = out.trim().split(/\r?\n/).map(line => path.resolve(root, line));
+  // `info/exclude` is Git's ignore list that is never committed. Linked
+  // worktrees share it, which is why each line records who needs it.
+  return { own, common, exclude: path.join(common, 'info', 'exclude') };
+}
+
+/** Adds a line to Git's own ignore list. Returns whether it was added (so a failure can take it back). */
+function excludeFromGit(git: GitDirs, line: string): boolean {
+  return addIgnoreLine(git.exclude, line);
+}
+
+function unexclude(git: GitDirs, lines: string[]) {
+  removeIgnoreLines(git.exclude, lines);
+}
+
+// Each worktree records, in its own Git folder, the ignore lines its links
+// need. A line is taken out only when no worktree records it any more.
+const ownershipFile = (gitDir: string) => path.join(gitDir, 'acp-import-exclusions.json');
+// A claim file that is missing means no claims. One that cannot be read or
+// parsed is an error: treating it as empty could remove a rule another
+// checkout's link still needs.
+function ownedLines(gitDir: string): { [name: string]: string } {
+  let text: string;
+  try { text = fs.readFileSync(ownershipFile(gitDir), 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+  let data: unknown;
+  try { data = JSON.parse(text); } catch { throw new Error(`${ownershipFile(gitDir)} is not valid JSON, so ACP cannot tell which links still need their Git rules`); }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error(`${ownershipFile(gitDir)} does not hold ACP's claims`);
+  return data as { [name: string]: string };
+}
+
+function setOwned(git: GitDirs, name: string, line?: string) {
+  const lines = ownedLines(git.own);
+  if (line) lines[name] = line; else delete lines[name];
+  const file = ownershipFile(git.own);
+  const staged = `${file}.${process.pid}.tmp`;
+  try { fs.writeFileSync(staged, JSON.stringify(lines), { flag: 'wx' }); fs.renameSync(staged, file); } finally { fs.rmSync(staged, { force: true }); }
+}
+
+/** The other checkouts whose links still need `line`, by their folders. */
+function claimants(git: GitDirs, name: string, line: string): string[] {
+  const dirs = [git.common];
+  // No `worktrees` folder means no linked worktrees; any other failure to
+  // list them is thrown, so no checkout's claim goes unseen.
+  try { for (const entry of fs.readdirSync(path.join(git.common, 'worktrees'))) dirs.push(path.join(git.common, 'worktrees', entry)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  return dirs.filter(dir => dir !== git.own)
+    .filter(dir => { const lines = ownedLines(dir); return Object.hasOwn(lines, name) && lines[name] === line; })
+    .map(dir => {
+      // A linked worktree's Git folder names its checkout in `gitdir`; the
+      // main checkout is the folder that holds the common Git folder.
+      if (dir === git.common) return path.dirname(dir);
+      try { return path.dirname(fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').trim()); } catch { return dir; }
+    });
+}
+
+function ownedElsewhere(git: GitDirs, name: string, line: string): boolean {
+  return claimants(git, name, line).length > 0;
+}
+
+/**
+ * Whether Git, with every rule it reads, ignores `file`. Plain `check-ignore`
+ * (not `-v`) is asked, because `-v` also reports a `!` rule that makes the
+ * file visible. Any answer other than yes or no is thrown.
+ */
+function gitIgnores(root: string, file: string): boolean {
+  try {
+    execFileSync('git', ['check-ignore', '-q', file], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
+    return true;
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return false;
+    throw error;
+  }
+}
+
+function removeOwnedLink(root: string, name: string) {
+  const git = gitDirs(root);
+  if (!git) return;
+  const line = '/.acp/skills/' + name;
+  const lines = ownedLines(git.own);
+  if (!Object.hasOwn(lines, name) || lines[name] !== line) return;
+  // Another worktree's link still needs the line, so only this claim goes.
+  const shared = ownedElsewhere(git, name, line);
+  if (!shared) unexclude(git, [line]);
+  try { setOwned(git, name); } catch (error) { if (!shared) excludeFromGit(git, line); throw error; }
+}
+
+/**
+ * One import at a time in a project. It covers everything an import changes
+ * together: the skill folders, Git's ignore list, `.acp/imported.json`,
+ * `.acp/mcp.json` and `.acp/knowledge.md`, so one import can never undo or
+ * overwrite another's.
+ *
+ * The lock is created whole: the process id is written to a file of this
+ * import's own, which is then hard-linked to the lock's name. Linking fails if
+ * the name exists, so no import ever sees a lock without its id. A lock left
+ * behind is never taken over automatically: two imports could both judge it
+ * stale and both proceed. The person removes it after stopping every import.
+ * Release removes the lock only while it is still this import's own file.
+ */
+function lockImports(root: string): () => void {
+  const dir = path.join(root, '.acp');
+  fs.mkdirSync(dir, { recursive: true });
+  return takeLock(path.join(dir, '.import.lock'), '.acp/.import.lock');
+}
+
+/**
+ * Linked worktrees share Git's ignore list and see each other's claims on its
+ * lines, so imports in any checkout of one repository also take this lock, in
+ * the Git folder they all share. Every change to a shared line, its claims and
+ * any rollback of them happens while it is held.
+ */
+function lockRepository(git: GitDirs): () => void {
+  const file = path.join(git.common, 'acp-import.lock');
+  return takeLock(file, file);
+}
+
+/** Another import holds a lock ACP needs. */
+export class LockBusy extends Error {}
+
+/**
+ * The repository lock, for any other writer of Git's ignore list (a turn's
+ * attachments), so it never replaces the list while an import is changing
+ * it. Null outside Git. Throws `LockBusy` while an import holds it.
+ */
+export function lockGitRepository(root: string): (() => void) | null {
+  const git = gitDirs(root);
+  return git ? lockRepository(git) : null;
+}
+
+function takeLock(file: string, shown: string): () => void {
+  const mine = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  fs.writeFileSync(mine, `${process.pid}\n`);
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.linkSync(mine, file);
+        const ino = fs.statSync(mine).ino;
+        return () => {
+          try { if (fs.statSync(file).ino === ino) fs.rmSync(file, { force: true }); } catch { /* already gone */ }
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw error;
+        throw new LockBusy(`another import may be running: a lock already exists. After stopping all ACP import processes, remove ${shown} explicitly and retry.`);
+      }
+    }
+  } finally {
+    fs.rmSync(mine, { force: true });
+  }
+}
+
+function saveRecord(root: string, record: Record) {
+  fs.mkdirSync(path.join(root, '.acp'), { recursive: true });
+  const file=path.join(root,RECORD);const staged=file+'.'+process.pid+'.'+Math.random().toString(36).slice(2)+'.tmp';
+  try{fs.writeFileSync(staged,`${JSON.stringify(record,null,2)}\n`,{flag:'wx'});fs.renameSync(staged,file)}finally{fs.rmSync(staged,{force:true})}
+}
+
+/**
+ * Puts a new skill folder in place as one step that either happens whole or
+ * not at all:
+ *   1. the new folder is built in a staging folder of this import's own;
+ *   2. the record naming it is saved, so a folder in place is never one ACP
+ *      does not know it owns, even if the process is stopped;
+ *   3. the earlier folder is moved aside and the new one moved in;
+ *   4. `commit` makes any other change that belongs with it (Git's ignore list).
+ * If any step fails, the earlier folder and the earlier record are put back.
+ */
+function install(root: string, name: string, notes: string[], record: Record, entry: Record['skills'][string], build: (staged: string) => void, commit: () => void = () => {}) {
+  const parent = path.join(root, '.acp/skills');
+  const dest = path.join(parent, name);
+  fs.mkdirSync(parent, { recursive: true });
+  // A unique folder per import, so cleanup only ever removes this import's own files.
+  const work = fs.mkdtempSync(path.join(parent, `.${name}.importing-`));
+  // Hidden from Git before anything is staged in it, a link included.
+  fs.writeFileSync(path.join(work, '.gitignore'), '*\n');
+  const earlier = Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
+  let keepWork = false;
+  let published = false;
+  try {
+    const staged = path.join(work, 'new');
+    build(staged);
+    record.skills[name] = entry;
+    saveRecord(root, record);
+    published = true;
+    const previous = path.join(work, 'previous');
+    let moved = false;
+    let placed = false;
+    try {
+      try { fs.lstatSync(dest); fs.renameSync(dest, previous); moved = true; } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      fs.renameSync(staged, dest);
+      placed = true;
+      commit();
+    } catch (error) {
+      try {
+        if (placed) fs.renameSync(dest, path.join(work, 'failed'));
+        if (moved) fs.renameSync(previous, dest);
+      } catch {
+        // Keep the earlier folder rather than lose it, and say where it is.
+        keepWork = true;
+        throw new Error(`${error instanceof Error ? error.message : error}; the earlier copy is kept in ${work}`);
+      }
+      throw error;
+    }
+    try{fs.rmSync(work,{recursive:true,force:true})}catch(error){notes.push(`${name}: installed successfully; staging cleanup remains at ${work}: ${error instanceof Error?error.message:error}`)}
+  } catch (error) {
+    if (earlier) record.skills[name] = earlier; else delete record.skills[name];
+    if(published)try { saveRecord(root, record); } catch { /* the error below says what failed */ }
+    if (!keepWork) fs.rmSync(work, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, report: ImportReport) {
-  const dest = path.join(root, '.acp/skills', item.name);
   const source = item.path!;
   const check = inspectSkill(source);
   if (check.secret) {
     report.refused.push(`${item.id}: ${check.secret}. Not imported; remove it from the skill and try again.`);
     return;
   }
+  // Without a real SKILL.md the folder is not a skill, in either mode: a copy
+  // would leave the link behind, and a link would point anywhere.
+  if (!check.keep.includes('SKILL.md')) {
+    report.refused.push(`${item.id}: ${check.links.includes('SKILL.md') ? 'SKILL.md is a link' : 'there is no SKILL.md file'}, so it is not a skill ACP can import. Make SKILL.md a regular file in the skill folder and try again.`);
+    return;
+  }
+  // A link shows the whole folder, so it cannot leave anything behind. A
+  // skill with files a copy would skip has to be copied instead.
+  const hidden = [...check.left, ...check.links, ...check.skipped];
+  if (mode === 'link' && hidden.length) {
+    report.refused.push(`${item.id}: holds ${hidden.join(', ')}, which a link would show to agents. Not linked; import it without --link to copy it and leave those behind.`);
+    return;
+  }
   const licence = licenceOf(source, check.keep, item.licenceDir);
+  const earlier = Object.hasOwn(record.skills, item.name) ? record.skills[item.name] : undefined;
+  const entry: Record['skills'][string] = { id: item.id, from: item.from, summary: item.summary, mode, licence: licence.name || 'none found' };
 
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
   if (mode === 'link') {
-    // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
-    fs.symlinkSync(source, dest, 'junction');
-    // The link points into this person's home folder, which no one else has,
-    // so it must never be committed.
-    excludeFromGit(root, `/.acp/skills/${item.name}/`);
+    entry.linkedTo = fs.realpathSync(source);
+    // Git must ignore a link before it exists, so it can never be committed.
+    // No trailing slash: Git sees a link as a file, and `name/` matches
+    // folders only. ACP records the line only when it added it, so it never
+    // later removes a line someone else keeps there.
+    const line = `/.acp/skills/${item.name}`;
+    const git = gitDirs(root);
+    // Every claim is read before Git's list changes, so a claim file that
+    // cannot be read stops the import with nothing to take back.
+    const mine = git ? ownedLines(git.own)[item.name] === line : false;
+    const elsewhere = git && !mine ? ownedElsewhere(git, item.name, line) : false;
+    const added = git ? excludeFromGit(git, line) : false;
+    // A line another worktree's link already needs is shared: this worktree
+    // records it too, so neither removes it while the other still needs it.
+    const claim = git ? added || (!mine && elsewhere) : false;
+    if (added || mine || claim) entry.excluded = line;
+    let claimed = false;
+    try {
+      if (git && claim) { setOwned(git, item.name, line); claimed = true; }
+      install(root, item.name, report.notes, record, entry, staged => {
+        // `junction` lets Windows link a folder without administrator rights; other systems ignore it.
+        fs.symlinkSync(source, staged, 'junction');
+      }, () => {
+        // A rule in the repository (a `!` line in .gitignore, say) outranks
+        // Git's own list. What counts is whether Git ignores the link now.
+        if (git && !gitIgnores(root, `.acp/skills/${item.name}`)) {
+          throw new Error(`Git would still list .acp/skills/${item.name}: a rule in the repository includes it again, so the link was taken back`);
+        }
+      });
+    } catch (error) {
+      // The earlier folder is back in place; it must not be newly hidden from
+      // Git. Each step is undone on its own, so one failing never keeps the
+      // other, and the first error is the one reported.
+      const problems: string[] = [];
+      if (git && claimed) { try { setOwned(git, item.name); } catch (undo) { problems.push(`its claim could not be taken back (${undo instanceof Error ? undo.message : undo})`); } }
+      if (git && added) { try { unexclude(git, [line]); } catch (undo) { problems.push(`${line} could not be taken out of ${git.exclude} (${undo instanceof Error ? undo.message : undo})`); } }
+      if (problems.length) throw new Error(`${error instanceof Error ? error.message : error}; also ${problems.join('; ')}`);
+      throw error;
+    }
     report.notes.push(`${item.name}: linked to ${source}. It works on this computer only and is kept out of Git.`);
   } else {
-    for (const file of check.keep) {
-      fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });
-      writeSkillFile(path.join(dest, file), check.contents.get(file)!);
-    }
-    if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(dest, path.basename(licence.copyFrom)));
+    install(root, item.name, report.notes, record, entry, staged => {
+      for (const file of check.keep) {
+        fs.mkdirSync(path.dirname(path.join(staged, file)), { recursive: true });
+        writeSkillFile(path.join(staged,file),check.contents.get(file)!);
+      }
+      if (licence.copyFrom) fs.copyFileSync(licence.copyFrom, path.join(staged, path.basename(licence.copyFrom)));
+    }, () => {
+      // A copy replacing a link belongs in Git again, but only the line ACP
+      // added for that link is taken out. If that fails, the link comes back.
+      if (earlier?.mode === 'link') removeOwnedLink(root,item.name);
+    });
   }
   if (check.left.length) report.notes.push(`${item.name}: left behind ${check.left.join(', ')}, because files like these hold credentials.`);
+  if (check.skipped.length) report.notes.push(`${item.name}: left behind ${check.skipped.join(', ')}.`);
+  if (check.links.length) report.notes.push(`${item.name}: left behind the links ${check.links.join(', ')}, because a link can point anywhere on this computer.`);
   if (check.scripts.length) report.notes.push(`${item.name}: includes scripts (${check.scripts.join(', ')}). An agent that follows this skill may run them, so read them before committing.`);
   if (!licence.name) report.notes.push(`${item.name}: no licence found. Check you may share it before committing .acp/skills/${item.name}.`);
-  record.skills[item.name] = { id: item.id, from: item.from, summary: item.summary, mode, licence: licence.name || 'none found' };
+  if (mode === 'copy') noteIgnoredCopy(root, item.name, report.notes);
   report.imported.push(item.id);
+}
+
+/**
+ * A copy is meant to be committed. If Git still ignores it, the person is
+ * told why. A rule another checkout's link still needs is ACP's own, and ACP
+ * removes it once no checkout links the skill. Any other rule ACP cannot show
+ * it added (an older build's line, or the person's own) is named, never
+ * removed. The copy is already in place, so a failed check only says so.
+ */
+function noteIgnoredCopy(root: string, name: string, notes: string[]) {
+  const file = `.acp/skills/${name}/SKILL.md`;
+  try {
+    const git = gitDirs(root);
+    if (!git || !gitIgnores(root, file)) return;
+    const line = `/.acp/skills/${name}`;
+    const others = claimants(git, name, line);
+    const match = /^(.*):(\d+):(.*)\t/.exec(execFileSync('git', ['check-ignore', '-v', file], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    if (match?.[3] === line && others.length) {
+      notes.push(`${name}: Git still ignores it because the checkout at ${others.join(', ')} still links this skill, and Git's ignore list is shared by every checkout. ACP removes that rule once no checkout links ${name}: import it there without --link too.`);
+      return;
+    }
+    if (!match) return;
+    notes.push(`${name}: Git still ignores it because of \`${match[3]}\` in ${match[1]} (line ${match[2]}). ACP did not add that rule, so it was left in place; remove it to commit this skill.`);
+  } catch (error) {
+    notes.push(`${name}: ACP could not check whether Git ignores it (${error instanceof Error ? error.message.split('\n')[0] : error}). Run git check-ignore -v ${file} to see.`);
+  }
 }
 
 function importCommand(item: FoundItem, root: string, record: Record, report: ImportReport) {
@@ -229,18 +540,26 @@ function importCommand(item: FoundItem, root: string, record: Record, report: Im
   // Only the name and description carry over. The other fields (allowed
   // tools, model, agent) mean something to one agent only.
   const description = (meta.field('description') || item.summary || `The ${item.name} command.`).replace(/\n/g, ' ');
-  const dest = path.join(root, '.acp/skills', item.name);
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.mkdirSync(dest, { recursive: true });
-  fs.writeFileSync(path.join(dest, 'SKILL.md'), `---\nname: ${item.name}\ndescription: ${description}\n---\n\n${meta.body.replace(/^\s+/, '')}`);
+  const earlier = Object.hasOwn(record.skills, item.name) ? record.skills[item.name] : undefined;
+  install(root, item.name, report.notes, record, { id: item.id, from: item.from, summary: description, mode: 'copy', licence: 'your own command' }, staged => {
+    fs.mkdirSync(staged, { recursive: true });
+    fs.writeFileSync(path.join(staged, 'SKILL.md'), `---\nname: ${item.name}\ndescription: ${description}\n---\n\n${meta.body.replace(/^\s+/, '')}`);
+  }, () => {
+    if (earlier?.mode === 'link') removeOwnedLink(root,item.name);
+  });
   if (/\$(?:ARGUMENTS|\d)/.test(meta.body)) report.notes.push(`${item.name}: uses $ARGUMENTS or $1-style placeholders. An agent that does not fill them in reads them as text.`);
-  record.skills[item.name] = { id: item.id, from: item.from, summary: description, mode: 'copy', licence: 'your own command' };
+  noteIgnoredCopy(root, item.name, report.notes);
   report.imported.push(item.id);
 }
 
 function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, report: ImportReport) {
+  // These names would change the object that holds the servers, not add one.
+  if (['__proto__', 'constructor', 'prototype'].includes(item.name)) {
+    report.refused.push(`${item.id}: ${item.name} cannot be used as a server name.`);
+    return;
+  }
   const { server, removed } = cleanServer(item.server!, item.from);
-  const existing = servers[item.name];
+  const existing = Object.hasOwn(servers, item.name) ? servers[item.name] : undefined;
   if (existing && existing.from !== item.from) {
     report.refused.push(`${item.id}: .acp/mcp.json already has a server called ${item.name} (from ${existing.from}). Remove it there first to replace it.`);
     return;
@@ -311,6 +630,30 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
   const { picked, problems } = planImport(scan, picks);
   report.refused.push(...problems);
   const root = options.root;
+  if (picked.length === 0) return report;
+  const releases: Array<() => void> = [];
+  try {
+    releases.push(lockImports(root));
+    // A Git lookup that fails here fails again at every step that would change
+    // Git's ignore list, and that step refuses; a copy needs neither.
+    let git: GitDirs | null = null;
+    try { git = gitDirs(root); } catch { /* see above */ }
+    if (git) releases.push(lockRepository(git));
+  } catch (error) {
+    for (const release of releases.reverse()) release();
+    report.refused.push(`Nothing was imported: ${error instanceof Error ? error.message : error}`);
+    return report;
+  }
+  try {
+    importLocked(picked, root, options.mode, report);
+  } finally {
+    for (const release of releases.reverse()) release();
+  }
+  return report;
+}
+
+function importLocked(picked: FoundItem[], root: string, mode: Mode, report: ImportReport) {
+  // Read inside the lock, so this import starts from what the last one saved.
   const record = loadRecord(root);
   const servers = loadMcp(root);
 
@@ -327,13 +670,18 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
       report.refused.push(`${item.id}: .acp/skills/${item.name} already exists and was not imported by ACP. It was left as it is.`);
       continue;
     }
-    if (item.kind === 'skill') importSkill(item, root, options.mode, record, report);
-    else importCommand(item, root, record, report);
+    // One unreadable file must not stop the rest, and must not leave half a skill.
+    try {
+      if (item.kind === 'skill') importSkill(item, root, mode, record, report);
+      else importCommand(item, root, record, report);
+    } catch (error) {
+      report.refused.push(`${item.id}: could not be imported (${error instanceof Error ? error.message : error}).`);
+    }
   }
 
   if (report.imported.length) {
-    fs.mkdirSync(path.join(root, '.acp'), { recursive: true });
-    fs.writeFileSync(path.join(root, RECORD), `${JSON.stringify(record, null, 2)}\n`);
+    // The record is already saved with each skill; MCP servers and the
+    // knowledge block are written once, from the record as it is now.
     if (Object.keys(servers).length) {
       fs.writeFileSync(path.join(root, MCP_FILE), `${JSON.stringify({
         about: 'MCP servers brought in with acp import. Secret values were removed: env and headers list names only. Set the values where the agent that runs the server can read them.',
@@ -342,5 +690,4 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
     }
     writeKnowledge(root, knowledgeBlock(record, servers), report);
   }
-  return report;
 }

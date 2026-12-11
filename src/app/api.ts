@@ -597,6 +597,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
               agent: optionalString(input.agent, 'agent'),
               model: optionalString(input.model, 'model'),
               // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
+              // Without context, sendFollowUp itself withdraws an earlier turn's chosen skills.
               prepare: context ? async session => {
                 await prepareTurnContext(session.worktree, where.dataDir, session.id, session.turns, context, text.trim());
               } : undefined,

@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
+import { attachSkills, CHOSEN_SCOPE } from '../design/skills.js';
 import { GitManager } from '../git/worktrees.js';
 import { agentStatus, type CommandRunner } from '../providers/detect.js';
 import { AGENTS, agentById, checkModelName, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
@@ -58,7 +59,11 @@ export interface FollowUpOptions {
   agent?: string;
   /** The model for this turn and the ones after it. With the same agent the conversation carries on. */
   model?: string;
-  /** Runs once the turn is admitted and before the agent starts. Its failure takes the turn back. */
+  /**
+   * Runs once the turn is admitted and before the agent starts. Its failure
+   * takes the turn back. It sets the skills chosen for the turn; without it,
+   * the turn chose none.
+   */
   prepare?: (session: Session) => Promise<void>;
 }
 
@@ -236,8 +241,12 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), { agent: moving?.id, model: options.model }) };
 
   });
+  // Every turn sets the skills chosen for it, so one chosen for an earlier
+  // turn never stays, whichever way (app, `acp send`, the sessions route) the
+  // follow-up came in.
+  const prepare = options.prepare ?? (async (session: Session) => { await attachSkills(session.worktree, [], undefined, { scope: CHOSEN_SCOPE }); });
   try {
-    await options.prepare?.(opened);
+    await prepare(opened);
   } catch (error) {
     // Only while this turn still owns the session; a stop or a later turn is left as it is.
     withStore(where.dataDir, store => { if(store.get(opened.id)?.stopping === opened.turns) store.stop(opened.id,opened.turns); else store.cancelTurn(before); });
