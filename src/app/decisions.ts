@@ -127,6 +127,15 @@ export class DecisionStore {
       .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before), approval.owner ?? process.pid, randomUUID());
   }
 
+  /**
+   * The writer has stopped trying, whatever it left. The row stays for
+   * recovery, but no longer names a live writer: another acp ui on this data
+   * folder may settle it while the process that wrote it is still running.
+   */
+  writerDone(sessionId: string) {
+    this.db.prepare("UPDATE thread_decisions SET owner=NULL WHERE session_id=? AND state='applying'").run(sessionId);
+  }
+
   pendingKey(sessionId: string): string | null { return this.row(sessionId)?.generation ?? null; }
 
   /** A stale recovery may never finalize or delete a newer approval of the same thread. */

@@ -1305,6 +1305,22 @@ test('sessions saved with Git\'s spelling of the project path are still found', 
   }
 });
 
+test('once its writer gives up, an approval is no longer being written, though that process lives on', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  const store = new DecisionStore(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-dec-')));
+  try {
+    // Another acp ui, still running: its row reads as being written...
+    store.begin('s-1', { revision: 'r', note: null, applied: ['a.txt'], result: [], before: [], owner: process.ppid });
+    assert.equal(store.beingWritten('s-1'), true);
+    // ...until that server's attempt ends, whatever it left behind.
+    store.writerDone('s-1');
+    assert.equal(store.beingWritten('s-1'), false);
+    assert.ok(store.pending('s-1'), 'the record stays, for recovery to settle');
+  } finally {
+    store.close();
+  }
+});
+
 test('an approval another live process is writing is left alone; one whose process is gone is settled', async () => {
   const { DecisionStore } = await import('../src/app/decisions.js');
   const { project, run, deps } = editingProject();

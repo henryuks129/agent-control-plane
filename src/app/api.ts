@@ -399,6 +399,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
             throw new HttpError(409, `Writing it stopped part way. Check ${applied.join(', ')}; the review will settle it once the files are either back as they were or fully changed`);
           }
         } finally {
+          // A row still applying here is a partial write: other servers may now settle it.
+          withDecisions(where.dataDir, store => store.writerDone(id));
           release();
         }
       } else {
