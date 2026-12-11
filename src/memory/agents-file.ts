@@ -122,13 +122,34 @@ const SPECIFIC_SECRETS: Array<[string, RegExp]> = [
   ['API key', /\bsk-[A-Za-z0-9_-]{20,}/],
   ['AWS key', /\bAKIA[0-9A-Z]{16}\b/],
 ];
-const ASSIGNED_SECRET = /\b(?:api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']?[A-Za-z0-9_\-/+=]{16,}/i;
+const ASSIGNED_NAME = String.raw`\b(?:api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']?`;
+const ASSIGNED_VALUE = String.raw`[A-Za-z0-9_\-/+=]{16,}`;
+const ASSIGNED_SECRET = new RegExp(ASSIGNED_NAME + ASSIGNED_VALUE, 'i');
 
 /** Names the kinds of secret that `text` appears to contain. */
 export function findSecrets(text: string): string[] {
   const found = SPECIFIC_SECRETS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
   if (found.length > 0) return found;
   return ASSIGNED_SECRET.test(text) ? ['assigned secret'] : [];
+}
+
+const REMOVED = '[secret removed]';
+
+/**
+ * `text` with every secret the patterns above find replaced, and how many.
+ * Uses the same list as `findSecrets`, so what the checks catch is also what
+ * is removed. An assigned secret keeps its name (`token = [secret removed]`),
+ * so the reader still sees what was there.
+ */
+export function redactSecrets(text: string): { text: string; count: number } {
+  let count = 0;
+  let out = text;
+  const remove = (pattern: RegExp) => { out = out.replace(pattern, () => { count++; return REMOVED; }); };
+  // A private key is removed through to its end line, not just its header.
+  remove(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g);
+  for (const [, pattern] of SPECIFIC_SECRETS) remove(new RegExp(pattern.source, 'g'));
+  out = out.replace(new RegExp(`(${ASSIGNED_NAME})${ASSIGNED_VALUE}`, 'gi'), (_whole, name: string) => { count++; return `${name}${REMOVED}`; });
+  return { text: out, count };
 }
 
 function readOrNull(file: string): string | null {

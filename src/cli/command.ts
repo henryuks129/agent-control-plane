@@ -30,6 +30,7 @@ export const WORDS: readonly Word[] = [
   { word: 'send', name: 'sessions:send', hint: '<session> "<message>"', about: 'A follow-up in the same agent conversation' },
   { word: 'follow', name: 'sessions:follow', hint: '<session>', about: "Print a session's output as the agent works" },
   { word: 'stop', name: 'sessions:stop', hint: '<session>', about: 'Stop a session; its worktree and branch are kept' },
+  { word: 'chats', name: 'chats:list', hint: '[<chat>] [--import <chat...>|all] [--search "<text>"]', about: 'Past agent chats in this project: list, import, search' },
   { word: 'memory', name: 'memory:show', hint: '[--request "<text>"] <files...>', about: 'What an agent working on these files would be told' },
   { word: 'init', name: 'memory:init', hint: '', about: 'Start project memory in .acp/' },
   { word: 'sync', name: 'memory:sync', hint: '[--check]', about: 'Copy the memory summary into AGENTS.md and CLAUDE.md' },
