@@ -1,48 +1,143 @@
 // The `agents` and `run` commands. Like the memory commands, they return text and an
 // exit code so tests, the web app and the MCP server can all call them.
 
-import { listAgents, type CommandRunner } from './detect.js';
+import { agentStatus, connectHint, listAgents, type AgentStatus, type CommandRunner, type InteractiveRunner } from './detect.js';
 import { renderFindings } from '../design/check.js';
 import { runAgent } from './run.js';
+import { AGENTS, agentById, signInCommand, type AgentDefinition, type AgentId } from './registry.js';
+import { estimateSize, type SizeClass, type SizeEstimate } from '../routing/size.js';
+import { loadRouting } from '../routing/tiers.js';
+import { chooseModel, describeChoice, type Available } from '../routing/route.js';
+import { unknownUsage, type UsageSource } from '../routing/usage.js';
 
 export const AGENTS_USAGE = `Agent commands:
-  acp agents                                           show the agents on this computer and whether each is signed in
-  acp run <agent> [--edit] [--files a,b] "<request>"   run one request in its own worktree
+  acp agents                                           show each agent: installed, signed in, its models, and what to fix
+  acp connect <agent> [--again]                        open that agent's own sign-in, then check it again
+                                                       (--again signs in even when the tool says it already is)
+  acp run [agent] [--edit] [--files a,b] "<request>"   run one request in its own worktree
                                                        (without --edit the agent can read and answer but not change files)
+                                                       without an agent or model, ACP picks one by the size of the task:
+                                                       small tasks to small or free models, large ones to the strongest
+                                                       add --why to see which model would be chosen and why, without running
+                                                       add --size S|M|L to set the size yourself
                                                        add --model <name> to use a specific model
                                                        add --timeout <minutes> to give a run longer (15 for a question, 30 for an edit)`;
+
+// The free models are named because they are the ones a person can use
+// without paying; paid ones are counted per provider, since a provider can
+// list dozens.
+const FREE_SHOWN = 12;
+
+function describe(agent: AgentDefinition, status: AgentStatus): string[] {
+  const label = (name: string, value: string) => `  ${name.padEnd(9)}  ${value}`;
+  const lines = [`${agent.name} (${agent.id})${status.version ? ` ${status.version}` : ''}`];
+  if (!status.installed) {
+    lines.push(label('Installed', 'no'), label('To fix', status.next!));
+    return lines;
+  }
+  lines.push(label('Installed', 'yes'));
+  // A missing sign-in that does not matter (OpenCode's free models) is shown
+  // as the tool's own words, not as a plain "no" that reads like a fault.
+  const signedIn = status.signedIn === null ? status.detail : status.signedIn ? (/^signed in$/i.test(status.detail) ? 'yes' : `yes, ${status.detail}`) : status.ready ? status.detail : 'no';
+  lines.push(label('Signed in', signedIn), label('Ready', status.ready ? 'yes' : 'no'));
+  if (status.models) {
+    const free = status.models.filter(model => model.free);
+    const paid = status.models.filter(model => !model.free);
+    lines.push(label('Models', `${free.length} free, ${paid.length} paid`));
+    if (free.length) {
+      const more = free.length > FREE_SHOWN ? `, and ${free.length - FREE_SHOWN} more` : '';
+      lines.push(label('Free', free.slice(0, FREE_SHOWN).map(model => model.id).join(', ') + more));
+    }
+    if (paid.length) {
+      const counts = new Map<string, number>();
+      for (const model of paid) { const provider = model.id.split('/')[0]; counts.set(provider, (counts.get(provider) ?? 0) + 1); }
+      lines.push(label('Paid', [...counts].map(([provider, count]) => `${provider} (${count})`).join(', ')));
+    }
+  }
+  if (status.next) lines.push(label('To fix', status.next));
+  else if (status.signedIn === null) lines.push(label('To fix', `nothing known; if a run says it is not signed in, ${connectHint(agent)}`));
+  if (agent.cannotRun) lines.push(label('Note', `acp cannot start it yet: ${agent.cannotRun}`));
+  else if (!agent.readOnly) lines.push(label('Note', 'it has no read-only mode, so it runs only with --edit'));
+  return lines;
+}
+
+const CONNECT_USAGE = `Use: acp connect <agent>, where <agent> is one of: ${AGENTS.map(agent => agent.id).join(', ')}`;
+
+async function connect(agentId: string | undefined, again: boolean, deps: { run: CommandRunner; interactive?: InteractiveRunner; say?: (line: string) => void }): Promise<{ output: string; exitCode: number }> {
+  const agent = agentId ? agentById(agentId) : undefined;
+  if (!agent) return { output: CONNECT_USAGE, exitCode: 1 };
+
+  const before = await agentStatus(agent, deps.run);
+  // ACP never installs a tool: that is the user's choice, from the maker's own command.
+  if (!before.installed) return { output: `${agent.name} is not installed. To install it, run: ${agent.install}\nThen run acp connect ${agent.id}.`, exitCode: 1 };
+  if (before.cannotStart) return { output: `${agent.name} cannot be started: ${before.cannotStart}`, exitCode: 1 };
+  // A sign-in the tool already has is used as it is: no second sign-in.
+  // `--again` is for the one case the status cannot see: a saved sign-in
+  // the tool's service has since refused, which only a run reveals.
+  if (before.signedIn === true && !again) return { output: `${agent.name} is already signed in (${before.detail}). Nothing to do.`, exitCode: 0 };
+
+  if (!agent.signInArgs) return { output: `${agent.name} has no sign-in command. ${agent.signInSteps ?? ''}`.trim(), exitCode: 0 };
+  const say = deps.say ?? (() => {});
+  say(`Opening ${agent.name}'s own sign-in: ${signInCommand(agent)}`);
+  if (agent.signInSteps) say(agent.signInSteps);
+  const interactive = deps.interactive;
+  if (!interactive) return { output: `Run ${signInCommand(agent)} in a terminal to sign in.`, exitCode: 1 };
+  const opened = await interactive(agent.binary, agent.signInArgs);
+  if (opened.missing) return { output: `${agent.name} could not be started. To install it, run: ${agent.install}`, exitCode: 1 };
+  if (opened.refused) return { output: `${agent.name}'s sign-in was not opened: ${opened.refused}`, exitCode: 1 };
+
+  const after = await agentStatus(agent, deps.run);
+  if (after.cannotStart) return { output: `${agent.name} cannot be started: ${after.cannotStart}`, exitCode: 1 };
+  if (after.signedIn === null) {
+    return { output: `${agent.name} cannot report whether it is signed in. Try a run: acp run ${agent.id}${agent.readOnly ? '' : ' --edit'} "Say hi"`, exitCode: 0 };
+  }
+  if (after.signedIn) return { output: `${agent.name} is signed in (${after.detail}). acp will use it.`, exitCode: 0 };
+  if (after.ready) return { output: `${agent.name} has no provider key saved, and its free models are ready to use.`, exitCode: 0 };
+  return { output: `${agent.name} is still not signed in. Run acp connect ${agent.id} to try again.`, exitCode: 1 };
+}
 
 export async function runAgentsCommand(
   command: string,
   args: string[],
   where: { root: string; worktreeDir: string; dataDir: string },
-  deps: { run: CommandRunner },
+  deps: {
+    run: CommandRunner;
+    /** Starts a tool's own sign-in in the user's terminal, for `acp connect`. */
+    interactive?: InteractiveRunner;
+    /** Plan readings for routing. Without it every plan counts as unknown. */
+    usage?: UsageSource;
+    /** Prints a line at once, before a long run starts. Without it the line goes in the output. */
+    say?: (line: string) => void;
+  },
 ): Promise<{ output: string; exitCode: number }> {
   if (command === 'agents:list') {
-    const agents = await listAgents(deps.run);
-    const rows = agents.map(agent => [
-      agent.id,
-      agent.name,
-      agent.version ?? '-',
-      !agent.installed ? 'not installed' : agent.signedIn ? 'ready' : 'signed out',
-      // When something is missing, the fix is more useful than the status.
-      agent.next ?? agent.detail,
-    ]);
-    const widths = [0, 1, 2, 3].map(column => Math.max(...rows.map(row => row[column].length)));
-    const lines = rows.map(row => row.map((cell, column) => (column < 4 ? cell.padEnd(widths[column] + 2) : cell)).join('').trimEnd());
-    return { output: lines.join('\n'), exitCode: 0 };
+    const statuses = await listAgents(deps.run);
+    const blocks = statuses.map(status => describe(agentById(status.id)!, status).join('\n'));
+    return { output: blocks.join('\n\n'), exitCode: 0 };
   }
 
+  if (command === 'agents:connect') return connect(args.find(arg => !arg.startsWith('--')), args.includes('--again'), deps);
+
   if (command === 'agents:run') {
-    const agentId = args[0];
+    // The agent may still come first, as before: `acp run codex "..."`.
+    let agentId: string | undefined = agentById(args[0] ?? '') ? args[0] : undefined;
     let mode: 'ask' | 'edit' = 'ask'; // the safe choice unless the user asks for edits
     let files: string[] = [];
     let model: string | undefined;
     let timeoutMinutes: number | undefined;
+    let why = false;
+    let size: SizeClass | undefined;
     const words: string[] = [];
-    for (let i = 1; i < args.length; i++) {
+    for (let i = agentId ? 1 : 0; i < args.length; i++) {
       if (args[i] === '--edit') mode = 'edit';
       else if (args[i] === '--model') model = args[++i];
+      else if (args[i] === '--agent') agentId = args[++i];
+      else if (args[i] === '--why') why = true;
+      else if (args[i] === '--size') {
+        const given = (args[++i] ?? '').toUpperCase();
+        if (!['S', 'M', 'L'].includes(given)) return { output: '--size takes S, M or L, for example --size L', exitCode: 1 };
+        size = given as SizeClass;
+      }
       else if (args[i] === '--timeout') {
         timeoutMinutes = Number(args[++i]);
         if (!(timeoutMinutes > 0)) return { output: '--timeout needs a number of minutes, for example --timeout 45', exitCode: 1 };
@@ -51,16 +146,50 @@ export async function runAgentsCommand(
       else words.push(args[i]);
     }
     const request = words.join(' ').trim();
-    if (!agentId || !request) return { output: AGENTS_USAGE, exitCode: 1 };
+    if (!request) return { output: AGENTS_USAGE, exitCode: 1 };
+    if (agentId && !agentById(agentId)) return { output: `Unknown agent "${agentId}". Use one of: ${AGENTS.map(agent => agent.id).join(', ')}`, exitCode: 1 };
+
+    let routeLine: string | undefined;
+    // An agent and a model together need no routing: run exactly what was named.
+    if (!(agentId && model) || why) {
+      try {
+        const estimate: SizeEstimate = size ? { size, score: 0, reasons: [`you set the size to ${size}`] } : estimateSize({ request, mode, files });
+        const available: Available = Object.fromEntries((await listAgents(deps.run)).map(agent => [agent.id, agent.ready]));
+        const choice = chooseModel({
+          size: estimate, config: loadRouting(where.root), available, usage: deps.usage ?? unknownUsage,
+          agent: agentId as AgentId | undefined, model, mode,
+        });
+        routeLine = describeChoice(choice);
+        if (why) {
+          return {
+            output: [
+              routeLine,
+              `Size ${estimate.size} (score ${estimate.score}; 0 or less is S, 1 to 2 is M, 3 or more is L).`,
+              ...(choice.skipped.length ? ['Passed over:', ...choice.skipped.map(line => `  ${line}`)] : []),
+              'Nothing was run. Run the same command without --why to start it.',
+            ].join('\n'),
+            exitCode: 0,
+          };
+        }
+        agentId = choice.agent;
+        model = choice.model;
+        if (deps.say) { deps.say(routeLine); routeLine = undefined; }
+      } catch (error) {
+        return { output: error instanceof Error ? error.message : String(error), exitCode: 1 };
+      }
+    }
 
     try {
       // Time-based, so two runs never share a worktree or a branch.
       const runId = `run-${Date.now().toString(36)}`;
-      const result = await runAgent({ ...where, agentId, request, mode, files, runId, model, timeoutMinutes }, deps);
+      const result = await runAgent({ ...where, agentId: agentId!, request, mode, files, runId, model, timeoutMinutes }, deps);
       const changed = result.changed.length ? `Changed files:\n${result.changed.map(file => `  ${file}`).join('\n')}` : 'Changed files: none';
       return {
         output: [
-          result.stoppedAfterMinutes
+          ...(routeLine ? [routeLine] : []),
+          result.refused
+            ? `${result.agent} was not started: ${result.refused}`
+            : result.stoppedAfterMinutes
             ? `${result.agent} was stopped after ${result.stoppedAfterMinutes} minutes, before it finished.`
             : `${result.agent} finished (exit ${result.exitCode ?? 'none: it was stopped'}).`,
           `Worktree: ${result.worktree}`,

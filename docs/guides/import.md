@@ -1,0 +1,68 @@
+# Bring your skills and MCP servers into ACP
+
+`acp import` finds the skills, slash commands, MCP servers and plugins you
+already use in Claude Code, Codex and OpenCode, and brings in the ones you
+pick, so every agent ACP runs can use them.
+
+```bash
+acp import                                   # show what was found (changes nothing)
+acp import review-helper codex:mcp:zread     # show what importing these would write (changes nothing)
+acp import review-helper codex:mcp:zread --yes   # import them
+acp import review-helper --link --yes        # link a skill instead of copying it
+```
+
+Pick by name when only one agent has it, or by the id shown in the list
+(`agent:kind:name`) when several do. Nothing is written without `--yes`.
+
+## Where things go
+
+| What | Goes to | Notes |
+|---|---|---|
+| A skill (a folder with `SKILL.md`) | `.acp/skills/<name>/` | Copied whole, with its licence file. `--link` links it instead: this computer only, kept out of Git. |
+| A slash command or Codex prompt | `.acp/skills/<name>/SKILL.md` | Becomes a skill: its name and description carry over; agent-specific fields (allowed tools, model) do not. |
+| An MCP server | `.acp/mcp.json` | Command, arguments and address are kept. Every value in `env` and `headers` is removed; only the names stay. |
+| A record of all of them | `.acp/imported.json` and a block in `.acp/knowledge.md` | Run `acp sync` to copy it into `AGENTS.md` and `CLAUDE.md`. |
+
+Imported skills also appear in the list the app's `/` menu uses, after ACP's
+own words. A skill never hides one of those words.
+
+## What is never copied
+
+- Values of environment variables and HTTP headers in MCP config.
+- Passwords, query strings and key-like path parts (long mixes of letters
+  and digits) in an MCP server's address, including an address given as an
+  argument.
+- Header values given as arguments (`--header "Authorization: Bearer …"`,
+  `-H "X-Api-Key: …"`); the header name stays.
+- Arguments that look like a secret (`--token <value>`, `--api-key=<value>`,
+  `API_KEY=<value>`, known key formats).
+- Files that hold credentials by convention (`.env`, `*.pem`, `*.key`,
+  `credentials*`, `.npmrc`, `.netrc`, SSH keys).
+- A skill or command with a secret in any of its text files is refused whole.
+
+The import tells you which values it removed, so you can set them again where
+the agent that runs the server can read them.
+
+## What cannot be moved
+
+| Agent | Part | Why |
+|---|---|---|
+| Claude Code | A plugin's hooks, sub-agents, MCP servers, language servers, output styles and programs | They run on Claude Code's events or from the plugin folder. A plugin's skills and commands are plain Markdown and are listed for import. |
+| Codex | Plugins | Installed and run by Codex; their layout is not documented. |
+| OpenCode | Plugins (the `plugin` list and `plugins/` folders) | Code that runs on OpenCode's events. |
+
+## Where each agent keeps them
+
+ACP reads these places and never writes to them.
+
+| Agent | Skills | Commands | MCP servers | Plugins |
+|---|---|---|---|---|
+| Claude Code | `~/.claude/skills/`, `.claude/skills/` | `~/.claude/commands/`, `.claude/commands/` | `~/.claude.json` (`mcpServers` for all projects, `projects.<path>.mcpServers` for one), `.mcp.json` | `~/.claude/plugins/installed_plugins.json` and each plugin's folder |
+| Codex | `~/.agents/skills/`, `.agents/skills/`, and the older `~/.codex/skills/` | `~/.codex/prompts/*.md` | `[mcp_servers.<name>]` in `~/.codex/config.toml` and `.codex/config.toml` | `[plugins."<name>@<market>"]` in `config.toml` |
+| OpenCode | `~/.config/opencode/skills/`, `.opencode/skills/` | `commands/` (and the older `command/`) in both places | `mcp.servers.<name>` (newer) or `mcp.<name>` (older) in `opencode.json`/`opencode.jsonc` | `plugin`/`plugins` in the config, `plugins/` folders |
+
+Sources: each agent's own documentation on skills, commands, MCP and plugins
+(Claude Code: code.claude.com/docs; Codex: the Codex docs on skills, custom
+prompts, MCP and the config reference; OpenCode: opencode.ai/docs), checked
+against real installs. OpenCode also reads the Claude Code and `.agents`
+skill folders; ACP lists those under their own agent so each appears once.

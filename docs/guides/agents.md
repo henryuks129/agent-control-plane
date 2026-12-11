@@ -1,7 +1,9 @@
 # Connect and run your agents
 
-ACP uses the coding agents already on your computer: Claude Code, Codex and
-OpenCode. You sign in to each one in its maker's own tool. ACP never asks for
+ACP uses the coding agents already on your computer: Claude Code, Codex,
+OpenCode, Antigravity CLI, Gemini CLI, Qwen Code, Amp, Kiro CLI, GitHub
+Copilot CLI, Cline CLI, Goose, Pi, Aider and Grok Build (formerly Cursor CLI). You sign in to each one in its maker's own tool. If a tool is
+already signed in, ACP uses that sign-in; there is no second one. ACP never asks for
 a password, never reads a token, and never signs in for you. The reasons are
 in ADR-0007 §4.
 
@@ -12,19 +14,65 @@ acp agents
 ```
 
 ```text
-claude    Claude Code  2.1.190  ready       Claude Pro plan
-codex     Codex        0.160.0  signed out  Run: codex login
-opencode  OpenCode     -        not installed  Install OpenCode from https://opencode.ai
+Claude Code (claude) 2.1.190
+  Installed  yes
+  Signed in  yes, Claude Pro plan
+  Ready      yes
+
+OpenCode (opencode) 1.19.6
+  Installed  yes
+  Signed in  no provider key saved
+  Ready      yes
+  Models     13 free, 0 paid
+  Free       opencode/big-pickle, opencode/deepseek-v4.1-flash-free, …
+
+Qwen Code (qwen)
+  Installed  no
+  To fix     install it: npm install -g @qwen-code/qwen-code@latest
 ```
 
-ACP shows a plan or provider name only. It does not show or store your email,
-organisation or keys.
+For each agent: whether it is installed, whether it is signed in, whether a
+run can start, the models it can use (free and paid, where the tool can list
+them) and what to do about anything missing. ACP shows a plan or provider name
+only. It does not show or store your email, organisation or keys.
 
-| To sign in to | Run |
+OpenCode is ready without any key: its own free models need none. A model is
+counted as free when OpenCode's own price list gives it no cost. Models on a
+coding plan you pay for show as free too, because using them costs nothing
+extra.
+
+Claude Code, Codex, OpenCode and Kiro CLI report their sign-in through their
+own status command. The others have no such command (Pi's needs a provider
+named, and Aider uses API keys only), so ACP shows it as "not checked". If a run is refused
+for sign-in, ACP says so.
+
+## Sign in
+
+```bash
+acp connect codex
+```
+
+`acp connect <agent>` opens that agent's own sign-in in your terminal, then
+checks again. If the agent is already signed in, it does nothing; add
+`--again` when a run was refused even though the tool says it is signed in. If the agent
+is not installed, it shows the maker's install command and installs nothing.
+
+| Agent | `acp connect` opens |
 |---|---|
 | Claude Code | `claude auth login` |
 | Codex | `codex login` |
-| OpenCode | `opencode auth login` |
+| OpenCode | `opencode auth login` (to add a provider key; free models need none) |
+| Antigravity CLI | `agy`; sign in with Google, then close it |
+| Gemini CLI | `gemini`; choose "Sign in with Google", then quit it |
+| Qwen Code | `qwen`; type `/auth`, then quit it |
+| Amp | `amp login` |
+| Kiro CLI | `kiro-cli login` |
+| GitHub Copilot CLI | `copilot login` |
+| Cline CLI | `cline auth` |
+| Goose | `goose configure`; choose "Configure Providers" |
+| Pi | `pi`; type `/login`, then quit it |
+| Aider | nothing: set your provider's API key, such as `OPENAI_API_KEY` |
+| Grok Build | `grok login` |
 
 ## Run a request
 
@@ -35,7 +83,7 @@ acp run codex "Explain how memory rules are matched"
 | Option | What it does |
 |---|---|
 | (none) | **Ask.** The agent can read and answer but cannot change files. This is the default. |
-| `--edit` | The agent may change files, only inside the run's own worktree. |
+| `--edit` | The agent may change files. It starts in the run's own worktree; whether it can reach files outside it depends on the agent (see below). |
 | `--files a,b` | The files the request is about. They decide which memory rules the agent receives. |
 | `--model <name>` | Use a specific model, in the agent's own naming. |
 | `--timeout <minutes>` | How long the run may take. Default: 15 for a question, 30 with `--edit`. |
@@ -43,8 +91,9 @@ acp run codex "Explain how memory rules are matched"
 Every run:
 
 1. Checks the agent is installed and signed in, and says what to do if not.
-2. Creates a Git worktree and a branch `acp/run-…`. Your project folder is
-   never touched.
+2. Creates a Git worktree and a branch `acp/run-…`. This step does not change
+   your project folder. Some agents can still reach it during the run; see
+   [how each agent is limited](#how-each-agent-is-limited).
 3. Gives the agent ACP's memory for those files, then your request
    (see [memory](memory.md)).
 4. If the request is design work, adds the built-in design skills
@@ -57,15 +106,39 @@ Every run:
 | Agent | Ask | Edit |
 |---|---|---|
 | Claude Code | `plan` permission mode | `acceptEdits`: file edits allowed, shell commands refused |
-| Codex | `read-only` sandbox | `workspace-write` sandbox, confined to the worktree |
+| Codex | `read-only` sandbox | `workspace-write` sandbox: the worktree, plus `$TMPDIR`, `/tmp` and any writable roots in your Codex settings |
 | OpenCode | its `plan` agent | its `build` agent with `--auto` |
+| Gemini CLI | `--approval-mode plan` | `--approval-mode auto_edit` |
+| Qwen Code | `--approval-mode plan` | `--approval-mode auto-edit`: shell commands refused |
+| Antigravity CLI | not offered: no documented read-only mode | `--mode accept-edits`: shell commands refused |
+| Amp | not offered: no documented read-only mode | execute mode (`-x`), which runs its tools without asking |
+| Kiro CLI | trusts only `read_file` and `grep_search` | `--trust-all-tools` |
+| GitHub Copilot CLI | `--deny-tool=write`; anything needing approval is denied | `--allow-tool=write` |
+| Cline CLI | not offered: plan mode is not documented to block edits | `--auto-approve true` |
+| Goose | not offered: its mode is set in its own settings, not per run | `goose run -i -` in the mode you set |
+| Pi | only its `read,grep,find,ls` tools | its default tools |
+| Aider | `--chat-mode ask` | its default code mode, with `--no-auto-commits` |
+| Grok Build | not started yet (see below) | not started yet |
+
+An agent with no read-only mode runs only with `--edit`. ACP starts every run
+in its own worktree and merges nothing without you, but it only chooses the
+folder the agent starts in. Of the edit modes above, only Codex's sandbox limits
+where the agent writes, and it still allows `$TMPDIR`, `/tmp` and any writable
+roots set in your Codex settings. Agents that may run shell commands with `--edit`,
+such as Amp, Kiro CLI, Cline CLI, OpenCode with `--auto`, Pi and Goose, can
+reach files outside it. Run them only on projects where you accept that.
+
+Grok Build's documentation shows the request only as a command-line
+argument. ACP never puts a request there, so it finds Grok Build and opens its
+sign-in, but does not start it until it is confirmed to read standard input.
 
 These limits are enforced by each tool, not by ACP.
 
 ## If a run fails
 
 - **"sign-in was refused":** the tool reported it was signed in, but its
-  service rejected the saved sign-in. Sign in again with the command shown.
+  service rejected the saved sign-in. Sign in again with
+  `acp connect <agent> --again`.
 - **A model is not available on your plan or in your country:** choose
   another with `--model`. `opencode models` lists OpenCode's.
 - **"was stopped after N minutes":** the run reached its time limit. The
@@ -94,7 +167,14 @@ is kept until you remove it by name with `--force`.
 
 ACP sends the request to the agent on standard input, not as a
 command-line argument, so other users of the same computer cannot read it
-in the process list.
+in the process list. Aider reads a request only from an argument or a file,
+so ACP writes it to a file only you can read, outside the project, and
+removes it when the run ends. Pi gets a fixed sentence as its prompt and
+the request on standard input, which Pi puts before that sentence.
+
+Sessions (`acp new`) work with Claude Code, Codex and OpenCode, whose
+conversations ACP can follow from one turn to the next. Use `acp run` for
+the other agents.
 
 ## Not built yet
 
@@ -102,4 +182,19 @@ in the process list.
   individual actions while an agent works.
 - Orchestrators that hand tasks to other agents.
 - Plan usage and limits.
-- Antigravity.
+
+### Upgrading while sessions are running
+
+Stop every older ACP server, CLI worker and agent before upgrading or sharing
+one data folder with a newer build. Older executables do not enforce the new
+stop and process-group ownership rules. The current build retains worker IDs
+independently of session status and refuses a follow-up while that worker group
+is alive, including when an older writer marks the turn finished. It cannot
+recover worker IDs already erased before the upgrade, or make an older
+executable honor the new rules.
+
+If API-token publication reports a lock, retry after the other ACP finishes.
+After a crash, remove the api-token.lock folder only once all ACP instances
+using that data folder have stopped. A waiting publisher never steals a lock.
+
+On Windows, ACP awaits taskkill /T /F and confirms the worker PID exited; it relies on taskkill for descendants rather than independently enumerating them. The process-group verification described above applies to macOS and Linux. A missing worker PID never becomes proof of exit merely because time has elapsed.
