@@ -191,6 +191,11 @@ test('a question gives up after the time it was given', async () => {
   const root = project();
   const fetch = (_url: string, init?: RequestInit) => new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
   const started = Date.now();
-  await assert.rejects(answerQuestion({ root, dataDir: path.join(root, '.data'), model: 'moonshot/kimi-k3', request: 'q', files: [], timeoutMs: 50 }, { store: store(), fetch }), /no answer/);
+  // A real request's socket keeps Node running while it waits; this fake has
+  // none, and the time-out's own timer does not hold the process open.
+  const hold = setTimeout(() => {}, 10_000);
+  try {
+    await assert.rejects(answerQuestion({ root, dataDir: path.join(root, '.data'), model: 'moonshot/kimi-k3', request: 'q', files: [], timeoutMs: 50 }, { store: store(), fetch }), /no answer/);
+  } finally { clearTimeout(hold); }
   assert.ok(Date.now() - started < 5_000);
 });
