@@ -233,3 +233,14 @@ test('a session worker is started without the copies from .env, which it loads i
   } finally { copiedFromDotEnv.delete('MOONSHOT_API_KEY'); }
   assert.match(fs.readFileSync(new URL('../../src/sessions/process.ts', import.meta.url), 'utf8'), /env: withoutDotEnvCopies\(agentEnv\(\)\)/);
 });
+
+test('a key from any source is checked before use, so redaction can always find it', async () => {
+  const ollama = apiProviderById('ollama')!;
+  for (const bad of ['abc', 'line-one-key\nline-two']) {
+    const store = new KeyStore({ backends: [], env: { OLLAMA_API_KEY: bad } });
+    await assert.rejects(store.credentials(ollama), /OLLAMA_API_KEY .*does not look like an API key/, JSON.stringify(bad));
+  }
+  const shortExtra = new KeyStore({ backends: [], env: { CLOUDFLARE_API_TOKEN: KEY, CLOUDFLARE_ACCOUNT_ID: 'a\nb' } });
+  await assert.rejects(shortExtra.credentials(apiProviderById('cloudflare')!), /CLOUDFLARE_ACCOUNT_ID/);
+  assert.deepEqual(await new KeyStore({ backends: [], env: { OLLAMA_API_KEY: KEY } }).credentials(ollama), { key: KEY, extra: {} });
+});

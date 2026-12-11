@@ -190,6 +190,18 @@ export interface KeyEntry {
   extra: Array<{ env: string; label: string; set: boolean }>;
 }
 
+/**
+ * Every value is checked before use, wherever it came from (a shell
+ * variable is not checked when it is set). Redaction can only remove a value
+ * it can find: one of eight characters or more, on one line.
+ */
+function checked(found: { key?: string; extra: Record<string, string>; keyName: string }): { key?: string; extra: Record<string, string> } {
+  for (const [name, value] of [[found.keyName, found.key], ...Object.entries(found.extra)] as Array<[string, string | undefined]>) {
+    if (value !== undefined && !KEY_SHAPE.test(value)) throw new Error(`${name} does not look like an API key: it should be one word of 8 or more characters with no spaces or quotes. acp will not send it.`);
+  }
+  return { ...(found.key ? { key: found.key } : {}), extra: found.extra };
+}
+
 export const mask = (key: string) => (key.length >= 20 ? `••••${key.slice(-4)}` : '••••');
 
 export class KeyStore {
@@ -223,6 +235,10 @@ export class KeyStore {
    * different saves would send a request under the wrong account.
    */
   async credentials(provider: ApiProvider): Promise<{ key?: string; extra: Record<string, string> }> {
+    return checked(await this.gather(provider));
+  }
+
+  private async gather(provider: ApiProvider): Promise<{ key?: string; extra: Record<string, string>; keyName: string }> {
     const names = (provider.extra ?? []).map(setting => setting.env);
     const readAll = async (get: (name: string) => Promise<string | undefined>) => {
       const extra: Record<string, string> = {};
@@ -234,12 +250,12 @@ export class KeyStore {
     };
     for (const backend of this.backends) {
       const key = await backend.get(provider.keyEnv);
-      if (key) return { key, extra: await readAll(name => backend.get(name)) };
+      if (key) return { key, extra: await readAll(name => backend.get(name)), keyName: provider.keyEnv };
     }
     const key = this.env[provider.keyEnv];
-    if (key) return { key, extra: await readAll(async name => this.env[name]) };
+    if (key) return { key, extra: await readAll(async name => this.env[name]), keyName: provider.keyEnv };
     // A local server with no key may still have its settings saved anywhere.
-    return { extra: await readAll(name => this.read(name)) };
+    return { extra: await readAll(name => this.read(name)), keyName: provider.keyEnv };
   }
 
   async save(provider: ApiProvider, key: string, extra: Record<string, string> = {}): Promise<KeySource> {
