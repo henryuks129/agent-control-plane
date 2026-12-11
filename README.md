@@ -147,6 +147,17 @@ Settings are optional and go in a `.env` file you create in the project;
 the Docker guide lists them. Verify that your `.env` is ignored and
 untracked before putting credentials in it.
 
+### Coming from the old task engine
+
+Earlier versions had a two-word task engine (`acp task`, `acp patch`,
+`acp upgrade` and others). It is removed, and the web app and sessions do
+not pick up its tasks. If you have unfinished engine tasks, finish them on
+the version you have before you upgrade, or keep that version's build, its
+`.data/` folder and its worktrees so you can go back to them. Upgrading
+leaves the old task records in `.data/acp.sqlite`; the
+[threat model](docs/security/threat-model.md) says how to remove them
+safely.
+
 ## Guides
 
 - [Agents](docs/guides/agents.md): connecting each agent and what it can do
