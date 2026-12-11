@@ -78,8 +78,10 @@ npm run build   # builds the server, the command and the web app
 npm link        # once: makes the `acp` command available everywhere
 ```
 
-Without `npm link`, run `node dist/src/cli/main.js <word>` from this folder
-instead of `acp <word>`.
+Without `npm link`, run the command by its full path from the project you
+are working on, for example
+`node /path/to/agent-control-plane/dist/src/cli/main.js <word>`, instead of
+`acp <word>`. acp treats the folder you run it from as the project.
 
 ### The web app
 
@@ -92,7 +94,8 @@ acp start
 acp prints the address it listens on, `http://127.0.0.1:4317` unless you
 change it. Open it in your browser. If the page asks for an access token,
 copy it from the `api-token` file in acp's data folder (`.data/` in that
-project). `acp doctor` shows the folder, host and port in use.
+project). `acp doctor` shows the settings in use, such as the data folder
+and host.
 
 To run it in Docker instead, see [docs/guides/docker.md](docs/guides/docker.md):
 
@@ -125,7 +128,7 @@ Everyday commands are one word after `acp`; `acp help` lists them all.
 |---|---|
 | `acp agents` | Each agent: installed, signed in, its models, what to fix |
 | `acp connect <agent> [--again]` | Open the agent's own sign-in and check its connection |
-| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree |
+| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree. Agents with no read-only mode (Antigravity CLI, Amp, Grok Build, Cline CLI, Goose) need `--edit` |
 | `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
 | `acp sessions` / `acp send` / `acp follow` / `acp stop` | List sessions, send a follow-up in the same conversation, stream a session's output, stop one (its worktree is kept) |
 | `acp usage` | How much of each agent's plan is left |
@@ -143,8 +146,9 @@ for that.
 
 ### Settings
 
-Settings are optional and go in a `.env` file you create in the project;
-the Docker guide lists them. Verify that your `.env` is ignored and
+Settings are optional and go in a `.env` file you create in the folder you
+start acp from. acp reads it from there only, even when you pick another
+project in the app. The Docker guide lists the settings. Verify that your `.env` is ignored and
 untracked before putting credentials in it.
 
 ### Coming from the old task engine
