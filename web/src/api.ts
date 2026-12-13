@@ -5,6 +5,7 @@ import type {
   Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
+  ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
 } from '../../src/app/contracts';
 
 export type * from '../../src/app/contracts';
@@ -70,6 +71,10 @@ export const api = {
   resolve: (file: string) => call<ResolvedMemory>(`/memory/resolve?file=${enc(file)}`),
   slash: () => call<{ entries: SlashEntry[] }>('/slash'),
   capabilities: () => call<Capabilities>('/capabilities'),
+  chats: () => call<ChatsResponse>('/chats'),
+  chat: (id: string) => call<ChatDetail>(`/chats/${enc(id)}`),
+  searchChats: (query: string) => call<ChatSearchResponse>(`/chats?q=${enc(query)}`),
+  importChats: (ids: string[] | 'all') => post<ImportChatsResponse>('/chats/import', { ids }),
   projects: () => call<{ projects: ProjectEntry[] }>('/projects'),
   addProject: (path: string) => post<ProjectEntry>('/projects', { path }),
   cloneProject: (url: string, parent: string) => post<ProjectEntry>('/projects/clone', { url, parent }),

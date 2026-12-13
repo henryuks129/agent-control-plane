@@ -24,6 +24,9 @@ let selected: string | null = null;
 export const currentProject = () => selected;
 export const setProject = (id: string | null) => { selected = id; };
 export const api = {
+  chats: () => read({chats: []}), chat: (_id: string) => blocked(),
+  searchChats: (_query: string) => read({hits: []}),
+  importChats: (_ids: string[] | 'all') => blocked(),
   overview: () => read(overview), agents: (_refresh = false) => read(agents), refreshUsage: () => read(agents),
   projects: () => read({ projects: [project] }), threads: () => read({ threads: [summary] }),
   thread: async (id: string) => { knownThread(id); return read(thread); },

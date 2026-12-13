@@ -31,3 +31,9 @@ test('the current project uses the live default selection', () => {
   setProject(null);
   assert.equal(currentProject(), null);
 });
+
+test('preview keeps imported chats private', async () => {
+  assert.deepEqual(await api.chats(), { chats: [] });
+  assert.deepEqual(await api.searchChats('private'), { hits: [] });
+  await assert.rejects(api.importChats('all'), /demo/i);
+});

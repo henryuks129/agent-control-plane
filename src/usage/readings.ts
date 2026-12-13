@@ -114,17 +114,18 @@ export function claudeStatusLineReadings(input: unknown, now: Date): UsageReadin
 
 /**
  * How much room an agent's plan has now. The fullest window decides: a plan
- * with room for five hours but none left this week has none.
+ * with room for five hours but none left this week has none. Unknown when no
+ * window has a reading from since its last reset.
  */
 export function capacityFrom(agentId: string, readings: UsageReading[], now: Date): Capacity {
-  const reported = readings.filter(reading => reading.agentId === agentId);
-  if (reported.length === 0) return { agentId, remainingPercent: null, source: 'none' };
+  // A reading from before its window's reset says nothing about the new
+  // window: the plan may have been used up again outside ACP since. It stays
+  // in history but does not count here, so a stale row is never "100% free".
+  const current = readings.filter(reading => reading.agentId === agentId && !(reading.resetsAt !== undefined && Date.parse(reading.resetsAt) <= now.getTime()));
+  if (current.length === 0) return { agentId, remainingPercent: null, source: 'none' };
   let tightest: { left: number; reading: UsageReading } | undefined;
-  for (const reading of reported) {
-    // The agent starts a window afresh at its reset time, so a reading from
-    // before then no longer counts against the plan.
-    const reset = reading.resetsAt !== undefined && Date.parse(reading.resetsAt) <= now.getTime();
-    const left = reset ? 100 : Math.min(100, Math.max(0, 100 - reading.used));
+  for (const reading of current) {
+    const left = Math.min(100, Math.max(0, 100 - reading.used));
     if (!tightest || left < tightest.left) tightest = { left, reading };
   }
   const { left, reading } = tightest!;
