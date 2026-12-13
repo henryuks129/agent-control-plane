@@ -9,7 +9,7 @@ import { forgetModels, saveModels } from './cache.js';
 import { testProvider, type FetchLike } from './client.js';
 import { providerModels } from './models.js';
 import { API_PROVIDERS, apiProviderById, type ApiProvider } from './providers.js';
-import type { KeyStore } from './store.js';
+import { stillSaved, type KeyStore } from './store.js';
 
 export const KEYS_USAGE = `Key commands:
   acp keys                      each service: whether a key is saved, and where
@@ -71,12 +71,15 @@ async function add(provider: ApiProvider, dataDir: string, deps: KeysDeps): Prom
     lines.push(`${provider.name} needs no key.`);
   }
   // Tested at once, so a mistyped key is found now and not in the middle of a run.
-  const tested = await testProvider(provider, await deps.store.credentials(provider), deps.fetch);
+  // The key just given is the one tested, not whatever is saved by the
+  // time the test runs; its list is kept only while it is still the saved one.
+  const given = key ? { key, extra } : await deps.store.credentials(provider);
+  const tested = await testProvider(provider, given, deps.fetch);
   if (!tested.ok) {
     lines.push(`Test failed: ${tested.error}`);
     return { output: lines.join('\n'), exitCode: 1 };
   }
-  saveModels(dataDir, provider.id, tested.models, (deps.now ?? (() => new Date()))());
+  if (await stillSaved(deps.store, provider, given)) saveModels(dataDir, provider.id, tested.models, (deps.now ?? (() => new Date()))());
   lines.push(tested.unchecked ?? `Test passed: ${plural(tested.models.length, 'model')}. See them with: acp models ${provider.id}`);
   return { output: lines.join('\n'), exitCode: 0 };
 }

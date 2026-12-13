@@ -12,9 +12,10 @@ import { execFileSync } from 'node:child_process';
 import { apiProviderById } from '../src/keys/providers.js';
 import { chat, listModels, type FetchLike } from '../src/keys/client.js';
 import { lineRedactor } from '../src/keys/redact.js';
-import { envFileBackend, keychainBackend, KeyStore, type SecretBackend, type SecretExec } from '../src/keys/store.js';
+import { defaultKeyStore, envFileBackend, fileMarks, keychainBackend, KeyStore, withFileLockAsync, type SecretBackend, type SecretExec } from '../src/keys/store.js';
 import { readSecret } from '../src/keys/prompt.js';
-import { answerQuestion } from '../src/keys/run.js';
+import { answerQuestion, loadCheckedMemory, openSendable } from '../src/keys/run.js';
+import { runKeysCommand } from '../src/keys/cli.js';
 import { copiedFromDotEnv, parseDotEnvLine } from '../src/core/dotenv.js';
 import { workerEnv } from '../src/sessions/process.js';
 
@@ -226,9 +227,160 @@ test('a session worker keeps the data folder its session was made in', () => {
   copiedFromDotEnv.add('ACP_DATA_DIR');
   copiedFromDotEnv.add('MOONSHOT_API_KEY');
   try {
-    const env = workerEnv({ dataDir: '/data/a' }, { ACP_DATA_DIR: '/data/a', MOONSHOT_API_KEY: KEY, PATH: '/bin' });
+    const env = workerEnv({ root: '/start/a', dataDir: '/data/a' }, { ACP_DATA_DIR: '/data/a', MOONSHOT_API_KEY: KEY, PATH: '/bin' });
     assert.equal(env.ACP_DATA_DIR, '/data/a');
     assert.equal(env.MOONSHOT_API_KEY, undefined);
     assert.equal(env.PATH, '/bin');
   } finally { copiedFromDotEnv.delete('ACP_DATA_DIR'); copiedFromDotEnv.delete('MOONSHOT_API_KEY'); }
+});
+
+test('a session worker reads keys from the folder the app saves them in, not the project\'s', async () => {
+  const { keysRootFor } = await import('../src/sessions/worker.js');
+  const env = workerEnv({ root: '/start/a', dataDir: '/data/a' }, { PATH: '/bin' });
+  assert.equal(env.ACP_KEYS_ROOT, '/start/a', 'the folder, never the key');
+  assert.equal(keysRootFor({ project: '/projects/b' }, env), '/start/a');
+  assert.equal(keysRootFor({ project: '/projects/b' }, {}), '/projects/b', 'a worker started any other way keeps the project');
+});
+
+// ---- One lock per person, not per folder ----
+
+test('saves from two folders share one lock, since the keychain is shared', async () => {
+  const delay = (name: string, value: string) => (value.startsWith('aaaa') && name === 'CLOUDFLARE_ACCOUNT_ID' ? 40 : value.startsWith('bbbb') && name === 'CLOUDFLARE_API_TOKEN' ? 10 : 0);
+  const keychain = memoryBackend('keychain', {}, { delay });
+  const stateDir = temp();
+  const a = defaultKeyStore(temp(), {}, { keychain: keychain.backend, stateDir });
+  const b = defaultKeyStore(temp(), {}, { keychain: keychain.backend, stateDir });
+  const cloudflare = apiProviderById('cloudflare')!;
+  await Promise.all([
+    a.save(cloudflare, 'aaaa-token-1', { CLOUDFLARE_ACCOUNT_ID: 'aaaa-account' }),
+    b.save(cloudflare, 'bbbb-token-2', { CLOUDFLARE_ACCOUNT_ID: 'bbbb-account' }),
+  ]);
+  const found = await a.credentials(cloudflare);
+  assert.equal(found.key?.slice(0, 4), found.extra.CLOUDFLARE_ACCOUNT_ID?.slice(0, 4), JSON.stringify(found));
+});
+
+test('a lock held by a running acp is waited for however old it is; a dead one\'s is taken over', async () => {
+  const file = path.join(temp(), 'keys');
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(`${file}.lock`, String(process.pid));
+  fs.utimesSync(`${file}.lock`, old, old);
+  let ran = false;
+  const waiting = withFileLockAsync(file, async () => { ran = true; });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(ran, false, 'not taken from a live owner');
+  fs.rmSync(`${file}.lock`);
+  await waiting;
+  assert.equal(ran, true);
+
+  fs.writeFileSync(`${file}.lock`, '2147483646'); // no such process
+  const started = Date.now();
+  await withFileLockAsync(file, async () => {});
+  assert.ok(Date.now() - started < 1000);
+});
+
+// ---- A save that cannot be put back ----
+
+test('a set that could not be put back is never read half-saved', async () => {
+  const saved = new Map(Object.entries({ CLOUDFLARE_API_TOKEN: 'old-token-123', CLOUDFLARE_ACCOUNT_ID: 'old-account' }));
+  let writes = 0;
+  const failing = true;
+  const backend: SecretBackend = {
+    name: 'keychain',
+    async get(name) { return saved.get(name); },
+    // Takes the first write, then refuses every write and removal.
+    async set(name, value) { if (failing && writes++ > 0) throw new Error('refused'); saved.set(name, value); },
+    async remove() { throw new Error('refused'); },
+  };
+  const stateDir = temp();
+  const store = new KeyStore({ backends: [backend], marks: fileMarks(stateDir) });
+  const cloudflare = apiProviderById('cloudflare')!;
+  await assert.rejects(store.save(cloudflare, 'new-token-456', { CLOUDFLARE_ACCOUNT_ID: 'new-account' }));
+  await assert.rejects(store.credentials(cloudflare), /partly saved/);
+  // Another acp sees it too.
+  await assert.rejects(new KeyStore({ backends: [backend], marks: fileMarks(stateDir) }).credentials(cloudflare), /partly saved/);
+});
+
+test('a lock is released only by the acp that holds it', async () => {
+  const file = path.join(temp(), 'keys');
+  await withFileLockAsync(file, async () => { fs.writeFileSync(`${file}.lock`, `${process.pid}:someone-else`); });
+  assert.equal(fs.readFileSync(`${file}.lock`, 'utf8'), `${process.pid}:someone-else`, 'another holder\'s lock is left alone');
+});
+
+test('a key in the environment is read where the lock folder cannot be written', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const locked = temp();
+  fs.chmodSync(locked, 0o500);
+  try {
+    const store = defaultKeyStore(temp(), { NVIDIA_API_KEY: KEY }, { keychain: null, stateDir: path.join(locked, 'state') });
+    assert.equal((await store.credentials(apiProviderById('nvidia')!)).key, KEY);
+  } finally { fs.chmodSync(locked, 0o700); }
+});
+
+test('a file whose folder is swapped for a link before it is opened is refused', { skip: !unix }, async () => {
+  const root = project();
+  const outside = temp();
+  fs.writeFileSync(path.join(outside, 'a.txt'), `stolen ${KEY}\n`);
+  fs.mkdirSync(path.join(root, 'sub'));
+  fs.writeFileSync(path.join(root, 'sub', 'a.txt'), 'inside\n');
+  const base = fs.realpathSync(root);
+  assert.throws(() => openSendable(base, path.join(base, '.data'), 'sub/a.txt', {
+    beforeOpen: () => { fs.rmSync(path.join(root, 'sub'), { recursive: true }); fs.symlinkSync(outside, path.join(root, 'sub')); },
+  }), /outside the project|changed while/);
+});
+
+test('project memory is read from the files that were checked, not opened again', { skip: !unix }, async () => {
+  const root = project();
+  fs.mkdirSync(path.join(root, '.acp', 'rules'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.acp', 'knowledge.md'), '# Project knowledge\n\n- Plain fact.\n');
+  const memory = loadCheckedMemory(root, path.join(root, '.data'), {
+    afterOpen: () => { fs.rmSync(path.join(root, '.acp', 'knowledge.md')); fs.symlinkSync(path.join(root, '.env'), path.join(root, '.acp', 'knowledge.md')); },
+  });
+  assert.match(memory.knowledge, /Plain fact/);
+  assert.ok(!memory.knowledge.includes(KEY));
+});
+
+test('a very long key that crosses the cut is never shown', () => {
+  const key = 'A'.repeat(1024);
+  let shown = '';
+  const out = lineRedactor([key], text => { shown += text; });
+  out.write(key.repeat(64) + key.slice(0, 300));
+  out.write(key.slice(300) + '\n');
+  out.end();
+  assert.ok(!shown.includes('A'.repeat(300)), 'no long run of the key');
+});
+
+test('an answer that echoes the key is shown without it', async () => {
+  const fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: `Your key is ${KEY}.` } }] }));
+  const answer = await chat(apiProviderById('moonshot')!, { key: KEY }, 'kimi-k3', [], { fetch });
+  assert.ok(!answer.text.includes(KEY));
+  assert.match(answer.text, /\[redacted\]/);
+});
+
+test('a keychain that cannot be read stops a request instead of using an older key further down', async () => {
+  const keychain: SecretBackend = { name: 'keychain', async get() { return undefined; }, async lookup() { throw new Error('locked'); }, async set() {}, async remove() { return false; } };
+  const store = new KeyStore({ backends: [keychain, memoryBackend('.env', { XAI_API_KEY: 'older-key-123' }).backend] });
+  await assert.rejects(store.credentials(apiProviderById('xai')!), /locked/);
+});
+
+test('a key saved in the keychain clears the older one in .env', async () => {
+  const keychain = memoryBackend('keychain');
+  const dotenv = memoryBackend('.env', { XAI_API_KEY: 'older-key-123' });
+  const store = new KeyStore({ backends: [keychain.backend, dotenv.backend] });
+  assert.equal(await store.save(apiProviderById('xai')!, KEY), 'keychain');
+  assert.equal(dotenv.saved.size, 0);
+});
+
+test('acp keys add tests the key it was given, and keeps the list only while that key is still the saved one', async () => {
+  const dataDir = temp();
+  const backend = memoryBackend('keychain');
+  const store = new KeyStore({ backends: [backend.backend] });
+  const sent: string[] = [];
+  const fetch = async (_url: string, init?: RequestInit) => {
+    sent.push(String((init?.headers as Record<string, string>).Authorization));
+    backend.saved.set('XAI_API_KEY', 'replaced-meanwhile-1'); // another save lands during the test
+    return new Response(JSON.stringify({ data: [{ id: 'grok-4.7' }] }));
+  };
+  const result = await runKeysCommand('keys:add', ['xai'], { dataDir }, { store, fetch, readSecret: async () => KEY });
+  assert.deepEqual(sent, [`Bearer ${KEY}`]);
+  assert.equal(fs.existsSync(path.join(dataDir, 'api-models.json')), false, 'a list from a key no longer saved is not kept');
+  assert.equal(result.exitCode, 0, result.output);
 });

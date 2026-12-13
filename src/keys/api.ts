@@ -17,7 +17,7 @@ import { providerModels } from './models.js';
 import { opencodeModel } from './opencode.js';
 import { apiProviderById, type ApiProvider } from './providers.js';
 import { redact } from './redact.js';
-import type { KeyEntry, KeyStore } from './store.js';
+import { stillSaved, type KeyEntry, type KeyStore } from './store.js';
 import type { ApiModelsResponse, KeyInfo, KeysResponse, KeyTestResponse } from '../app/contracts.js';
 
 export interface KeysApiDeps {
@@ -53,9 +53,12 @@ async function one(provider: ApiProvider, dataDir: string, deps: KeysApiDeps): P
   return info(entry, dataDir);
 }
 
-async function test(provider: ApiProvider, dataDir: string, deps: KeysApiDeps): Promise<KeyTestResponse> {
-  const result = await testProvider(provider, await deps.store.credentials(provider), deps.fetch);
-  if (result.ok) saveModels(dataDir, provider.id, result.models);
+async function test(provider: ApiProvider, dataDir: string, deps: KeysApiDeps, given?: { key: string; extra: Record<string, string> }): Promise<KeyTestResponse> {
+  // A key just saved is the one tested, not whatever is saved by the time
+  // the test runs; its list is kept only while it is still the saved one.
+  const credentials = given ?? await deps.store.credentials(provider);
+  const result = await testProvider(provider, credentials, deps.fetch);
+  if (result.ok && await stillSaved(deps.store, provider, credentials)) saveModels(dataDir, provider.id, result.models);
   return {
     provider: await one(provider, dataDir, deps),
     ok: result.ok,
@@ -103,7 +106,7 @@ export async function keysApi(method: string, parts: string[], input: Record<str
         throw new KeysApiError(400, redact(error instanceof Error ? error.message : String(error), [key, ...Object.values(extra)]));
       }
     }
-    return test(provider, dataDir, deps);
+    return test(provider, dataDir, deps, key ? { key, extra } : undefined);
   }
   if (action === 'test') return test(provider, dataDir, deps);
   if (action === 'remove') {

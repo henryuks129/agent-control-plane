@@ -139,7 +139,7 @@ test('removing says when a store could not remove the key, and a shell key stays
 test('a key the config loader copied from .env is not taken for the shell\'s', async () => {
   copiedFromDotEnv.add('MOONSHOT_API_KEY');
   try {
-    const store = defaultKeyStore(temp(), { MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY }, { keychain: null });
+    const store = defaultKeyStore(temp(), { MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY }, { keychain: null, stateDir: temp() });
     // Only the environment is read here: the keychain and .env hold nothing for these names.
     const shell = (store as unknown as { env: Record<string, string> }).env;
     assert.equal(shell.MOONSHOT_API_KEY, undefined);
@@ -217,7 +217,7 @@ test('removing a key drops the copy acp made from .env, and never a shell value'
   const env: NodeJS.ProcessEnv = { MOONSHOT_API_KEY: KEY, XAI_API_KEY: KEY };
   copiedFromDotEnv.add('MOONSHOT_API_KEY');
   try {
-    const store = defaultKeyStore(temp(), env, { keychain: null });
+    const store = defaultKeyStore(temp(), env, { keychain: null, stateDir: temp() });
     await store.remove(apiProviderById('moonshot')!);
     await store.remove(apiProviderById('xai')!);
     assert.equal(env.MOONSHOT_API_KEY, undefined, 'programs started later no longer get the removed key');

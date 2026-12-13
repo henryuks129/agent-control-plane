@@ -26,6 +26,20 @@ export class ProviderError extends Error {
   }
 }
 
+/**
+ * `redact` for the last of some output: text that ends part way through a
+ * key (a run stopped while printing it) has that part hidden too.
+ */
+export function redactFinal(text: string, secrets: Array<string | undefined>): string {
+  let clean = redact(text, secrets);
+  for (const key of secrets.filter((value): value is string => Boolean(value && value.length >= 4))) {
+    for (let length = Math.min(key.length - 1, clean.length); length > 0; length--) {
+      if (clean.endsWith(key.slice(0, length))) { clean = `${clean.slice(0, clean.length - length)}[redacted]`; break; }
+    }
+  }
+  return clean;
+}
+
 // An unfinished line longer than this is shown in pieces rather than held.
 const PENDING_LIMIT = 64 * 1024;
 
@@ -58,22 +72,19 @@ export function lineRedactor(secrets: Array<string | undefined>, write: (text: s
       }
       if (pending.length > PENDING_LIMIT) {
         const clean = redact(pending, secrets);
-        write(clean.slice(0, clean.length - keep));
-        pending = clean.slice(clean.length - keep);
+        // Redaction can shorten the text below the tail kept back; a
+        // negative cut would count from the end and show part of a key.
+        const cut = Math.max(0, clean.length - keep);
+        write(clean.slice(0, cut));
+        pending = clean.slice(cut);
       }
     },
     end() {
       if (closed) return;
       closed = true;
       if (!pending) return;
-      let clean = redact(pending, secrets);
       // The run stopped part way through a key: hide the part that came.
-      for (const key of keys) {
-        for (let length = Math.min(key.length - 1, clean.length); length > 0; length--) {
-          if (clean.endsWith(key.slice(0, length))) { clean = `${clean.slice(0, clean.length - length)}[redacted]`; break; }
-        }
-      }
-      write(clean);
+      write(redactFinal(pending, keys));
       pending = '';
     },
   };

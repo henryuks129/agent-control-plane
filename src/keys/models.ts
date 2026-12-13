@@ -5,7 +5,7 @@
 import { cachedModels, saveModels } from './cache.js';
 import { listModels, type FetchLike } from './client.js';
 import { API_PROVIDERS, type ApiProvider } from './providers.js';
-import type { KeyStore } from './store.js';
+import { stillSaved, type KeyStore } from './store.js';
 
 export interface ProviderModels {
   provider: ApiProvider;
@@ -45,9 +45,11 @@ export async function providerModels(options: ModelsOptions): Promise<ProviderMo
     const cached = options.refresh ? undefined : cachedModels(options.dataDir, provider.id, now());
     if (cached) return { provider, models: cached.models, at: cached.at };
     try {
-      const models = await listModels(provider, await options.store.credentials(provider), options.fetch);
+      const credentials = await options.store.credentials(provider);
+      const models = await listModels(provider, credentials, options.fetch);
       const at = now();
-      saveModels(options.dataDir, provider.id, models, at);
+      // Kept only while the key that listed them is still the saved one.
+      if (await stillSaved(options.store, provider, credentials)) saveModels(options.dataDir, provider.id, models, at);
       return { provider, models, at };
     } catch (error) {
       return { provider, models: [], error: error instanceof Error ? error.message : String(error) };

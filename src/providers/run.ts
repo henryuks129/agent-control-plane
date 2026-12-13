@@ -20,7 +20,7 @@ import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { opencodeLaunch } from '../keys/opencode.js';
 import { defaultKeyStore, type KeyStore } from '../keys/store.js';
-import { lineRedactor, redact } from '../keys/redact.js';
+import { lineRedactor, redactFinal } from '../keys/redact.js';
 import { agentStatus, type CommandRunner } from './detect.js';
 import { AGENTS, agentById, checkModelName, signInCommand, type RunMode } from './registry.js';
 
@@ -219,7 +219,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner; keys
     exitCode: result.code,
     stoppedAfterMinutes: result.timedOut ? minutes : undefined,
     // A key passed in the environment is removed, should the agent print it.
-    output: api ? redact(result.stdout, api.secrets) : result.stdout,
+    output: api ? redactFinal(result.stdout, api.secrets) : result.stdout,
     changed,
     skills: attached,
     // Checked whether or not skills were attached: a project may turn the

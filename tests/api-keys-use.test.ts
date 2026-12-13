@@ -243,3 +243,16 @@ test('OpenCode 2 gets --standalone after the subcommand, in runs and in sessions
   // Before 2.2 the flag is only read in some positions; right after `run` works on every 2.x.
   for (const turn of turns) assert.deepEqual(turn.args.slice(0, 2), ['run', '--standalone'], turn.args.join(' '));
 });
+
+test('a run stopped part way through printing the key returns none of it', async () => {
+  const project = tempProject();
+  const base = fakeOpencode();
+  const run: CommandRunner = async (binary, args, opts = {}) => {
+    if (binary !== 'opencode' || args[0] !== 'run') return base.run(binary, args, opts);
+    const partial = `progress ${KEY.slice(0, 12)}`;
+    opts.onStdout?.(partial);
+    return { code: null, stdout: partial, stderr: 'Stopped after 1 ms.', missing: false, timedOut: true };
+  };
+  const result = await runAgentsCommand('agents:run', ['api', '--edit', '--model', 'moonshot/kimi-k3', 'Add a line'], project, { run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }), fetch: fakeFetch({}) });
+  assert.ok(!result.output.includes(KEY.slice(0, 12)), result.output);
+});

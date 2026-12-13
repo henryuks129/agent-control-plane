@@ -21,8 +21,11 @@ function entryPoint(): string {
  * The data folder is the exception: the session was made in this one, and a
  * worker reading a changed setting would not find it.
  */
-export function workerEnv(where: { dataDir: string }, env: NodeJS.ProcessEnv = agentEnv()): NodeJS.ProcessEnv {
-  return { ...withoutDotEnvCopies(env), ACP_DATA_DIR: where.dataDir };
+export function workerEnv(where: { root: string; dataDir: string }, env: NodeJS.ProcessEnv = agentEnv()): NodeJS.ProcessEnv {
+  // ACP_KEYS_ROOT names the folder whose .env Settings saves keys to, so a
+  // thread in another project reads the same store. Only the folder is
+  // passed, never a key, and the store is read again each turn.
+  return { ...withoutDotEnvCopies(env), ACP_DATA_DIR: where.dataDir, ACP_KEYS_ROOT: where.root };
 }
 
 export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses): SessionDeps {

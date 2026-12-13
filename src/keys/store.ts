@@ -5,6 +5,7 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { forgetDotEnvCopy, parseDotEnvLine, withoutDotEnvCopies } from '../core/dotenv.js';
 import { API_PROVIDERS, type ApiProvider } from './providers.js';
@@ -149,22 +150,65 @@ function withFileLock<T>(file: string, work: () => T): T {
   try { return work(); } finally { fs.rmSync(lock, { force: true }); }
 }
 
-/** The same lock, waited for without blocking: for work that itself waits, such as a keychain save. */
+/** True while the process that wrote this lock is running. */
+function ownerAlive(lock: string): boolean {
+  let text: string;
+  let age: number;
+  try { text = fs.readFileSync(lock, 'utf8').trim(); age = Date.now() - fs.statSync(lock).mtimeMs; } catch { return false; }
+  const pid = Number(text.split(':')[0]);
+  // Created but not yet written: its owner is about to write it, unless it
+  // died in between, which a long time without the number shows.
+  if (!Number.isInteger(pid) || pid <= 0) return age < 30_000;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/**
+ * The same lock, waited for without blocking: for work that itself waits,
+ * such as a keychain save. The lock holds its owner's process number and is
+ * taken over only when that process has gone, never for being old: a save
+ * that pauses must not have another slip in half way.
+ */
 export async function withFileLockAsync<T>(file: string, work: () => Promise<T>): Promise<T> {
   const lock = `${file}.lock`;
+  // This holder's own mark, so only the lock it took is ever removed.
+  const token = `${process.pid}:${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
   const started = Date.now();
   for (;;) {
     try {
-      fs.closeSync(fs.openSync(lock, 'wx', 0o600));
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); }
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) { fs.rmSync(lock, { force: true }); continue; } } catch { continue; }
-      if (Date.now() - started > 20_000) throw new Error('Keys are being changed by another acp; try again.');
+      if (!ownerAlive(lock)) { fs.rmSync(lock, { force: true }); continue; }
+      if (Date.now() - started > 60_000) throw new Error('Keys are being changed by another acp; try again.');
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
-  try { return await work(); } finally { fs.rmSync(lock, { force: true }); }
+  try { return await work(); } finally {
+    try { if (fs.readFileSync(lock, 'utf8') === token) fs.rmSync(lock, { force: true }); } catch { /* already gone */ }
+  }
+}
+
+/** Key sets known to be half-written, by store and service, kept where every acp of this person reads them. */
+export interface Marks { has(id: string): boolean; add(id: string): void; delete(id: string): void }
+
+export function memoryMarks(): Marks { return new Set<string>(); }
+
+export function fileMarks(dir: string): Marks {
+  const file = path.join(dir, 'keys-partly-saved.json');
+  const read = (): string[] => { try { const list = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(list) ? list.filter(item => typeof item === 'string') : []; } catch { return []; } };
+  const write = (list: string[]) => {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const temp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(list), { mode: 0o600 });
+    fs.renameSync(temp, file);
+  };
+  return {
+    has: id => read().includes(id),
+    add: id => { const list = read(); if (!list.includes(id)) write([...list, id]); },
+    delete: id => { const list = read(); if (list.includes(id)) write(list.filter(item => item !== id)); },
+  };
 }
 
 /** A `.env` file, written only while Git ignores it, readable only by its owner. */
@@ -244,6 +288,15 @@ function checked(found: { key?: string; extra: Record<string, string>; keyName: 
   return { ...(found.key ? { key: found.key } : {}), extra: found.extra };
 }
 
+/** True while the saved credentials are still exactly these: a test result belongs to the key it tested. */
+export async function stillSaved(store: KeyStore, provider: ApiProvider, credentials: { key?: string; extra?: Record<string, string> }): Promise<boolean> {
+  try {
+    const now = await store.credentials(provider);
+    const sorted = (extra: Record<string, string> = {}) => JSON.stringify(Object.entries(extra).sort());
+    return now.key === credentials.key && sorted(now.extra) === sorted(credentials.extra);
+  } catch { return false; }
+}
+
 export const mask = (key: string) => (key.length >= 20 ? `••••${key.slice(-4)}` : '••••');
 
 export class KeyStore {
@@ -256,8 +309,10 @@ export class KeyStore {
   /** Held across processes for a whole read or change of a key set. */
   private readonly lock: <T>(work: () => Promise<T>) => Promise<T>;
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly marks: Marks;
 
-  constructor(options: { backends: SecretBackend[]; env?: Record<string, string | undefined>; changed?: (name: string) => void; lock?: <T>(work: () => Promise<T>) => Promise<T> }) {
+  constructor(options: { backends: SecretBackend[]; env?: Record<string, string | undefined>; changed?: (name: string) => void; lock?: <T>(work: () => Promise<T>) => Promise<T>; marks?: Marks }) {
+    this.marks = options.marks ?? memoryMarks();
     this.backends = options.backends;
     this.env = options.env ?? {};
     this.changed = options.changed ?? (() => {});
@@ -308,8 +363,15 @@ export class KeyStore {
       return extra;
     };
     for (const backend of this.backends) {
-      const key = await backend.get(provider.keyEnv);
-      if (key) return { key, extra: await readAll(name => backend.get(name)), keyName: provider.keyEnv, source: backend.name };
+      // A store that cannot be asked stops the request: falling through to
+      // an older key further down would send it under the wrong account.
+      const key = await (backend.lookup ?? backend.get).call(backend, provider.keyEnv);
+      if (key) {
+        // A save that failed and could not be put back may have left a new
+        // key with an old account ID; it is not used until saved again.
+        if (this.marks.has(`${backend.name}:${provider.id}`)) throw new Error(`The ${provider.name} key in the ${backend.name === 'keychain' ? 'system keychain' : backend.name} was only partly saved. Save it again with: acp keys add ${provider.id}, or remove it.`);
+        return { key, extra: await readAll(name => backend.get(name)), keyName: provider.keyEnv, source: backend.name };
+      }
     }
     const key = this.env[provider.keyEnv];
     if (key) return { key, extra: await readAll(async name => this.env[name]), keyName: provider.keyEnv, source: 'environment' };
@@ -350,12 +412,27 @@ export class KeyStore {
               if (before[name] === undefined) await backend.remove(name); else await backend.set(name, before[name]!);
             }
           } catch {
-            throw new Error(`The ${where(backend)} did not save the ${provider.name} key, and acp could not put back what it held for ${provider.name}, so nothing else was changed. Check it there, then try again.`);
+            // Not put back: clear it instead, and if that fails too, mark it
+            // so no read uses a half-written set.
+            let cleared = true;
+            for (const name of names) { try { if (await backend.get(name) !== undefined) await backend.remove(name); } catch { cleared = false; } }
+            if (!cleared) this.marks.add(`${backend.name}:${provider.id}`);
+            throw new Error(`The ${where(backend)} did not save the ${provider.name} key, and acp could not put back what it held for ${provider.name}${cleared ? ', so it was removed there' : '; it will not be used until you save it again or remove it'}. Nothing else was changed.`);
           }
           if (Object.values(before).some(value => value !== undefined)) above.push(backend);
           continue;
         }
         for (const name of names) this.changed(name);
+        for (const each of this.backends) this.marks.delete(`${each.name}:${provider.id}`);
+        // An older set further down would be used if this store could not
+        // be read later, so it goes once the new one is in place.
+        for (const lower of this.backends.slice(this.backends.indexOf(backend) + 1)) {
+          try {
+            for (const name of names) if (await lower.get(name) !== undefined) await lower.remove(name);
+          } catch {
+            throw new Error(`The ${provider.name} key was saved in the ${where(backend)}, but an older one in the ${where(lower)} could not be removed. Remove it there.`);
+          }
+        }
         for (const higher of above) {
           try {
             for (const name of names) if (await higher.get(name) !== undefined) await higher.remove(name);
@@ -387,6 +464,7 @@ export class KeyStore {
         let any = false;
         for (const name of names) if (await backend.remove(name)) any = true;
         if (any) removed.push(backend.name);
+        this.marks.delete(`${backend.name}:${provider.id}`);
       } catch (error) {
         failed.push({ source: backend.name, error: error instanceof Error ? error.message : String(error) });
       }
@@ -399,7 +477,7 @@ export class KeyStore {
     return Promise.all(API_PROVIDERS.map(async provider => {
       // The same choice of place that requests make, so a setting shows as
       // set only where it will be sent from.
-      const found = await this.gather(provider);
+      const found = await this.gather(provider).catch(() => ({ key: undefined, extra: {} as Record<string, string>, source: null }));
       const extra = (provider.extra ?? []).map(setting => ({ ...setting, set: Boolean(found.extra[setting.env]) }));
       return { provider, source: found.source, masked: found.key ? mask(found.key) : '', extra };
     }));
@@ -407,7 +485,10 @@ export class KeyStore {
 }
 
 /** The real store: keychain first, then `<root>/.env`, then the shell's environment. */
-export function defaultKeyStore(root: string, env: NodeJS.ProcessEnv = process.env, options: { keychain?: SecretBackend | null } = {}): KeyStore {
+export function defaultKeyStore(root: string, env: NodeJS.ProcessEnv = process.env, options: { keychain?: SecretBackend | null; stateDir?: string } = {}): KeyStore {
+  // The lock and the half-saved marks are the person's, not one folder's:
+  // the keychain they guard is shared by every project.
+  const stateDir = options.stateDir ?? path.join(os.homedir(), '.acp');
   const keychain = options.keychain === undefined ? keychainBackend() : options.keychain ?? undefined;
   // acp's config loader copies .env into the process environment. Those
   // copies are the file's, not the shell's: counted as the shell's, a key
@@ -415,7 +496,16 @@ export function defaultKeyStore(root: string, env: NodeJS.ProcessEnv = process.e
   const shell = withoutDotEnvCopies(env);
   return new KeyStore({ backends: [...(keychain ? [keychain] : []), envFileBackend(path.join(root, '.env'))], env: shell,
     changed: name => forgetDotEnvCopy(name, env),
-    // Beside .env and ignored with it; shared by `acp keys` and the app.
-    lock: work => withFileLockAsync(path.join(root, '.env.keys'), work),
+    lock: async work => {
+      try { fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 }); fs.accessSync(stateDir, fs.constants.W_OK); }
+      catch (error) {
+        // A read-only home (a container) has nowhere to hold the lock, and
+        // nowhere acp could save a key either: reads go ahead without it.
+        if (['EROFS', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return work();
+        throw error;
+      }
+      return withFileLockAsync(path.join(stateDir, 'keys'), work);
+    },
+    marks: fileMarks(stateDir),
   });
 }

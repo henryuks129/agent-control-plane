@@ -25,6 +25,11 @@ import { SessionStore, type Session, type SessionStatus } from './store.js';
 const exec = promisify(execFile);
 const GIT_TIMEOUT_MS = 30_000;
 
+/** The folder whose key store a turn reads: the app's, as passed by workerEnv, or else the project's. */
+export function keysRootFor(session: { project: string }, env: NodeJS.ProcessEnv = process.env): string {
+  return env.ACP_KEYS_ROOT || session.project;
+}
+
 export function outputFile(dataDir: string, sessionId: string): string {
   return path.join(dataDir, 'sessions', sessionId, 'output.log');
 }
@@ -188,7 +193,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // The key goes only into this turn's environment; the session's record,
   // log and checkpoint hold the model's name and nothing else. Should the
   // agent print the key, it is removed before any line is kept.
-  const api = await apiModelLaunch(session.agent, session.model, () => deps.keys ?? defaultKeyStore(session.project), async () => {
+  const api = await apiModelLaunch(session.agent, session.model, () => deps.keys ?? defaultKeyStore(keysRootFor(session)), async () => {
     const version = await deps.run(agent.binary, agent.versionArgs);
     return /\d+\.\d+\.\d+/.exec(`${version.stdout}${version.stderr}`)?.[0];
   });

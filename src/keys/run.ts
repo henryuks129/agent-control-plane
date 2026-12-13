@@ -8,7 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
-import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
+import { loadUserMemory, type ProjectMemory } from '../memory/store.js';
+import { parseRule } from '../memory/rules.js';
 import { composePrompt } from '../providers/run.js';
 import { chat, type ChatResult, type FetchLike } from './client.js';
 import { splitApiModel, API_PROVIDERS } from './providers.js';
@@ -51,7 +52,7 @@ const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.
  * checks are made on the path, then again on what was opened: if the path
  * was changed in between, the file opened is not the one checked.
  */
-function openSendable(base: string, data: string, file: string): { fd: number; stat: fs.Stats; relative: string } {
+export function openSendable(base: string, data: string, file: string, hooks: { beforeOpen?: () => void } = {}): { fd: number; stat: fs.Stats; relative: string } {
   const outside = (target: string, folder = base) => { const relative = path.relative(folder, target); return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative); };
   const full = path.resolve(base, file);
   if (outside(full)) throw new Error(`${file} is outside the project, so it is not sent.`);
@@ -62,6 +63,7 @@ function openSendable(base: string, data: string, file: string): { fd: number; s
   if (outside(real)) throw new Error(`${file} is outside the project, so it is not sent.`);
   const keyFile = () => new Error(`${file} holds keys or acp's own data, so it is never sent to a model.`);
   if ([full, real].some(target => CREDENTIAL_FILE.test(path.basename(target)) || !outside(target, data))) throw keyFile();
+  hooks.beforeOpen?.();
   const fd = fs.openSync(real, OPEN_FLAGS);
   try {
     const stat = fs.fstatSync(fd);
@@ -69,9 +71,18 @@ function openSendable(base: string, data: string, file: string): { fd: number; s
     // A hard link is the same file under another name, and nothing tells
     // which name is the key file's, so a file with more than one is refused.
     if (stat.nlink > 1) throw new Error(`${file} has more than one name (a hard link), so acp cannot be sure it holds no keys; it is never sent to a model.`);
+    // O_NOFOLLOW covers only the last step of the path; a folder above it
+    // could have been swapped for a link between the checks and the open.
+    // So the path is resolved again, every check is made again on that,
+    // and it must still be the very file opened. A swap that stays is
+    // outside the project; one undone at once leaves a different file.
+    const changed = () => new Error(`${file} changed while acp was reading it; nothing was sent.`);
+    let again: string;
     let now: fs.Stats;
-    try { now = fs.statSync(fs.realpathSync(full)); } catch { throw new Error(`${file} changed while acp was reading it; nothing was sent.`); }
-    if (now.ino !== stat.ino || now.dev !== stat.dev) throw new Error(`${file} changed while acp was reading it; nothing was sent.`);
+    try { again = fs.realpathSync(full); now = fs.statSync(again); } catch { throw changed(); }
+    if (outside(again)) throw new Error(`${file} is outside the project, so it is not sent.`);
+    if (CREDENTIAL_FILE.test(path.basename(again)) || !outside(again, data)) throw keyFile();
+    if (now.ino !== stat.ino || now.dev !== stat.dev) throw changed();
     return { fd, stat, relative: path.relative(base, real).split(path.sep).join('/') };
   } catch (error) {
     fs.closeSync(fd);
@@ -83,18 +94,29 @@ const realOr = (folder: string) => { try { return fs.realpathSync(folder); } cat
 
 /**
  * Project memory goes into the prompt too, so its files get the same checks
- * as named files: `.acp/knowledge.md` linked to `.env` would send the key.
+ * as named files (`.acp/knowledge.md` linked to `.env` would send the key),
+ * and are read from the very descriptors that were checked: opened again by
+ * name, a file swapped in between would be read unchecked.
  */
-function checkMemoryFiles(root: string, dataDir: string): void {
+export function loadCheckedMemory(root: string, dataDir: string, hooks: { afterOpen?: (file: string) => void } = {}): ProjectMemory {
   const base = fs.realpathSync(root);
   const data = realOr(dataDir);
-  const rulesDir = path.join(base, '.acp', 'rules');
-  let rules: string[] = [];
-  try { rules = fs.readdirSync(rulesDir).filter(file => file.toLowerCase().endsWith('.md')); } catch { /* no rules */ }
-  for (const file of ['.acp/knowledge.md', ...rules.map(rule => `.acp/rules/${rule}`)]) {
-    try { fs.lstatSync(path.join(base, file)); } catch { continue; } // not there: nothing is read
-    fs.closeSync(openSendable(base, data, file).fd);
-  }
+  const read = (file: string): string | undefined => {
+    try { fs.lstatSync(path.join(base, file)); } catch { return undefined; } // not there: nothing to read
+    const { fd } = openSendable(base, data, file);
+    try {
+      hooks.afterOpen?.(file);
+      return fs.readFileSync(fd, 'utf8');
+    } finally { fs.closeSync(fd); }
+  };
+  const knowledge = (read('.acp/knowledge.md') ?? '').trim();
+  let names: string[] = [];
+  try { names = fs.readdirSync(path.join(base, '.acp', 'rules')).filter(file => file.toLowerCase().endsWith('.md')).sort(); } catch { /* no rules */ }
+  const rules = names.flatMap(name => {
+    const text = read(`.acp/rules/${name}`);
+    return text === undefined ? [] : [parseRule(name, text)];
+  });
+  return { knowledge, rules };
 }
 
 /** The named files, read within the limits, with their project-relative names. */
@@ -131,9 +153,8 @@ export async function answerQuestion(input: QuestionInput, deps: { store: KeySto
   const found = splitApiModel(input.model);
   if (!found) throw unknownApiModel(input.model);
   const files = readFiles(input.root, input.dataDir, input.files);
-  checkMemoryFiles(input.root, input.dataDir);
   const memory = renderBundle(resolveMemory({
-    project: loadProjectMemory(input.root),
+    project: loadCheckedMemory(input.root, input.dataDir),
     user: loadUserMemory(input.dataDir),
     // The names as resolved, so `docs/../src/a.ts` gets the rules for `src/a.ts`.
     files: files.names,

@@ -186,5 +186,6 @@ export async function chat(
     : Array.isArray(content) ? content.map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : '')).join('')
     : '';
   if (!answer.choices?.length || !text) throw new ProviderError(`${provider.name} sent no answer for ${model}.`, secretsOf(credentials));
-  return { text, ...(answer.usage ? { usage: answer.usage } : {}) };
+  // The service was sent the key; an answer that repeats it is not shown with it.
+  return { text: redact(text, secretsOf(credentials)), ...(answer.usage ? { usage: answer.usage } : {}) };
 }
