@@ -75,6 +75,10 @@ test('local browser opens automatically with a bounded HttpOnly session and no p
   const copied = {cookie:cookie.split(';')[0]};
   assert.equal((await fetch(base+'/api/usage',{headers:copied})).status,409);
   assert.equal((await fetch(base+'/api/access',{headers:copied})).headers.get('x-acp-instance-id'),null);
+  const shadow = copied.cookie.split('=')[0]+'=unrelated';
+  const duplicate = {...copied,cookie:shadow+'; '+copied.cookie,'x-acp-instance-id':instance};
+  assert.equal((await fetch(base+'/api/usage',{headers:duplicate})).status,200);
+  assert.equal((await fetch(base+'/api/usage',{headers:{...duplicate,cookie:shadow+'; '+shadow}})).status,401);
   const headers = {...copied,'x-acp-instance-id':instance};
   assert.equal((await fetch(base+'/api/access',{headers})).status,200);
   assert.equal((await fetch(base+'/api/usage',{headers})).status,200);

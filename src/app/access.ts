@@ -22,12 +22,15 @@ export function accessGate(token: string, options: {local?: boolean; now?: () =>
       return !!supplied && value.length === expected.length && timingSafeEqual(value, expected);
     }
     const values = (request.headers.cookie ?? '').split(';').map(part => part.trim()).filter(part => part.startsWith(cookieName + '='));
-    if (values.length !== 1) return false;
-    const key = values[0].slice(cookieName.length + 1);
-    const expires = sessions.get(key);
-    if (expires === undefined) return false;
-    if (expires <= now()) { sessions.delete(key); return false; }
-    return true;
+    // Another port can shadow a cookie at a narrower path. Only grants
+    // minted by this process count, independent of the browser's ordering.
+    return values.some(value => {
+      const key = value.slice(cookieName.length + 1);
+      const expires = sessions.get(key);
+      if (expires === undefined) return false;
+      if (expires <= now()) { sessions.delete(key); return false; }
+      return true;
+    });
   }
   function localBrowser(request: http.IncomingMessage, url: URL): boolean {
     if (!options.local || request.method !== 'POST' || request.headers.authorization !== undefined) return false;
