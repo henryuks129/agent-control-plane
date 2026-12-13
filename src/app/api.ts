@@ -581,7 +581,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
             files: context?.folders ?? [],
             // Saved before the agent starts, so a turn never runs without the record the page shows it from.
             prepare: context ? async (worktree, id) => {
-              await prepareTurnContext(worktree, where.dataDir, id, 1, context, words);
+              await prepareTurnContext(worktree, where.dataDir, id, 1, context, words, { agent: optionalString(input.agent, 'agent') });
             } : undefined,
           }, deps);
           return json(response, 201, toSummary(session)), true;
@@ -597,8 +597,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
               agent: optionalString(input.agent, 'agent'),
               model: optionalString(input.model, 'model'),
               // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
-              prepare: context ? async session => {
-                await prepareTurnContext(session.worktree, where.dataDir, session.id, session.turns, context, text.trim());
+              // Without context, sendFollowUp itself withdraws an earlier turn's chosen skills.
+              prepare: context ? async (session, stopped) => {
+                await prepareTurnContext(session.worktree, where.dataDir, session.id, session.turns, context, text.trim(), { agent: session.agent, stopped });
               } : undefined,
             });
           };
