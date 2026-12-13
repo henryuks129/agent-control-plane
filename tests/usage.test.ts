@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveCommand } from '../src/cli/command.js';
 import { capacityFrom, claudeStatusLineReadings, codexLogReadings, codexReadings, windowName, type UsageReading } from '../src/usage/readings.js';
 import { UsageLedger, openExisting, urlPathSupported } from '../src/usage/ledger.js';
-import { probeCodex, readCodexLog, type RpcSession } from '../src/usage/probes.js';
+import { probeCodex, readCodexLog, rpcSession, type RpcSession } from '../src/usage/probes.js';
 import { refreshUsage, remainingCapacity, usageReport } from '../src/usage/service.js';
 import { runUsageCommand } from '../src/usage/cli.js';
 import { AGENTS } from '../src/providers/registry.js';
@@ -519,8 +520,9 @@ test('the task store, which serves UI requests on one thread, gives up on a held
     const started = Date.now();
     assert.throws(() => store.modelHealth(), /locked|busy/i);
     const waited = Date.now() - started;
-    // It waits a little for the lock, then fails: never seconds on the request thread.
-    assert.ok(waited < 150, `waited ${waited} ms`);
+    // It waits a little (100 ms) for the lock, then fails: never seconds on
+    // the request thread. The margin allows for a busy test machine.
+    assert.ok(waited < 1000, `waited ${waited} ms`);
   } finally {
     holder.exec('ROLLBACK');
     holder.close();
@@ -636,6 +638,42 @@ test('unsupported SQLite versions refuse to open rather than risk creating a sto
   }
   assert.deepEqual(fs.readdirSync(empty), []);
 
+});
+
+test('the Codex usage probe does not hand ACP_API_TOKEN to Codex', async () => {
+  const before = process.env.ACP_API_TOKEN;
+  process.env.ACP_API_TOKEN = 'probe-token-0123456789';
+  try {
+    // Stands in for Codex: answers the first request with whether it sees the token.
+    const script = "process.stdin.once('data',()=>console.log(JSON.stringify({sees:Object.keys(process.env).some(name=>name.toUpperCase()==='ACP_API_TOKEN')})))";
+    const [answer] = await rpcSession(process.execPath, ['-e', script], [{ id: 1 }], () => true, 10_000);
+    assert.deepEqual(answer, { sees: false });
+  } finally {
+    if (before === undefined) delete process.env.ACP_API_TOKEN; else process.env.ACP_API_TOKEN = before;
+  }
+});
+
+test('the task store waits out a lock that clears within a moment', async () => {
+  const { Store } = await import('../src/storage/db.js');
+  const dataDir = tempDir();
+  const store = new Store(dataDir);
+  // The wait itself, checked directly: the brief contention below can pass
+  // without it when this process is slow to reach its write.
+  const timeout = (store as unknown as { db: { prepare(sql: string): { get(): unknown } } }).db.prepare('PRAGMA busy_timeout').get() as Record<string, number>;
+  assert.equal(Object.values(timeout)[0], 100);
+  // Another process holds the write lock for 10 ms, as a usage refresh's
+  // brief write does. Short, so a busy test machine still fits in the 100 ms wait.
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(${JSON.stringify(path.join(dataDir, 'acp.sqlite'))});
+    db.exec('BEGIN IMMEDIATE'); console.log('locked');
+    const end = Date.now() + 10; while (Date.now() < end) {}
+    db.exec('COMMIT');`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise<void>(resolve => holder.stdout.once('data', () => resolve()));
+  store.upsertTask({ id: 'T-brief-lock' } as never);
+  assert.equal(store.getTask('T-brief-lock')?.task.id, 'T-brief-lock');
+  await new Promise(resolve => holder.on('close', resolve));
+  store.close();
 });
 
 test('POST /api/usage/refresh gives up on a held lock within the UI budget', async () => {

@@ -15,13 +15,15 @@
 // program on the computer can reach a local port. The token is in
 // `api-token` in ACP's data folder, or is set with ACP_API_TOKEN.
 
+import { spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 // Writes are checked by writeRefusal (src/cli/guard.ts): JSON only, never from another site.
 import { writeRefusal } from '../cli/guard.js';
-import { listSessions, readOutput, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
+import { listSessions, readOutput, sendFollowUp, SERVER_BUSY_MS, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 
 function json(response: http.ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -83,10 +85,22 @@ function withFileLock<T>(file: string, work: () => T): T {
   }
 }
 
-/** `link` and `exists` stand in for the file system in tests. */
-export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env, fsCalls: { link?: (from: string, to: string) => void; exists?: (file: string) => boolean } = {}): string {
+/**
+ * On Windows a file's mode does not limit who can read it: it takes the
+ * folder's inherited access list. This replaces that list with one entry for
+ * the current account.
+ */
+function ownerOnlyOnWindows(file: string) {
+  const result = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${os.userInfo().username}:F`], { stdio: 'ignore', windowsHide: true });
+  if (result.error || result.status !== 0) throw new Error(`icacls exited with ${result.error?.message ?? result.status}`);
+}
+
+/** `link`, `exists`, `platform` and `restrict` stand in for the system in tests. */
+export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env, fsCalls: { link?: (from: string, to: string) => void; exists?: (file: string) => boolean; platform?: NodeJS.Platform; restrict?: (file: string) => void } = {}): string {
   const link = fsCalls.link ?? fs.linkSync;
   const exists = fsCalls.exists ?? fs.existsSync;
+  const platform = fsCalls.platform ?? process.platform;
+  const restrict = fsCalls.restrict ?? ownerOnlyOnWindows;
   const set = env.ACP_API_TOKEN?.trim();
   if (set) return checkToken(set, 'ACP_API_TOKEN');
   const file = path.join(dataDir, 'api-token');
@@ -97,7 +111,17 @@ export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env, 
     // link wins and the other reads that token.
     const draft = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
     try {
-      fs.writeFileSync(draft, `${randomBytes(32).toString('base64url')}\n`, { flag: 'wx', mode: 0o600 });
+      fs.writeFileSync(draft, '', { flag: 'wx', mode: 0o600 });
+      // Made private while still empty, so the token is never in a file
+      // another account can read.
+      if (platform === 'win32') {
+        try {
+          restrict(draft);
+        } catch (error) {
+          throw new Error(`ACP could not make ${file} private to your account (${error instanceof Error ? error.message : String(error)}), so it did not write a token there. Set ACP_API_TOKEN instead.`);
+        }
+      }
+      fs.appendFileSync(draft, `${randomBytes(32).toString('base64url')}\n`);
       try {
         link(draft, file);
       } catch (error) {
@@ -126,7 +150,9 @@ function holdsToken(request: http.IncomingMessage, token: string): boolean {
 }
 
 /** Returns a handler that answers the session routes and returns false for any other path. */
-export function createSessionsApi(where: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string> }) {
+export function createSessionsApi(given: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string> }) {
+  // Requests are answered on one thread: never wait long for a session lock.
+  const where: Where = { busyMs: SERVER_BUSY_MS, ...given };
   const trusted = options.trusted ?? new Set<string>();
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
