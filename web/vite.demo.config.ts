@@ -18,7 +18,7 @@ export default defineConfig({
   build: {
     modulePreload: false,
     rollupOptions: { output: {
-      format: 'iife',
+      format: 'iife', entryFileNames: 'assets/preview.js',
       inlineDynamicImports: true,
       banner: 'globalThis.acpPreviewStorage = (() => { const data = new Map(); return { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v), removeItem: k => data.delete(k) }; })();',
     } },
