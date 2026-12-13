@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, subscribe } from '../src/app/demo.js';
+import { api, subscribe, currentProject, setProject } from '../src/app/demo.js';
 
 test('public demo reads sample data without a network or browser', async () => {
   assert.equal((await api.projects()).projects[0].name, 'Sample project');
@@ -24,4 +24,10 @@ test('public demo refuses actions that could start work or change user data', as
     () => api.cloneProject('https://example.com/repo','/private'),
     () => api.removeProject('sample'), () => api.upload(new File(['hello'],'sample.txt')),
   ]) await assert.rejects(action, /demo/i);
+});
+
+test('the current project uses the live default selection', () => {
+  assert.equal(currentProject(), null);
+  setProject(null);
+  assert.equal(currentProject(), null);
 });
