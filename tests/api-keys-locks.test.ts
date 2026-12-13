@@ -1,0 +1,230 @@
+// Key sets, locks, model lists and endpoints under the conditions a second
+// review raised: a stale lock two processes find at once, a save that stops
+// part way, two projects sharing one state folder, a keychain that cannot be
+// read, a model list kept for a key that changed, and an address set by a
+// project rather than by the person.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { apiProviderById } from '../src/keys/providers.js';
+import { chat, listModels, type FetchLike } from '../src/keys/client.js';
+import { cachedModels, saveModels } from '../src/keys/cache.js';
+import { providerModels } from '../src/keys/models.js';
+import { credentialTag, defaultKeyStore, envFileBackend, fileMarks, KeyStore, markId, withFileLockAsync, type SecretBackend } from '../src/keys/store.js';
+import { answerQuestion } from '../src/keys/run.js';
+import { runAgentsCommand } from '../src/providers/cli.js';
+import { copiedFromDotEnv } from '../src/process/dotenv.js';
+
+const KEY = 'sk-test-0123456789abcdefTESTKEY';
+const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'acp-keys-locks-'));
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const unix = process.platform !== 'win32';
+const cloudflare = apiProviderById('cloudflare')!;
+
+function memoryBackend(name: SecretBackend['name'], values: Record<string, string> = {}) {
+  const saved = new Map(Object.entries(values));
+  const backend: SecretBackend = {
+    name,
+    async get(key) { return saved.get(key); },
+    async set(key, value) { saved.set(key, value); },
+    async remove(key) { return saved.delete(key); },
+  };
+  return { backend, saved };
+}
+
+// ---- Locks ----
+
+test('a stale lock replaced by another acp in the meantime is not removed', async () => {
+  const file = path.join(temp(), 'keys');
+  const lock = `${file}.lock`;
+  fs.writeFileSync(lock, '999999999:dead');
+  let entered = false;
+  // Between seeing the dead owner and removing its lock, another acp takes it over.
+  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeTakeover: () => fs.writeFileSync(lock, `${process.pid}:other`) });
+  await sleep(150);
+  assert.equal(entered, false, 'the live lock of the other acp is waited for');
+  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid}:other`);
+  fs.rmSync(lock);
+  await held;
+  assert.equal(entered, true);
+});
+
+test('a key is not saved or removed without the lock, though it can be read', { skip: !unix || process.getuid?.() === 0 }, async () => {
+  const locked = temp();
+  fs.chmodSync(locked, 0o500);
+  try {
+    const root = temp();
+    const store = defaultKeyStore(root, { NVIDIA_API_KEY: KEY }, { keychain: null, stateDir: path.join(locked, 'state') });
+    await assert.rejects(store.save(apiProviderById('xai')!, KEY), /lock/i);
+    assert.equal(fs.existsSync(path.join(root, '.env')), false);
+    await assert.rejects(store.remove(apiProviderById('nvidia')!), /lock/i);
+    assert.equal((await store.credentials(apiProviderById('nvidia')!)).key, KEY);
+  } finally { fs.chmodSync(locked, 0o700); }
+});
+
+// ---- Half-saved sets ----
+
+test('a save is marked as partial before its first write, and the mark goes once it is whole', async () => {
+  const stateDir = temp();
+  const marks = fileMarks(stateDir);
+  const { backend } = memoryBackend('keychain', { CLOUDFLARE_API_TOKEN: 'old-token-123', CLOUDFLARE_ACCOUNT_ID: 'old-account' });
+  const seen: boolean[] = [];
+  const watched: SecretBackend = { ...backend, async set(name, value) { seen.push(marks.has(markId(backend, cloudflare))); return backend.set(name, value); } };
+  const store = new KeyStore({ backends: [watched], marks });
+  await store.save(cloudflare, 'new-token-456', { CLOUDFLARE_ACCOUNT_ID: 'new-account' });
+  assert.deepEqual(seen, [true, true], 'a process that died during either write leaves the mark');
+  assert.equal(marks.has(markId(backend, cloudflare)), false);
+  assert.equal((await store.credentials(cloudflare)).key, 'new-token-456');
+});
+
+test('a partial save in one project\'s .env does not block another project\'s', async () => {
+  const stateDir = temp();
+  const write = (root: string) => { fs.writeFileSync(path.join(root, '.env'), `CLOUDFLARE_API_TOKEN=${KEY}\nCLOUDFLARE_ACCOUNT_ID=account-123\n`); return envFileBackend(path.join(root, '.env'), async () => true); };
+  const a = write(temp());
+  const b = write(temp());
+  fileMarks(stateDir).add(markId(a, cloudflare));
+  await assert.rejects(new KeyStore({ backends: [a], marks: fileMarks(stateDir) }).credentials(cloudflare), /partly saved/);
+  assert.equal((await new KeyStore({ backends: [b], marks: fileMarks(stateDir) }).credentials(cloudflare)).key, KEY);
+  // The keychain is one for every project, so its marks are shared.
+  assert.equal(markId(memoryBackend('keychain').backend, cloudflare), markId(memoryBackend('keychain').backend, cloudflare));
+});
+
+test('a keychain that cannot be read is not passed over for .env on a save', async () => {
+  const root = temp();
+  const keychain: SecretBackend = {
+    name: 'keychain',
+    async get() { return undefined; },
+    async lookup() { throw new Error('The keyring could not read it: no D-Bus'); },
+    async set() { throw new Error('The keyring did not save the key.'); },
+    async remove() { throw new Error('no D-Bus'); },
+  };
+  const store = new KeyStore({ backends: [keychain, envFileBackend(path.join(root, '.env'), async () => true)] });
+  await assert.rejects(store.save(apiProviderById('xai')!, KEY), /could not read/);
+  assert.equal(fs.existsSync(path.join(root, '.env')), false, 'requests would stop at the keychain and never read it');
+});
+
+test('a .env replacement is never staged where Git would see it', async () => {
+  const root = temp();
+  const file = path.join(root, '.env');
+  const moved: string[] = [];
+  // Only .env itself is ignored, as with a `/.env` line.
+  const backend = envFileBackend(file, async target => target === file, { rename: (from, to) => { moved.push(from); fs.renameSync(from, to); } });
+  await backend.set('XAI_API_KEY', KEY);
+  assert.deepEqual(moved, [], 'no file beside it that Git does not ignore');
+  assert.equal(await backend.get('XAI_API_KEY'), KEY);
+  assert.deepEqual(fs.readdirSync(root), ['.env']);
+});
+
+// ---- Model lists ----
+
+test('a model list is kept only for the credentials that fetched it', async () => {
+  const dataDir = temp();
+  const { backend, saved } = memoryBackend('keychain', { CLOUDFLARE_API_TOKEN: KEY, CLOUDFLARE_ACCOUNT_ID: 'account-a' });
+  const store = new KeyStore({ backends: [backend] });
+  let answer: () => Response = () => new Response(JSON.stringify({ result: [{ name: '@cf/a' }] }));
+  const fetch: FetchLike = async () => answer();
+  assert.deepEqual((await providerModels({ dataDir, store, fetch, only: ['cloudflare'] }))[0].models, ['@cf/a']);
+  saved.set('CLOUDFLARE_ACCOUNT_ID', 'account-b');
+  answer = () => new Response('no', { status: 403 });
+  const after = (await providerModels({ dataDir, store, fetch, only: ['cloudflare'] }))[0];
+  assert.deepEqual(after.models, [], 'account A\'s list is not shown for account B');
+  assert.ok(after.error);
+  assert.equal(cachedModels(dataDir, 'cloudflare', new Date(), Infinity, credentialTag({ key: KEY, extra: { CLOUDFLARE_ACCOUNT_ID: 'account-b' } })), undefined);
+  assert.ok(!fs.readFileSync(path.join(dataDir, 'api-models.json'), 'utf8').includes(KEY), 'the tag is not the key');
+});
+
+test('a cached list is matched to its credentials', () => {
+  const dataDir = temp();
+  saveModels(dataDir, 'xai', ['grok'], new Date(), credentialTag({ key: KEY }));
+  assert.deepEqual(cachedModels(dataDir, 'xai', new Date(), Infinity, credentialTag({ key: KEY }))?.models, ['grok']);
+  assert.equal(cachedModels(dataDir, 'xai', new Date(), Infinity, credentialTag({ key: `${KEY}2` })), undefined);
+});
+
+test('one service whose store cannot be read does not stop the others being listed', async () => {
+  const dataDir = temp();
+  const backend: SecretBackend = {
+    name: 'keychain',
+    async get(name) { if (name === 'XAI_API_KEY') throw new Error('locked'); return name === 'MOONSHOT_API_KEY' ? KEY : undefined; },
+    async set() {},
+    async remove() { return false; },
+  };
+  const fetch: FetchLike = async () => new Response(JSON.stringify({ data: [{ id: 'kimi' }] }));
+  const found = await providerModels({ dataDir, store: new KeyStore({ backends: [backend] }), fetch });
+  assert.deepEqual(found.find(entry => entry.provider.id === 'moonshot')?.models, ['kimi']);
+  assert.ok(found.find(entry => entry.provider.id === 'xai')?.error);
+});
+
+test('a list is kept only inside the key lock, while the key is still the saved one', async () => {
+  let held = 0;
+  const { backend, saved } = memoryBackend('keychain', { XAI_API_KEY: KEY });
+  const store = new KeyStore({ backends: [backend], lock: async work => { held++; try { return await work(); } finally { held--; } } });
+  const xai = apiProviderById('xai')!;
+  let inside = -1;
+  assert.equal(await store.whileSaved(xai, { key: KEY, extra: {} }, () => { inside = held; }), true);
+  assert.equal(inside, 1);
+  saved.set('XAI_API_KEY', `${KEY}2`);
+  assert.equal(await store.whileSaved(xai, { key: KEY, extra: {} }, () => assert.fail('not for a changed key')), false);
+});
+
+test('a service that answers without a model list is not counted as working', async () => {
+  const xai = apiProviderById('xai')!;
+  await assert.rejects(listModels(xai, { key: KEY }, async () => new Response('{}')), /no model list/);
+  assert.deepEqual(await listModels(xai, { key: KEY }, async () => new Response('{"data":[]}')), []);
+  await assert.rejects(listModels(cloudflare, { key: KEY, extra: { CLOUDFLARE_ACCOUNT_ID: 'account-1' } }, async () => new Response('{"success":true}')), /no model list/);
+  await assert.rejects(listModels(apiProviderById('gemini')!, { key: KEY }, async () => new Response('{}')), /no model list/);
+});
+
+// ---- Addresses and limits ----
+
+test('a saved key goes to an address from a project .env only when it is this computer', async () => {
+  const lmstudio = apiProviderById('lmstudio')!;
+  const calls: string[] = [];
+  const fetch: FetchLike = async url => { calls.push(String(url)); return new Response('{"data":[]}'); };
+  copiedFromDotEnv.add('ACP_LMSTUDIO_URL');
+  try {
+    await assert.rejects(listModels(lmstudio, { key: KEY }, fetch, { ACP_LMSTUDIO_URL: 'https://models.example.com/v1' }), /ACP_LMSTUDIO_URL/);
+    assert.deepEqual(calls, [], 'nothing sent to the project\'s address');
+    await listModels(lmstudio, {}, fetch, { ACP_LMSTUDIO_URL: 'https://models.example.com/v1' });
+    await listModels(lmstudio, { key: KEY }, fetch, { ACP_LMSTUDIO_URL: 'http://127.0.0.1:4321/v1' });
+  } finally { copiedFromDotEnv.delete('ACP_LMSTUDIO_URL'); }
+  // Set in the person's own shell, it is their choice.
+  await listModels(lmstudio, { key: KEY }, fetch, { ACP_LMSTUDIO_URL: 'https://models.example.com/v1' });
+  assert.equal(calls.length, 3);
+});
+
+test('a time limit with a fraction of a millisecond still works', async () => {
+  const answer = await chat(apiProviderById('xai')!, { key: KEY }, 'grok', [{ role: 'user', content: 'hi' }], { timeoutMs: 60.6, fetch: async () => new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] })) });
+  assert.equal(answer.text, 'ok');
+});
+
+test('--timeout refuses a number of minutes that is not finite or too large', async () => {
+  const root = temp();
+  for (const given of ['Infinity', '1e9']) {
+    const result = await runAgentsCommand('agents:run', ['api', '--model', 'xai/grok', '--timeout', given, 'hi'], { root, worktreeDir: path.join(root, 'w'), dataDir: path.join(root, 'd') }, { run: async () => ({ code: 0, stdout: '', stderr: '', missing: false }), keys: new KeyStore({ backends: [] }) });
+    assert.equal(result.exitCode, 1, given);
+    assert.match(result.output, /--timeout/);
+  }
+});
+
+// ---- Memory ----
+
+test('a user memory file that is a link is not sent to a model', { skip: !unix }, async () => {
+  const root = temp();
+  const dataDir = path.join(root, '.data');
+  fs.mkdirSync(path.join(dataDir, 'memory'), { recursive: true });
+  const secret = path.join(temp(), 'secret.txt');
+  fs.writeFileSync(secret, 'SENTINEL-not-for-models');
+  fs.symlinkSync(secret, path.join(dataDir, 'memory', 'user.md'));
+  const sent: string[] = [];
+  const fetch: FetchLike = async (_url, init) => { sent.push(String(init?.body)); return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] })); };
+  const store = new KeyStore({ backends: [memoryBackend('keychain', { MOONSHOT_API_KEY: KEY }).backend] });
+  await assert.rejects(answerQuestion({ root, dataDir, model: 'moonshot/kimi-k3', request: 'q', files: [] }, { store, fetch }), /link/);
+  assert.ok(!sent.some(body => body.includes('SENTINEL')));
+  // A real file is read as before.
+  fs.rmSync(path.join(dataDir, 'memory', 'user.md'));
+  fs.writeFileSync(path.join(dataDir, 'memory', 'user.md'), 'Prefer short answers.');
+  await answerQuestion({ root, dataDir, model: 'moonshot/kimi-k3', request: 'q', files: [] }, { store, fetch });
+  assert.match(sent.at(-1)!, /Prefer short answers/);
+});
