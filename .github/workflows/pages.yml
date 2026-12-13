@@ -30,7 +30,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: preview
-          path: site/demo
+          path: site/demo/assets/preview.js
           if-no-files-found: error
 
   # Only generated preview files cross the build boundary.
@@ -45,8 +45,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: preview
-          path: site/demo
-      - run: test -f site/demo/index.html && git diff --exit-code HEAD -- site
+          path: preview-input
+      - run: |
+          test -f preview-input/preview.js && test ! -L preview-input/preview.js || exit 1
+          install -D -m 0644 preview-input/preview.js site/demo/assets/preview.js
+          git diff --exit-code HEAD -- site
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: site

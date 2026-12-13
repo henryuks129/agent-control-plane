@@ -2,7 +2,9 @@
 
 `index.html` is the landing page. `favicon.svg` is its icon. The embedded sample workspace uses the current React app in `web/src`, rather than a separate mock interface.
 
-Run `npm ci` and `npm run site:build` from the repository root, then serve `site/` as static files. For example: `python3 -m http.server 4398 --directory site`. Open `http://localhost:4398`. GitHub Pages builds the preview before publishing. Other static deployments must do the same and copy the entire generated `site/` folder, including `demo/`.
+For local development, run `npm ci` and `npm run site:build` in the repository root. Serve with `python3 -m http.server 4398 --bind 127.0.0.1 --directory site` and open `http://127.0.0.1:4398`.
+
+For publishing, use two isolated jobs at the same reviewed commit. Build in a disposable checkout without deployment credentials. Export only `site/demo/assets/preview.js`. In a fresh checkout that never runs npm, install that regular file at the same path and publish the clean `site/` tree. Reject symlinks and serve the bundle as JavaScript. Never publish the build checkout or its generated HTML. The checked-in landing page embeds the bundle only inside a sandboxed frame.
 
 The preview build substitutes `src/app/demo.ts` for the app’s API client and uses hash navigation inside its iframe. It contains fictional sample data, rejects actions that would change data or start agents, and never reads local agent profiles. Its Content Security Policy blocks every network connection. Keep the production entry and transport separate; never point the public preview at a live ACP server.
 
