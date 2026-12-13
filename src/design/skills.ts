@@ -250,6 +250,17 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   };
   const keptForProject: Array<{ name: string; targets: string[] }> = [];
 
+  // This caller's claim on a copy it no longer wants (a skill skipped or
+  // refused) goes, and only that claim: a copy another caller chose stays
+  // for that caller to withdraw.
+  const withdraw = (target: string) => {
+    const { source: from, scopes } = markerOf(target);
+    if (!scopes.includes(scope)) return;
+    const others = scopes.filter(item => item !== scope);
+    if (others.length) rewrite.set(target, markerText(from, others));
+    else remove.add(target);
+  };
+
   // ---- Plan: reads only. ----
   const wanted = new Set(skills.map(skill => skill.name));
   const remove = new Set<string>();
@@ -262,7 +273,7 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     // agents never see two different skills under one name.
     if (targets.some(ownedByProject)) {
       if (options.strict) { usableProjectSkill(skill.name, targets); keptForProject.push({ name: skill.name, targets }); }
-      targets.filter(owned).forEach(target => remove.add(target));
+      targets.filter(owned).forEach(withdraw);
       skipped.push(skill.name);
       continue;
     }
@@ -273,14 +284,7 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     const check: { files?: Map<string, SkillFile>; problem?: string } = hasRegularManifest(source) ? checkSkill(source) : { problem: 'it has no SKILL.md that is a real file' };
     if (!check.files) {
       if (options.strict) throw new SkillNotAttached(skill.name, check.problem ?? 'it cannot be read');
-      // Only this caller's claim goes: a copy another caller chose stays.
-      for (const target of targets.filter(owned)) {
-        const { source: from, scopes } = markerOf(target);
-        if (!scopes.includes(scope)) continue;
-        const others = scopes.filter(item => item !== scope);
-        if (others.length) rewrite.set(target, markerText(from, others));
-        else remove.add(target);
-      }
+      targets.filter(owned).forEach(withdraw);
       skipped.push(skill.name);
       continue;
     }
@@ -363,7 +367,7 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
       // beside it goes, as in planning.
       if (pairs.some(({ target }) => ownedByProject(target))) {
         if (options.strict) usableProjectSkill(skill.name, pairs.map(({ target }) => target));
-        pairs.filter(({ target }) => owned(target)).forEach(({ target }) => remove.add(target));
+        pairs.filter(({ target }) => owned(target)).forEach(({ target }) => withdraw(target));
         skipped.push(skill.name);
         continue;
       }

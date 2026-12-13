@@ -1567,16 +1567,21 @@ test('a design refresh that refuses a skill keeps the copy another caller chose'
   assert.ok(fs.existsSync(path.join(worktree, '.claude/skills/review-helper/SKILL.md')), 'the chosen copy stays');
 });
 
-test('a Git ignore list that is a link stays a link, and the rule lands in its target', { skip: !canLinkFiles }, () => {
+test('a Git ignore list that is a link is never changed, since another repository may share it', { skip: !canLinkFiles }, () => {
   const { home, root } = fixture();
   const exclude = path.join(root, '.git/info/exclude');
   const target = path.join(root, 'shared-exclude');
   fs.writeFileSync(target, '# shared\n');
   fs.rmSync(exclude, { force: true });
   fs.symlinkSync(target, exclude, 'file');
-  assert.deepEqual(importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' }).imported, ['claude:skill:review-helper']);
+  const report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /is a link/);
   assert.ok(fs.lstatSync(exclude).isSymbolicLink());
-  assert.match(fs.readFileSync(target, 'utf8'), /^\/\.acp\/skills\/review-helper$/m);
+  assert.equal(fs.readFileSync(target, 'utf8'), '# shared\n');
+  assert.equal(fs.existsSync(path.join(root, '.acp/skills/review-helper')), false);
+  // A copy needs no rule and still works.
+  assert.deepEqual(importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' }).imported, ['claude:skill:review-helper']);
 });
 
 test('a claim with a value that is not a rule keeps the shared rule', () => {
@@ -1632,4 +1637,15 @@ test('a Git lookup that fails when the import starts refuses links and changes n
     const copy = importItems(scanAgents({ home, root }), ['claude:command:standup'], { root, mode: 'copy' });
     assert.deepEqual(copy.imported, ['claude:command:standup']);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});
+
+test('a design refresh beside a project skill keeps the copy another caller chose', async () => {
+  const { worktree, pick } = await attachFixture();
+  await attachSkills(worktree, [pick('review-helper')], undefined, { scope: 'chosen' });
+  fs.rmSync(path.join(worktree, '.claude/skills/review-helper'), { recursive: true });
+  write(path.join(worktree, '.claude/skills/review-helper/SKILL.md'), 'mine');
+  const result = await attachSkills(worktree, [pick('review-helper')]);
+  assert.deepEqual(result.skipped, ['review-helper']);
+  assert.ok(fs.existsSync(path.join(worktree, '.agents/skills/review-helper/SKILL.md')), 'the chosen copy stays');
+  assert.equal(fs.readFileSync(path.join(worktree, '.claude/skills/review-helper/SKILL.md'), 'utf8'), 'mine');
 });
