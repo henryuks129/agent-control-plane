@@ -10,9 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseToml } from './toml.js';
 import { cleanServer, type RawServer } from './mcp.js';
+import { findSecrets } from '../memory/agents-file.js';
 
 export type Agent = 'claude' | 'codex' | 'opencode';
-export type Kind = 'skill' | 'command' | 'mcp';
+export type Kind = 'skill' | 'command' | 'mcp' | 'agent' | 'hook';
 
 export const AGENT_NAMES: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 
@@ -30,6 +31,18 @@ export interface FoundItem {
   /** For a plugin's skill: the plugin folder, where its licence is. */
   licenceDir?: string;
   server?: RawServer;
+  /** For a part of a Claude Code plugin: which plugin, and its folder on this computer. */
+  plugin?: { name: string; dir: string };
+  /** For a plugin's hook: what it runs, and on which event. */
+  hook?: PluginHook;
+}
+
+export interface PluginHook {
+  event: string;
+  matcher?: string;
+  /** Exactly as the plugin wrote it, `${CLAUDE_PLUGIN_ROOT}` included. */
+  command: string;
+  timeout?: number;
 }
 
 export interface CannotMove {
@@ -175,11 +188,11 @@ class Scanner {
     walk(dir, []);
   }
 
-  server(agent: Agent, name: string, from: string, raw: RawServer) {
+  server(agent: Agent, name: string, from: string, raw: RawServer, plugin?: FoundItem['plugin']) {
     // The list is printed, so it shows the cleaned form: no secret reaches the screen either.
     const { server } = cleanServer(raw);
     const what = server.url ?? [server.command, ...(server.args ?? [])].filter(Boolean).join(' ').slice(0, 70);
-    this.add({ agent, kind: 'mcp', name, from, summary: what, server: raw });
+    this.add({ agent, kind: 'mcp', name, from, summary: what, server: raw, plugin });
   }
 }
 
@@ -190,17 +203,81 @@ class Scanner {
 // project) and .mcp.json in the project. Plugins: installed_plugins.json
 // lists each one's folder.
 
+function claudeServer(value: Record<string, unknown>): RawServer {
+  return {
+    command: typeof value.command === 'string' ? value.command : undefined,
+    args: strings(value.args),
+    env: isObject(value.env) ? value.env : undefined,
+    url: typeof value.url === 'string' ? value.url : undefined,
+    headers: isObject(value.headers) ? value.headers : undefined,
+  };
+}
+
 function claudeServers(s: Scanner, servers: unknown, from: string) {
   if (!isObject(servers)) return;
   for (const [name, value] of Object.entries(servers)) {
+    if (isObject(value)) s.server('claude', name, from, claudeServer(value));
+  }
+}
+
+const PLUGIN_ROOT = /\$\{CLAUDE_PLUGIN_ROOT\}/g;
+
+/**
+ * A plugin's MCP servers, subagents and hooks. Each is listed for import;
+ * what ACP cannot carry is added to `left` with the reason.
+ */
+function pluginParts(s: Scanner, name: string, dir: string, left: string[]) {
+  const plugin = { name, dir };
+  const from = `Claude Code, plugin ${name}`;
+
+  // `.mcp.json` is `{ mcpServers: {...} }` in most plugins and the servers
+  // alone in some; both are read.
+  const mcp = s.config(path.join(dir, '.mcp.json'), JSON.parse);
+  const servers = mcp && isObject(mcp.mcpServers) ? mcp.mcpServers : mcp ?? {};
+  for (const [server, value] of Object.entries(servers)) {
     if (!isObject(value)) continue;
-    s.server('claude', name, from, {
-      command: typeof value.command === 'string' ? value.command : undefined,
-      args: strings(value.args),
-      env: isObject(value.env) ? value.env : undefined,
-      url: typeof value.url === 'string' ? value.url : undefined,
-      headers: isObject(value.headers) ? value.headers : undefined,
-    });
+    // Claude Code fills in the plugin's folder when it starts the server.
+    // ACP fills in the same folder, which is why the server is kept on this
+    // computer only. Any other plugin variable has no value outside Claude Code.
+    const text = JSON.stringify(value);
+    const other = /\$\{(CLAUDE_PLUGIN_(?!ROOT\})\w*)\}/.exec(text);
+    if (other) { left.push(`MCP server ${server} uses \${${other[1]}}, which only Claude Code can fill in`); continue; }
+    const resolved = JSON.parse(text.replace(PLUGIN_ROOT, () => JSON.stringify(dir).slice(1, -1))) as Record<string, unknown>;
+    s.server('claude', server, `${from} (${s.shown(path.join(dir, '.mcp.json'))})`, claudeServer(resolved), plugin);
+  }
+
+  const agents = path.join(dir, 'agents');
+  let entries: fs.Dirent[] = [];
+  try { entries = fs.readdirSync(agents, { withFileTypes: true }); } catch { /* no subagents */ }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const file = path.join(agents, entry.name);
+    const meta = frontMatter(s.read(file) ?? '');
+    const summary = meta.field('description') || firstLine(meta.body);
+    // The list prints the summary, so one holding a secret is not listed at all.
+    if (findSecrets(summary).length) { left.push(`subagent ${entry.name.slice(0, -3)}, whose description looks like it holds a secret`); continue; }
+    s.add({ agent: 'claude', kind: 'agent', name: entry.name.slice(0, -3), from: `${from} (${s.shown(agents)})`, summary, path: file, plugin });
+  }
+
+  const hooksFile = path.join(dir, 'hooks/hooks.json');
+  const hooks = s.config(hooksFile, JSON.parse);
+  const events = hooks && isObject(hooks.hooks) ? hooks.hooks : {};
+  for (const [event, groups] of Object.entries(events)) {
+    let n = 0;
+    for (const group of Array.isArray(groups) ? groups.filter(isObject) : []) {
+      const matcher = typeof group.matcher === 'string' && group.matcher ? group.matcher : undefined;
+      for (const hook of Array.isArray(group.hooks) ? group.hooks.filter(isObject) : []) {
+        if (hook.type !== 'command' || typeof hook.command !== 'string') {
+          left.push(`a ${String(hook.type ?? 'unknown')} hook on ${event}, which only Claude Code can run`);
+          continue;
+        }
+        // The list prints the command in full, so one holding a secret is not listed at all.
+        if (findSecrets(`${matcher ?? ''} ${hook.command}`).length) { left.push(`a hook on ${event} whose command looks like it holds a secret`); continue; }
+        n++;
+        const found: PluginHook = { event, matcher, command: hook.command, timeout: typeof hook.timeout === 'number' ? hook.timeout : undefined };
+        s.add({ agent: 'claude', kind: 'hook', name: `${name}-${event}-${n}`, from: `${from} (${s.shown(hooksFile)})`, summary: `${event}${matcher ? ` (${matcher})` : ''}: ${hook.command}`, plugin, hook: found });
+      }
+    }
   }
 }
 
@@ -234,14 +311,12 @@ function scanClaude(s: Scanner) {
     // A plugin's skills and commands are plain Markdown, so they can move.
     s.skills('claude', path.join(dir, 'skills'), `Claude Code, plugin ${name}`, dir);
     s.commands('claude', path.join(dir, 'commands'), `Claude Code, plugin ${name}`);
+    const kept: string[] = [];
+    pluginParts(s, name, dir, kept);
     // The rest only means something inside Claude Code.
-    const parts: Array<[string, string]> = [
-      ['hooks', 'hooks run on Claude Code events'], ['agents', 'its sub-agents are defined for Claude Code'],
-      ['.mcp.json', 'its MCP servers start from the plugin folder'], ['.lsp.json', 'language servers'],
-      ['output-styles', 'output styles'], ['bin', 'programs it runs'],
-    ];
-    const kept = parts.filter(([part]) => fs.existsSync(path.join(dir, part))).map(([, what]) => what);
-    if (kept.length) s.scan.cannotMove.push({ agent: 'claude', name, reason: `${kept.join('; ')}. These work only inside Claude Code, so they stay there. Its skills and commands are listed above.` });
+    const parts: Array<[string, string]> = [['.lsp.json', 'language servers'], ['output-styles', 'output styles'], ['bin', 'programs it runs']];
+    kept.push(...parts.filter(([part]) => fs.existsSync(path.join(dir, part))).map(([, what]) => what));
+    if (kept.length) s.scan.cannotMove.push({ agent: 'claude', name, reason: `${kept.join('; ')}. These work only inside Claude Code, so they stay there. Its other parts are listed above.` });
   }
 }
 

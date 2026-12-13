@@ -2,6 +2,7 @@
 //
 //   skills and commands  ->  .acp/skills/<name>/      (copied, or linked)
 //   MCP servers          ->  .acp/mcp.json            (names only, no secret values)
+//   a plugin's MCP servers, subagents and hooks -> this computer only (see plugins.ts)
 //   a record of both     ->  .acp/imported.json and a block in .acp/knowledge.md
 //
 // The project, not a per-user folder, is the destination because that is
@@ -10,11 +11,12 @@
 // Git like the rest of `.acp/`, so every agent and every person on the
 // project sees the same skills.
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
-import { cleanServer, type CleanServer } from './mcp.js';
+import { serverForImport, type CleanServer } from './mcp.js';
+import { excludeFromGit } from './git.js';
+import { importPluginPart, loadPluginRecord, savePluginRecord } from './plugins.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
 
 export type Mode = 'copy' | 'link';
@@ -69,6 +71,14 @@ export function loadRecord(root: string): Record {
 
 export function loadMcp(root: string): { [name: string]: CleanServer } {
   return readJson<{ servers?: { [name: string]: CleanServer } }>(path.join(root, MCP_FILE), {}).servers ?? {};
+}
+
+/**
+ * Every MCP server the project can use on this computer: the shared ones in
+ * `.acp/mcp.json`, and those imported from plugins installed here.
+ */
+export function loadAllMcp(root: string): { [name: string]: CleanServer } {
+  return { ...loadPluginRecord(root).servers, ...loadMcp(root) };
 }
 
 function filesIn(dir: string, base = dir): string[] {
@@ -172,19 +182,6 @@ function licenceOf(dir: string, files: string[], licenceDir?: string): { name: s
   return { name: declared ? `${declared} (stated in SKILL.md)` : '' };
 }
 
-function excludeFromGit(root: string, line: string) {
-  let file: string;
-  try {
-    file = path.resolve(root, execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
-  } catch {
-    return; // Not a Git repository: there is nothing to keep it out of.
-  }
-  const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (existing.split('\n').includes(line)) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
-}
-
 function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, report: ImportReport) {
   const dest = path.join(root, '.acp/skills', item.name);
   const source = item.path!;
@@ -238,24 +235,21 @@ function importCommand(item: FoundItem, root: string, record: Record, report: Im
   report.imported.push(item.id);
 }
 
-function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, report: ImportReport) {
-  const { server, removed } = cleanServer(item.server!, item.from);
+function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, fromPlugins: { [name: string]: CleanServer }, report: ImportReport) {
+  // One name means one server: a plugin's server with this name was imported on this computer.
+  if (fromPlugins[item.name]) {
+    report.refused.push(`${item.id}: a server called ${item.name} was already imported from a plugin (${fromPlugins[item.name].from}).`);
+    return;
+  }
   const existing = servers[item.name];
   if (existing && existing.from !== item.from) {
     report.refused.push(`${item.id}: .acp/mcp.json already has a server called ${item.name} (from ${existing.from}). Remove it there first to replace it.`);
     return;
   }
-  // A last check on exactly what will be written, in case a secret sits
-  // somewhere the cleaning does not look.
-  const kinds = findSecrets(JSON.stringify(server));
-  if (kinds.length) {
-    report.refused.push(`${item.id}: still looks like it contains a secret (${kinds.join(', ')}) after cleaning. Not imported.`);
-    return;
-  }
+  const { server, refused, notes } = serverForImport(item.server!, item.from, item.name);
+  if (!server) { report.refused.push(`${item.id}: ${refused}`); return; }
   servers[item.name] = server;
-  const needs = [...(server.env ?? []), ...(server.tokenEnv ? [server.tokenEnv] : [])];
-  if (removed.length) report.notes.push(`${item.name}: removed ${removed.join('; ')}.`);
-  if (needs.length || server.headers?.length) report.notes.push(`${item.name}: set ${[...needs, ...(server.headers ?? []).map(header => `header ${header}`)].join(', ')} again where the agent that runs it can read them.`);
+  report.notes.push(...notes);
   report.imported.push(item.id);
 }
 
@@ -313,11 +307,19 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
   const root = options.root;
   const record = loadRecord(root);
   const servers = loadMcp(root);
+  // Plugin parts are recorded apart, on this computer only, so importing one
+  // leaves what the project commits unchanged.
+  const plugins = loadPluginRecord(root);
+  let pluginParts = 0;
 
   for (const item of picked) {
-    if (item.kind === 'mcp') { importServer(item, servers, report); continue; }
-    if (!SAFE_NAME.test(item.name)) {
+    if (item.kind === 'mcp' && !item.plugin) { importServer(item, servers, plugins.servers, report); continue; }
+    if (item.kind !== 'mcp' && !SAFE_NAME.test(item.name)) {
       report.refused.push(`${item.id}: the name cannot be used as a folder name.`);
+      continue;
+    }
+    if (item.plugin) {
+      if (importPluginPart(item, root, plugins, servers, report)) pluginParts++;
       continue;
     }
     const dest = path.join(root, '.acp/skills', item.name);
@@ -331,7 +333,8 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
     else importCommand(item, root, record, report);
   }
 
-  if (report.imported.length) {
+  if (pluginParts) savePluginRecord(root, plugins);
+  if (report.imported.length > pluginParts) {
     fs.mkdirSync(path.join(root, '.acp'), { recursive: true });
     fs.writeFileSync(path.join(root, RECORD), `${JSON.stringify(record, null, 2)}\n`);
     if (Object.keys(servers).length) {
