@@ -45,15 +45,8 @@ Free models have per-IP limits. If one is rate-limited, pick another.
 1. Sign in at [build.nvidia.com](https://build.nvidia.com), open a model (for
    example a Nemotron model) and choose **Get API Key**. Keys start with
    `nvapi-`.
-2. Add NVIDIA to OpenCode with `/connect`, or set the key for ACP's built-in
-   NVIDIA client:
-
-   ```bash
-   export NVIDIA_API_KEY=nvapi-...
-   ```
-
-   ACP uses `https://integrate.api.nvidia.com/v1` by default
-   (`NVIDIA_BASE_URL` changes it).
+2. Add NVIDIA to OpenCode with `/connect` and paste the key. ACP has no
+   model client of its own: OpenCode makes the calls.
 
 The free tier is a trial for development, not production use. Check your
 credits and limits on build.nvidia.com.
