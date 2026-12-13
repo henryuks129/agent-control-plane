@@ -12,7 +12,10 @@ import { runRunsCommand } from '../providers/runs-cli.js';
 import { runAgentsCommand } from '../providers/cli.js';
 import { runCommand, runInteractive } from '../providers/detect.js';
 import { resolveCommand, usage as commandList } from './command.js';
+import { prepareEnvironment } from '../core/search-path.js';
 
+// Desktop launches opt into discovery; terminal and service PATHs stay curated.
+prepareEnvironment();
 const VERSION='0.3.1';
 if(process.argv[2]==='purge-legacy-auth'){
  if(process.argv.slice(3).join(' ')!=='--confirm-stopped'){console.error('Stop every older ACP process first. This permanently deletes saved legacy GitHub credentials. Run acp purge-legacy-auth --confirm-stopped to confirm.');process.exit(1)}

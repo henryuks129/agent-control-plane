@@ -42,6 +42,16 @@ export function shorten(text: string, limit = MESSAGE_LIMIT): string {
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
+/**
+ * The agent's words for the checkpoint: every message of the turn, but when
+ * they are too long the end is kept, because the final answer comes last
+ * and the review page shows it as what the agent says.
+ */
+export function checkpointMessage(messages: string[], limit = MESSAGE_LIMIT): string {
+  const flat = messages.join(' ').trim().replace(/\s+/g, ' ');
+  return flat.length > limit ? `…${flat.slice(flat.length - limit + 1)}` : flat;
+}
+
 export function nextStep(status: SessionStatus, reason?: string): string {
   if (status === 'done') return 'Review the branch, or send a follow-up';
   if (status === 'stopped') return 'Stopped by you. Send a follow-up to carry on';

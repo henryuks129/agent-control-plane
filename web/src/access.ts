@@ -12,6 +12,8 @@ export async function requestAccess(): Promise<void> {
     try { return (await fetch('/api/access', {headers:accessHeaders(), cache:'no-store'})).ok; }
     catch { return false; }
   }
+  // Desktop authenticates its own requests in the main process; no token enters page storage.
+  if ('acpDesktop' in window && await check('')) return;
   if (offered && await check(offered)) return;
   token = '';
   return new Promise(resolve => {
