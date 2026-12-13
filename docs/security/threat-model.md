@@ -113,8 +113,9 @@ fixed by default:
        to another branch, such as `feature`, `git worktree list` showed that
        one instead: leave it, and check the task branch for commits you
        want before `git branch -D <branch>`:
-       `git log <branch> --not --exclude=<branch> --branches` lists the
-       commits no other branch has.
+       `git log refs/heads/<branch> --not --exclude=<branch> --branches`
+       lists the commits no other branch has. The full `refs/heads/` name
+       makes Git read the branch even if a tag has the same name.
   - **Database rows.** `acp.sqlite` in acp's data folder keeps the engine's
     tables: task checkpoints, agent runs, review findings, and the lessons
     and learning records that copied their evidence and reasoning.
