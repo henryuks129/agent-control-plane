@@ -227,7 +227,11 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   // the project's folder is a real skill: a folder of that name with no
   // SKILL.md would leave the agent told to read a skill that is not there.
   const usableProjectSkill = (name: string, targets: string[]) => {
-    if (!targets.filter(ownedByProject).every(hasRegularManifest)) throw new SkillNotAttached(name, 'a folder of that name in this repository has no SKILL.md that is a real file');
+    const mine = targets.filter(ownedByProject);
+    // None left means the project's folder went away after planning skipped
+    // this skill, so nothing would be there for the agent to read.
+    if (!mine.length) throw new SkillNotAttached(name, 'the folder of that name in this repository went away while skills were being attached; try again');
+    if (!mine.every(hasRegularManifest)) throw new SkillNotAttached(name, 'a folder of that name in this repository has no SKILL.md that is a real file');
   };
   const keptForProject: Array<{ name: string; targets: string[] }> = [];
 

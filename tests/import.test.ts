@@ -1483,4 +1483,13 @@ test('a chosen skill is refused when a project folder of that name holds no SKIL
   await assert.rejects(attachSkills(worktree, [pick('review-helper'), pick('standup')], undefined, { scope: 'chosen', strict: true }), /standup cannot be attached/);
   t.mock.restoreAll();
   assert.equal(fs.existsSync(path.join(worktree, '.claude/skills/review-helper')), false, 'no copy was put in place');
+  // A project folder that goes away altogether while copies are built is refused too.
+  write(path.join(worktree, '.agents/skills/standup/SKILL.md'), 'mine');
+  t.mock.method(fs, 'mkdtempSync', function (this: unknown, prefix: string, ...rest: unknown[]) {
+    fs.rmSync(path.join(worktree, '.agents/skills/standup'), { recursive: true, force: true });
+    return (realMkdtemp as any).call(fs, prefix, ...rest);
+  });
+  await assert.rejects(attachSkills(worktree, [pick('review-helper'), pick('standup')], undefined, { scope: 'chosen', strict: true }), /standup cannot be attached/);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(path.join(worktree, '.claude/skills/review-helper')), false, 'no copy was put in place');
 });
