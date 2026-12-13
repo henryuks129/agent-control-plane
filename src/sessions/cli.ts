@@ -44,7 +44,9 @@ export function reviewCommand(session: Pick<Session, 'worktree' | 'base'>, platf
   const folder = platform === 'win32'
     ? `"${session.worktree.replace(/"/g, '""')}"`
     : `'${session.worktree.replace(/'/g, `'\\''`)}'`;
-  return `git -C ${folder} diff ${session.base}`;
+  // The diff leaves out files the agent made and did not add to Git; the
+  // status lists them.
+  return `git -C ${folder} diff ${session.base} && git -C ${folder} status --short --untracked-files=all`;
 }
 
 /** Said when a session's worker did not start, instead of how to follow it. */

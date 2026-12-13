@@ -24,8 +24,10 @@ export interface SessionDeps {
   stopProcess(pid: number, force?: boolean): void;
   /** True while the worker or anything it started is still running. */
   isAlive(pid: number): boolean;
-  /** Used by the worker: true once its agent and whatever that started have exited. */
-  settle?: () => Promise<boolean>;
+  /** True while the single process `pid` (not its group) is running. Defaults to asking the system. */
+  isRunning?(pid: number): boolean;
+  /** Used by the worker: true once its agent (`agent`, when known) and whatever that started have exited. */
+  settle?: (agent?: number) => Promise<boolean>;
   /** How often to check on a worker, in ms. */
   pollMs?: number;
   /** How long a worker gets to end after each request to stop, in ms. */
@@ -39,7 +41,15 @@ export interface Where {
   dataDir: string;
   /** How many sessions may work at once. Defaults to `sessionLimit()`. */
   limit?: number;
+  /** How long to wait for another process's write lock, in ms. The server passes SERVER_BUSY_MS. */
+  busyMs?: number;
 }
+
+/**
+ * The server answers every request on one thread, so it waits only briefly
+ * for a write lock held elsewhere and answers with an error instead.
+ */
+export const SERVER_BUSY_MS = 250;
 
 export interface NewSessionInput {
   agent: string;
@@ -77,8 +87,24 @@ export function sessionLimit(env: NodeJS.ProcessEnv = process.env): number {
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
 
-function withStore<T>(dataDir: string, work: (store: SessionStore) => T): T {
-  const store = new SessionStore(dataDir);
+/**
+ * Once a turn is recorded, the steps that hand it to its worker wait the
+ * full time for the lock, as a worker does. A short wait there could leave
+ * a recorded turn with no worker, which no request could then take back.
+ */
+const handoff = (where: Pick<Where, 'dataDir'>) => ({ dataDir: where.dataDir });
+
+/**
+ * After a handoff failed or was turned away: releases the turn this process
+ * opened, unless a worker has recorded itself for it meanwhile (that worker
+ * then owns it). A turn a stop was asked for ends as stopped.
+ */
+function releaseOwnLaunch(where: Pick<Where, 'dataDir'>, id: string, turn: number) {
+  try { withStore(handoff(where), store => store.releaseLaunch(id, turn, process.pid)); } catch { /* Released by the next check once this process has gone. */ }
+}
+
+function withStore<T>(where: Pick<Where, 'dataDir' | 'busyMs'>, work: (store: SessionStore) => T): T {
+  const store = new SessionStore(where.dataDir, { busyMs: where.busyMs });
   try {
     return work(store);
   } finally {
@@ -104,13 +130,35 @@ export async function projectOf(root: string): Promise<string> {
  * so. An unrecorded worker stays occupied: elapsed time cannot establish
  * that a detached process never started.
  */
-function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'>) {
+function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'>) {
+  const running = deps.isRunning ?? processRunning;
   for (const session of store.working()) {
+    // Nothing recorded a worker, and the process that was to start one is
+    // gone. A worker it started meanwhile records itself before it starts the
+    // agent; the release only applies while none has.
+    if (session.pid === undefined && session.launcher !== undefined && !running(session.launcher)) {
+      store.releaseLaunch(session.id, session.turns, session.launcher);
+      continue;
+    }
     if (session.pid !== undefined && !deps.isAlive(session.pid)) {
+      // The worker had the turn's result and was confirming the agent had
+      // exited. Everything it started has now gone: the result stands.
+      const pending = store.pendingResult(session.id, session.turns);
+      if (pending) store.finishTurn(session.id, session.turns, pending, session.pid);
       // A stop is waiting on this worker: it ended because it was asked to.
-      if (session.stopping === session.turns) store.stop(session.id, session.turns, session.pid);
+      else if (session.stopping === session.turns) store.stop(session.id, session.turns, session.pid);
       else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns, session.pid);
     }
+  }
+}
+
+/** Whether one process is running. EPERM: it is, as another account's. */
+function processRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
@@ -140,8 +188,14 @@ function launch(store: SessionStore, session: Session, deps: SessionDeps): Sessi
   } catch (error) {
     why = `: ${error instanceof Error ? error.message : String(error)}`;
   }
-  if (pid === undefined) store.needsYou(session.id, `ACP could not start its background worker${why}`);
-  else store.setPid(session.id, pid);
+  if (pid === undefined) store.needsYou(session.id, `ACP could not start its background worker${why}`, session.turns);
+  // Only as this turn's worker; one that lost its turn meanwhile is ended,
+  // and the turn, if still this launcher's, released (as stopped, when a
+  // stop is why it was lost).
+  else if (!store.setPid(session.id, pid, session.turns)) {
+    deps.stopProcess(pid);
+    store.releaseLaunch(session.id, session.turns, process.pid);
+  }
   return store.get(session.id)!;
 }
 
@@ -184,7 +238,7 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   const limit = where.limit ?? sessionLimit();
 
   // The quick refusals come first, so a refused session leaves no worktree.
-  withStore(where.dataDir, store => {
+  withStore(where, store => {
     reconcile(store, deps);
     store.checkRoom(limit);
     if (input.name && store.nameTaken(project, input.name)) throw new Error(`A session called "${input.name}" already exists in this project.`);
@@ -199,18 +253,26 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   const worktree = await new GitManager(project, where.worktreeDir).ensureWorktree(`session-${id}`);
   const branch = `acp/session-${id}`;
 
+  let session: Session;
   try {
     await input.prepare?.(worktree, id);
-    return withStore(where.dataDir, store => {
+    session = withStore(where, store => {
       const name = input.name ?? nameFrom(request, agent.id, candidate => store.nameTaken(project, candidate));
-      const session = store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.mode, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
-      return launch(store, session, deps);
+      return store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.mode, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
     });
   } catch (error) {
-    // Another session took the last place or the name meanwhile. The
-    // worktree made for this one holds nothing yet, so it goes.
+    // Refused before the session was recorded: another session took the
+    // last place or the name meanwhile. The worktree made for this one holds
+    // nothing yet, so it goes.
     await exec('git', ['worktree', 'remove', '--force', worktree], { cwd: project }).catch(() => {});
     await exec('git', ['branch', '-D', branch], { cwd: project }).catch(() => {});
+    throw error;
+  }
+  // Recorded: from here a worker may take the worktree, so it is kept.
+  try {
+    return withStore(handoff(where), store => launch(store, session, deps));
+  } catch (error) {
+    releaseOwnLaunch(where, session.id, session.turns);
     throw error;
   }
 }
@@ -222,12 +284,12 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   const switchTo = options.agent ? sessionAgent(options.agent) : undefined;
   if (options.model) checkModelName(options.model);
   // The quick refusals come first, so a refused follow-up changes nothing.
-  const current = withStore(where.dataDir, store => { reconcile(store, deps); return find(store, project, ref); });
+  const current = withStore(where, store => { reconcile(store, deps); return find(store, project, ref); });
   checkOpen(where.dataDir, current);
   const moving = switchTo && switchTo.id !== current.agent ? switchTo : undefined;
   if (moving) await checkReady(moving, deps.run);
 
-  const { before, opened } = withStore(where.dataDir, store => {
+  const { before, opened } = withStore(where, store => {
     reconcile(store, deps);
     const session = find(store, project, ref);
     checkOpen(where.dataDir, session);
@@ -240,20 +302,33 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     await options.prepare?.(opened);
   } catch (error) {
     // Only while this turn still owns the session; a stop or a later turn is left as it is.
-    withStore(where.dataDir, store => { if(store.get(opened.id)?.stopping === opened.turns) store.stop(opened.id,opened.turns); else store.cancelTurn(before); });
+    try {
+      withStore(handoff(where), store => { if(store.get(opened.id)?.stopping === opened.turns) store.stop(opened.id,opened.turns); else store.cancelTurn(before); });
+    } catch { releaseOwnLaunch(where, opened.id, opened.turns); }
     throw error;
   }
   // The turn may have been stopped, or replaced by a newer one, while it was prepared.
   // Checked once more where the worker is recorded, and a worker that lost that race is ended at once.
   const stopped = () => new Error(`${opened.name}'s turn ${opened.turns} was stopped before it started.`);
-  return withStore(where.dataDir, store => {
-    if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
-    if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
-    const pid = deps.startWorker(opened.id, opened.turns);
-    if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
-    if (!store.claimTurn(opened.id, opened.turns, pid)) { deps.stopProcess(pid); throw stopped(); }
-    return store.get(opened.id)!;
-  });
+  try {
+    return withStore(handoff(where), store => {
+      if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
+      if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
+      const pid = deps.startWorker(opened.id, opened.turns);
+      if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
+      if (!store.claimTurn(opened.id, opened.turns, pid)) {
+        deps.stopProcess(pid);
+        throw stopped();
+      }
+      return store.get(opened.id)!;
+    });
+  } catch (error) {
+    // Turned away or interrupted after the turn was recorded: it must not
+    // stay working with no worker. Guarded, so a turn that a worker took or
+    // that already ended is left as it is.
+    releaseOwnLaunch(where, opened.id, opened.turns);
+    throw error;
+  }
 }
 
 async function gone(pid: number, deps: SessionDeps): Promise<boolean> {
@@ -276,7 +351,7 @@ export type StoppedSession = Session & { stop: { turn: number; outcome?: Turn['o
 
 export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<StoppedSession> {
   const project = await projectOf(where.root);
-  const session = withStore(where.dataDir, store => {
+  const session = withStore(where, store => {
     reconcile(store, deps);
     const found = find(store, project, ref);
     if (found.status !== 'working') throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);
@@ -300,7 +375,7 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
       }
     }
   }
-  return withStore(where.dataDir, store => {
+  return withStore(where, store => {
     // Only the turn that was asked to stop: a turn that finished meanwhile
     // keeps its own outcome.
     store.stop(session.id, session.turns);
@@ -309,17 +384,17 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
   });
 }
 
-export async function listSessions(where: Where, deps: Pick<SessionDeps, 'isAlive'>, options: { all?: boolean } = {}): Promise<Session[]> {
+export async function listSessions(where: Where, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'>, options: { all?: boolean } = {}): Promise<Session[]> {
   const project = options.all ? undefined : await projectOf(where.root);
-  return withStore(where.dataDir, store => {
+  return withStore(where, store => {
     reconcile(store, deps);
     return store.list(project);
   });
 }
 
-export async function showSession(where: Where, ref: string, deps: Pick<SessionDeps, 'isAlive'>): Promise<{ session: Session; turns: Turn[] }> {
+export async function showSession(where: Where, ref: string, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'>): Promise<{ session: Session; turns: Turn[] }> {
   const project = await projectOf(where.root);
-  return withStore(where.dataDir, store => {
+  return withStore(where, store => {
     reconcile(store, deps);
     const session = find(store, project, ref);
     return { session, turns: store.turns(session.id) };
@@ -346,9 +421,9 @@ export function readOutput(dataDir: string, sessionId: string, from: number): { 
  * Prints the session's output and keeps printing as it grows, until the
  * current turn ends. Returns the session as it ended.
  */
-export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Pick<SessionDeps, 'isAlive'> & { pollMs?: number }): Promise<Session> {
+export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'> & { pollMs?: number }): Promise<Session> {
   const project = await projectOf(where.root);
-  const id = withStore(where.dataDir, store => find(store, project, ref).id);
+  const id = withStore(where, store => find(store, project, ref).id);
   let offset = 0;
   const drain = () => {
     const { text, next } = readOutput(where.dataDir, id, offset);
@@ -357,7 +432,7 @@ export async function followSession(where: Where, ref: string, write: (text: str
   };
   for (;;) {
     drain();
-    const session = withStore(where.dataDir, store => { reconcile(store, deps); return store.get(id)!; });
+    const session = withStore(where, store => { reconcile(store, deps); return store.get(id)!; });
     if (session.status !== 'working') {
       // The worker writes its last lines before it marks the turn ended.
       drain();

@@ -128,11 +128,28 @@ export async function gitState(session: Session, inspect: (args: string[]) => Pr
 export interface TurnDeps {
   run: CommandRunner;
   /**
-   * Resolves true once the agent and anything it started have exited, false
-   * when that cannot be confirmed. Without it the agent's own exit is taken
-   * as the end.
+   * Resolves true once the agent (`agent`, when known) and anything it
+   * started have exited, false when that cannot be confirmed. Without it the
+   * agent's own exit is taken as the end.
    */
-  settle?: () => Promise<boolean>;
+  settle?: (agent?: number) => Promise<boolean>;
+  /** How long to wait before asking `settle` again, in ms. */
+  settleRetryMs?: number;
+}
+
+const SETTLE_TRIES = 3;
+
+/**
+ * Asks a few times: a process listing that could not be read once (a busy
+ * computer) usually can a moment later.
+ */
+async function settled(deps: TurnDeps, agent?: number): Promise<boolean> {
+  if (!deps.settle) return true;
+  for (let tries = 1; ; tries++) {
+    if (await deps.settle(agent)) return true;
+    if (tries >= SETTLE_TRIES) return false;
+    await new Promise(resolve => setTimeout(resolve, deps.settleRetryMs ?? 2000));
+  }
 }
 
 export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps, expectedTurn?: number): Promise<void> {
@@ -147,6 +164,9 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     // A stop asked for before this worker got going: end the turn without
     // starting the agent.
     if (session.stopping === turn.n) { store.stop(sessionId, turn.n); return; }
+    // Recorded as this turn's worker before anything else, so the turn is not
+    // released as one whose launcher died. Refused when it was released.
+    if (!store.adopt(sessionId, turn.n, process.pid)) return;
     const log = outputFile(where.dataDir, sessionId);
     let emit: ReturnType<typeof eventWriter> | undefined;
 
@@ -158,10 +178,11 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (store.turnOpen(sessionId, turn.n)) {
-        if (deps.settle && !(await deps.settle())) return;
-        const state = await gitState(session);
-        const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
-        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
+        const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, changed: [], commits: 0, gitInspection: { changed: false, commits: false }, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
+        // Kept, so the outcome is not lost if exit cannot be confirmed here.
+        if (deps.settle) store.holdResult(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
+        if (!(await settled(deps))) return;
+        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint: { ...checkpoint, ...(await gitState(session)) } });
         if (ended) { try { emit?.('status', ended.reason ?? ended.status, ended.status); append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`); } catch { /* The recorded outcome stands if its log cannot be written. */ } }
 
       }
@@ -218,8 +239,10 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
   if (!store.turnOpen(session.id, n)) return;
 
+  let agentPid: number | undefined;
   const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
     cwd: session.worktree,
+    onSpawn: pid => { agentPid = pid; },
     timeoutMs: minutes * 60_000,
     input: prompt,
     // Pieces of output do not end on line breaks, so the last part of each
@@ -237,16 +260,6 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   });
   if (readFailure) throw readFailure.error;
   if (pending) read(pending);
-
-  // After a time-out, or when the agent left something running, the turn is
-  // not over until all of it has exited: until then it may still change the
-  // worktree. If that cannot be confirmed the session stays working, and
-  // the next check (acp sessions, acp follow) sees whether the worker's
-  // process group is still alive.
-  if (deps.settle && !(await deps.settle())) {
-    append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
-    return;
-  }
 
   let status: Exclude<SessionStatus, 'working'> = 'done';
   let reason: string | undefined;
@@ -269,11 +282,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
   const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : session.agentSessionId) : reported;
 
-  // Asked to stop while the agent was finishing: finishTurn ends the turn as
-  // stopped. If the stop already ended it, finishTurn changes nothing.
-  const { changed, commits, gitInspection } = await gitState(session);
-
   const goal = earlier[0] ?? request;
+  // Measured once the agent is confirmed gone; until then, unmeasured.
   const checkpoint: SessionCheckpoint = {
     session: session.id,
     name: session.name,
@@ -286,14 +296,29 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     lastRequest: request,
     worktree: session.worktree,
     branch: session.branch,
-    changed,
-    commits,
-    gitInspection,
+    changed: [],
+    commits: 0,
+    gitInspection: { changed: false, commits: false },
     lastMessage: shorten(lastMessage),
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };
-  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+
+  // After a time-out, or when the agent left something running, the turn is
+  // not over until all of it has exited: until then it may still change the
+  // worktree. The result is kept meanwhile. If exit cannot be confirmed the
+  // session stays working, and the next check (acp sessions, acp follow)
+  // records the kept result once the worker and everything it started are gone.
+  if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  if (!(await settled(deps, agentPid))) {
+    append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
+    return;
+  }
+
+  // Asked to stop while the agent was finishing: finishTurn ends the turn as
+  // stopped. If the stop already ended it, finishTurn changes nothing.
+  const measured = { ...checkpoint, ...(await gitState(session)) };
+  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured });
   if (ended) {
     append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
     emit('status', ended.reason ?? ended.status, ended.status);
