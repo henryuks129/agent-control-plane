@@ -1,2 +1,9 @@
-# The maintainer reviews every change before it reaches main (ADR-0008 §1).
+# Review requests only. Code-owner review is not required to merge: the
+# required checks are the gate, and anyone on the team (write access, listed
+# in .github/TRIAGE_EXEMPTIONS.td) may merge a pull request once they pass.
+# See CONTRIBUTING.md, "Who merges".
+#
+# The maintainer is asked to look at every change. The rest of the team is
+# not listed, so a pull request does not notify four people at once; team
+# members pick pull requests from the list instead.
 * @henryuks129

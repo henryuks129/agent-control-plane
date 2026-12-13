@@ -15,3 +15,7 @@ worktrees/*
 
 # Old local copies
 *.backup-v*/
+
+# Local state written by agent tools on this computer
+.claude-flow/
+.swarm/
