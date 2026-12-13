@@ -97,10 +97,13 @@ fixed by default:
     (the `id` in each task file), not by prefix. In each repository where
     an earlier version ran tasks (`git worktree list` shows only the
     worktrees of the repository you run it in):
-    1. Run `git worktree list` and match each `acp/…` branch against your
-       task IDs, changed as above. `acp sessions --all` and `acp runs` show
-       which ones current acp started; a branch that is also one of your
-       old task IDs is old, even if `acp runs` lists it.
+    1. Run `git worktree list` and match both the folder name and the
+       branch against your task IDs, changed as above: the folder was named
+       after the task too (`worktrees/foo-bar`), and still is if someone
+       later switched the worktree to another branch. `acp sessions --all`
+       and `acp runs` show which ones current acp started; a worktree whose
+       folder or branch is one of your old task IDs is old, even if
+       `acp runs` lists it.
     2. Look through each old task's worktree and keep any you still need.
     3. Remove the rest with `git worktree remove <folder>` (add `--force`
        only once you have checked it holds nothing you want), then delete
