@@ -12,5 +12,5 @@ import { api } from '../../src/app/demo';
 const compatible: typeof LiveApi = api;
 void compatible;
 document.documentElement.dataset.theme = resolvedTheme();
-if (!location.hash) history.replaceState(null, '', '#/threads/sample-thread');
+if (location.protocol !== 'about:' && !location.hash) history.replaceState(null, '', '#/threads/sample-thread');
 createRoot(document.getElementById('root')!).render(<StrictMode><AppStateProvider><App /></AppStateProvider></StrictMode>);
