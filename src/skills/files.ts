@@ -53,7 +53,7 @@ export function replaceFile(file: string, text: string) {
   // A file that is a link (an ignore list shared with other repositories,
   // say) is never changed: ACP's locks and claims cover one repository, so it
   // cannot know who else depends on the file it points to.
-  if (isLink(file)) throw new Error(`${file} is a link, possibly to a file other repositories share, so ACP will not change it`);
+  refuseLink(file);
   let mode: number | undefined;
   try { mode = fs.statSync(file).mode & 0o777; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   // A rename would replace a file even when it is read-only. A file the
@@ -79,6 +79,9 @@ const readLines = (file: string) => { try { return fs.readFileSync(file, 'utf8')
  * afterwards and written once more if a write elsewhere replaced it.
  */
 export function addIgnoreLine(file: string, line: string): boolean {
+  // Refused before a rule already there is accepted: one in a list shared
+  // through a link may be another repository's, and not this one's to rely on.
+  refuseLink(file);
   let added = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = readLines(file);
@@ -92,6 +95,7 @@ export function addIgnoreLine(file: string, line: string): boolean {
 
 /** Takes lines out of a Git ignore list, written as one step. */
 export function removeIgnoreLines(file: string, lines: string[]) {
+  refuseLink(file);
   const existing = readLines(file);
   if (!existing) return;
   const kept = existing.split('\n').filter(line => !lines.includes(line.replace(/\r$/, '')));
@@ -99,3 +103,7 @@ export function removeIgnoreLines(file: string, lines: string[]) {
 }
 
 function isLink(file: string) { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } }
+
+function refuseLink(file: string) {
+  if (isLink(file)) throw new Error(`${file} is a link, possibly to a file other repositories share, so ACP will not change it`);
+}

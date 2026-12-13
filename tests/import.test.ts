@@ -1580,7 +1580,16 @@ test('a Git ignore list that is a link is never changed, since another repositor
   assert.ok(fs.lstatSync(exclude).isSymbolicLink());
   assert.equal(fs.readFileSync(target, 'utf8'), '# shared\n');
   assert.equal(fs.existsSync(path.join(root, '.acp/skills/review-helper')), false);
+  // Not even when the file it points to already holds the rule (another
+  // repository's link added it): that rule is not this repository's to claim.
+  fs.writeFileSync(target, '/.acp/skills/review-helper\n');
+  const again = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  assert.deepEqual(again.imported, []);
+  assert.match(again.refused.join('\n'), /is a link/);
+  assert.equal(fs.existsSync(path.join(root, '.acp/skills/review-helper')), false);
+  assert.equal(fs.existsSync(path.join(root, '.git/acp-import-exclusions.json')) ? fs.readFileSync(path.join(root, '.git/acp-import-exclusions.json'), 'utf8').includes('review-helper') : false, false, 'no claim recorded');
   // A copy needs no rule and still works.
+  fs.writeFileSync(target, '# shared\n');
   assert.deepEqual(importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' }).imported, ['claude:skill:review-helper']);
 });
 
