@@ -15,7 +15,7 @@ import { defaultKeyStore, envFileBackend, gitIgnores, KeyStore, type SecretBacke
 import { readSecret } from '../src/keys/prompt.js';
 import { answerQuestion } from '../src/keys/run.js';
 import { runKeysCommand } from '../src/keys/cli.js';
-import { copiedFromDotEnv, withoutDotEnvCopies } from '../src/core/dotenv.js';
+import { copiedFromDotEnv, withoutDotEnvCopies } from '../src/process/dotenv.js';
 import { agentById } from '../src/providers/registry.js';
 
 const KEY = 'sk-test-0123456789abcdefTESTKEY';

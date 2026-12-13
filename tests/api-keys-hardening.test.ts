@@ -16,7 +16,7 @@ import { defaultKeyStore, envFileBackend, fileMarks, keychainBackend, KeyStore, 
 import { readSecret } from '../src/keys/prompt.js';
 import { answerQuestion, loadCheckedMemory, openSendable } from '../src/keys/run.js';
 import { runKeysCommand } from '../src/keys/cli.js';
-import { copiedFromDotEnv, parseDotEnvLine } from '../src/core/dotenv.js';
+import { copiedFromDotEnv, parseDotEnvLine } from '../src/process/dotenv.js';
 import { workerEnv } from '../src/sessions/process.js';
 
 const KEY = 'sk-test-0123456789abcdefTESTKEY';

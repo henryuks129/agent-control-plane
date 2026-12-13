@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { forgetDotEnvCopy, parseDotEnvLine, withoutDotEnvCopies } from '../core/dotenv.js';
+import { forgetDotEnvCopy, parseDotEnvLine, withoutDotEnvCopies } from '../process/dotenv.js';
 import { API_PROVIDERS, type ApiProvider } from './providers.js';
 
 export type KeySource = 'keychain' | '.env' | 'environment';

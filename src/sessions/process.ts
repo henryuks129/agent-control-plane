@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentEnv, runCommand } from '../providers/detect.js';
 import type { SessionDeps } from './service.js';
-import { withoutDotEnvCopies } from '../core/dotenv.js';
+import { withoutDotEnvCopies } from '../process/dotenv.js';
 
 /** ACP's own entry point, whether it runs built (`.js`) or from the sources (`.ts`). */
 function entryPoint(): string {

@@ -1,7 +1,7 @@
 // Finds which agents are on this computer and whether each is signed in.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { launchFor } from '../core/launch.js';
+import { launchFor } from '../process/launch.js';
 import { AGENTS, type AgentDefinition, type AgentId, type Model } from './registry.js';
 
 export interface CommandResult {

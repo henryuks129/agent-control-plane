@@ -15,7 +15,7 @@ import { providerModels } from '../src/keys/models.js';
 import { credentialTag, defaultKeyStore, envFileBackend, fileMarks, KeyStore, markId, withFileLockAsync, type SecretBackend } from '../src/keys/store.js';
 import { answerQuestion } from '../src/keys/run.js';
 import { runAgentsCommand } from '../src/providers/cli.js';
-import { copiedFromDotEnv } from '../src/core/dotenv.js';
+import { copiedFromDotEnv } from '../src/process/dotenv.js';
 
 const KEY = 'sk-test-0123456789abcdefTESTKEY';
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'acp-keys-locks-'));

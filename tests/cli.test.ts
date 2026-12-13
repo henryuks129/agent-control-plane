@@ -5,22 +5,39 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { WORDS, resolveCommand, shown, slashMenu } from '../src/cli/command.js';
+import { WORDS, resolveCommand, shown, slashMenu, usage } from '../src/cli/command.js';
 
 // These tests start the real command, the way a user or an agent's MCP
 // client does. They need the built file, so they are skipped when the tests
 // run straight from the TypeScript sources.
 const main = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli', 'main.js');
 const built = fs.existsSync(main);
-const acp = (args: string[], options: { input?: string; cwd?: string } = {}) =>
-  spawnSync(process.execPath, [main, ...args], { encoding: 'utf8', input: options.input, cwd: options.cwd ?? os.tmpdir() });
+const acp = (args: string[], options: { input?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
+  spawnSync(process.execPath, [main, ...args], { encoding: 'utf8', input: options.input, cwd: options.cwd ?? os.tmpdir(), env: options.env ?? process.env });
+// The default-settings check must not pick up ACP_* settings exported in the
+// shell that runs the tests. Windows reads environment names in any case,
+// so `acp_ui_port` counts too.
+const withoutAcpSettings = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('ACP_')));
 
 test('commands that do not use the database print no warning about it', { skip: !built }, () => {
-  for (const command of [['skills'], ['memory', 'a.ts'], ['runs']]) {
+  for (const command of [['skills'], ['memory', 'a.ts'], ['runs'], ['doctor']]) {
     const result = acp(command);
     assert.equal(result.stderr, '', command.join(' '));
     assert.doesNotMatch(result.stdout, /\bat .+:\d+:\d+\)/, `${command.join(' ')} printed a stack trace`);
   }
+});
+
+test('doctor shows the settings in use and opens no database', { skip: !built }, () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-doctor-'));
+  try {
+    const result = acp(['doctor'], { cwd, env: withoutAcpSettings() });
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.dataDir, path.join(fs.realpathSync(cwd), '.data'));
+    assert.equal(report.uiPort, 4317);
+    for (const gone of ['models', 'budgets', 'nvidiaConfigured', 'artifactsDir']) assert.equal(gone in report, false, gone);
+    assert.equal(fs.existsSync(path.join(cwd, '.data', 'acp.sqlite')), false);
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
 
 test('help lists the everyday commands as acp and one word', { skip: !built }, () => {
@@ -30,6 +47,12 @@ test('help lists the everyday commands as acp and one word', { skip: !built }, (
   }
   assert.doesNotMatch(stdout, /acp \//, 'no command is shown as acp /word');
   assert.doesNotMatch(stdout, /^\s+acp [a-z]+:[a-z]/m, 'no command is shown with a colon');
+});
+
+test('help does not claim the app runs a typed /word', () => {
+  // The app's `/` menu only puts the word into the message for the agent;
+  // nothing in acp runs it as a command.
+  assert.doesNotMatch(usage('0'), /in the app, type \/ and the same word/i);
 });
 
 test('the mcp command speaks the protocol on standard output and nothing else', { skip: !built }, () => {
@@ -87,10 +110,10 @@ test('the app lists the same words after a slash, each with one line', () => {
   }
 });
 
-test('the older engine keeps its two-word commands', () => {
-  assert.deepEqual(resolveCommand(['task', 'show', 'T-1']), { command: 'task:show', args: ['T-1'] });
-  assert.deepEqual(resolveCommand(['project', 'settings', 'set', 'P-1', 's.json']), { command: 'project:settings:set', args: ['P-1', 's.json'] });
-  assert.equal(resolveCommand(['task']).command, 'help');
+test('the old task engine and its two-word commands are gone', () => {
+  for (const argv of [['task', 'show', 'T-1'], ['patch', 'list', 'T-1'], ['model', 'list'], ['design', 'candidate', 'x', 'y.md']])
+    assert.equal(resolveCommand(argv).command, argv[0], argv.join(' '));
+  assert.doesNotMatch(usage('0.0.0'), /task engine|two words|TASK-ID/);
 });
 
 test('the Oracle Cloud deploy check is gone', () => {
@@ -116,7 +139,6 @@ test('messages show commands the way they are typed', () => {
   assert.equal(shown('memory:accept'), 'acp accept');
   assert.equal(shown('agents:run'), 'acp run');
   assert.equal(shown('memory:sync'), 'acp sync');
-  assert.equal(shown('task:show'), 'acp task show');
 });
 
 test('acp is installed as a command of its own', { skip: !built }, () => {

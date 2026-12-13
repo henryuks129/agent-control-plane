@@ -5,7 +5,7 @@
 // Every error passes through `ProviderError`, which removes the key and any
 // extra setting from its text before anyone sees it (AGENTS.md rule 11).
 
-import { copiedFromDotEnv } from '../core/dotenv.js';
+import { copiedFromDotEnv } from '../process/dotenv.js';
 import type { ApiProvider, AuthStyle } from './providers.js';
 import { ProviderError, redact } from './redact.js';
 
