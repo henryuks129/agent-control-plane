@@ -3,7 +3,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 const web = import.meta.dirname;
 // Reuse the production screens, substituting only their transport and static routing.
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   root: resolve(web, 'demo'), base: './', publicDir: resolve(web, 'public'),
   // Sandboxed previews cannot access the landing page's storage.
   define: { localStorage: 'globalThis.acpPreviewStorage' },
@@ -18,9 +18,9 @@ export default defineConfig({
   build: {
     modulePreload: false,
     rollupOptions: { output: {
-      format: 'iife', entryFileNames: 'assets/preview.js',
-      inlineDynamicImports: true,
+      format: 'iife', entryFileNames: mode === 'landing' ? 'assets/preview.js' : 'assets/preview-[hash].js',
+      codeSplitting: false,
       banner: 'globalThis.acpPreviewStorage = (() => { const data = new Map(); return { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v), removeItem: k => data.delete(k) }; })();',
     } },
     outDir: resolve(web, '../site/demo'), emptyOutDir: true },
-});
+}));

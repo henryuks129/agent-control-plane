@@ -56,6 +56,9 @@ async function instance(work: (base: string) => Promise<void>, env: NodeJS.Proce
 }
 
 test('local browser opens automatically with a bounded HttpOnly session and no pasted token', async () => instance(async base => {
+  const stale = await fetch(base+'/api/access',{method:'POST',headers:{origin:base,'content-type':'application/json','x-acp-instance-id':'obsolete'},body:'{}'});
+  assert.equal(stale.status,409);
+  assert.equal(stale.headers.get('set-cookie'),null);
   const opened = await fetch(base+'/api/access', {method:'POST',headers:{origin:base,'content-type':'application/json'},body:'{}'});
   assert.equal(opened.status, 200);
   const cookie = opened.headers.get('set-cookie');

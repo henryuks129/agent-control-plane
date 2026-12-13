@@ -41,6 +41,12 @@ export function accessGate(token: string, options: {local?: boolean; now?: () =>
   const gate = (request: http.IncomingMessage, response: http.ServerResponse, url: URL): boolean => {
     if (!url.pathname.startsWith('/api/')) return false;
     response.setHeader('cache-control', 'no-store');
+    const requested = request.headers['x-acp-instance-id'];
+    if (request.headers.authorization === undefined && requested !== undefined && requested !== instance) {
+      response.writeHead(409, {'content-type':'application/json'});
+      response.end(JSON.stringify({error:'Workspace changed. Reload ACP before continuing.'}));
+      return true;
+    }
     let allowed = authorized(request);
     if (!allowed && url.pathname === '/api/access' && localBrowser(request, url)) {
       for (const [key, expires] of sessions) if (expires <= now()) sessions.delete(key);
@@ -58,9 +64,8 @@ export function accessGate(token: string, options: {local?: boolean; now?: () =>
       return true;
     }
     if (request.headers.authorization === undefined) {
-      const binding = request.headers['x-acp-instance-id'];
       const write = !['GET', 'HEAD'].includes(request.method ?? '') && url.pathname !== '/api/access';
-      if ((write || binding !== undefined) && binding !== instance) {
+      if (write && requested === undefined) {
         response.writeHead(409, {'content-type':'application/json'});
         response.end(JSON.stringify({error:'Workspace changed. Reload ACP before continuing.'}));
         return true;
