@@ -50,6 +50,11 @@ export function approvedLink(root: string, name: string): boolean {
  * it cut short. The file keeps its permission bits.
  */
 export function replaceFile(file: string, text: string) {
+  // A file that is a link (a shared ignore list, say) stays a link: the new
+  // text replaces the file it points to, staged beside that file.
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) file = fs.realpathSync(file);
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; if (isLink(file)) throw new Error(`${file} is a link to a file that does not exist, so ACP will not replace it`); }
   let mode: number | undefined;
   try { mode = fs.statSync(file).mode & 0o777; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   // A rename would replace a file even when it is read-only. A file the
@@ -93,3 +98,5 @@ export function removeIgnoreLines(file: string, lines: string[]) {
   const kept = existing.split('\n').filter(line => !lines.includes(line.replace(/\r$/, '')));
   if (kept.length !== existing.split('\n').length) replaceFile(file, kept.join('\n'));
 }
+
+function isLink(file: string) { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } }

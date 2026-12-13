@@ -64,7 +64,7 @@ export interface FollowUpOptions {
    * takes the turn back. It sets the skills chosen for the turn; without it,
    * the turn chose none.
    */
-  prepare?: (session: Session) => Promise<void>;
+  prepare?: (session: Session, stopped: () => boolean) => Promise<void>;
 }
 
 export const DEFAULT_SESSION_LIMIT = 3;
@@ -246,7 +246,9 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   // follow-up came in.
   const prepare = options.prepare ?? (async (session: Session) => { await attachSkills(session.worktree, [], undefined, { scope: CHOSEN_SCOPE }); });
   try {
-    await prepare(opened);
+    // A stop asked for while the turn is prepared (waiting for a lock, say) is
+    // checked before anything is written, not only before the worker starts.
+    await prepare(opened, () => withStore(where.dataDir, store => store.get(opened.id)?.stopping === opened.turns));
   } catch (error) {
     // Only while this turn still owns the session; a stop or a later turn is left as it is.
     withStore(where.dataDir, store => { if(store.get(opened.id)?.stopping === opened.turns) store.stop(opened.id,opened.turns); else store.cancelTurn(before); });

@@ -230,7 +230,7 @@ function ownedLines(gitDir: string): { [name: string]: string } {
   }
   let data: unknown;
   try { data = JSON.parse(text); } catch { throw new Error(`${ownershipFile(gitDir)} is not valid JSON, so ACP cannot tell which links still need their Git rules`); }
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error(`${ownershipFile(gitDir)} does not hold ACP's claims`);
+  if (typeof data !== 'object' || data === null || Array.isArray(data) || Object.values(data).some(value => typeof value !== 'string')) throw new Error(`${ownershipFile(gitDir)} does not hold ACP's claims`);
   return data as { [name: string]: string };
 }
 
@@ -277,8 +277,19 @@ function gitIgnores(root: string, file: string): boolean {
   }
 }
 
+// One Git lookup for a whole import, made when it takes the repository lock.
+// Every step that changes Git's ignore list uses it, so none runs without the
+// lock; a lookup that failed refuses those steps.
+let importGit: { git: GitDirs | null } | { error: unknown } | undefined;
+
+function gitForImport(root: string): GitDirs | null {
+  if (!importGit) return gitDirs(root);
+  if ('error' in importGit) throw importGit.error;
+  return importGit.git;
+}
+
 function removeOwnedLink(root: string, name: string) {
-  const git = gitDirs(root);
+  const git = gitForImport(root);
   if (!git) return;
   const line = '/.acp/skills/' + name;
   const lines = ownedLines(git.own);
@@ -349,7 +360,9 @@ function takeLock(file: string, shown: string): () => void {
       }
     }
   } finally {
-    fs.rmSync(mine, { force: true });
+    // Once the lock is taken its release must reach the caller, so a scratch
+    // file that cannot be removed is left behind rather than lose the lock.
+    try { fs.rmSync(mine, { force: true }); } catch { /* a stray scratch file only */ }
   }
 }
 
@@ -410,8 +423,14 @@ function install(root: string, name: string, notes: string[], record: Record, en
     try{fs.rmSync(work,{recursive:true,force:true})}catch(error){notes.push(`${name}: installed successfully; staging cleanup remains at ${work}: ${error instanceof Error?error.message:error}`)}
   } catch (error) {
     if (earlier) record.skills[name] = earlier; else delete record.skills[name];
-    if(published)try { saveRecord(root, record); } catch { /* the error below says what failed */ }
+    let recordProblem = '';
+    if (published) {
+      try { saveRecord(root, record); } catch (undo) {
+        recordProblem = `; also ${RECORD} could not be put back (${undo instanceof Error ? undo.message : undo}), so it may not match .acp/skills/${name}: import ${name} again to repair it`;
+      }
+    }
     if (!keepWork) fs.rmSync(work, { recursive: true, force: true });
+    if (recordProblem) throw new Error(`${error instanceof Error ? error.message : error}${recordProblem}`);
     throw error;
   }
 }
@@ -447,7 +466,7 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
     // folders only. ACP records the line only when it added it, so it never
     // later removes a line someone else keeps there.
     const line = `/.acp/skills/${item.name}`;
-    const git = gitDirs(root);
+    const git = gitForImport(root);
     // Every claim is read before Git's list changes, so a claim file that
     // cannot be read stops the import with nothing to take back.
     const mine = git ? ownedLines(git.own)[item.name] === line : false;
@@ -513,7 +532,7 @@ function importSkill(item: FoundItem, root: string, mode: Mode, record: Record, 
 function noteIgnoredCopy(root: string, name: string, notes: string[]) {
   const file = `.acp/skills/${name}/SKILL.md`;
   try {
-    const git = gitDirs(root);
+    const git = gitForImport(root);
     if (!git || !gitIgnores(root, file)) return;
     const line = `/.acp/skills/${name}`;
     const others = claimants(git, name, line);
@@ -636,10 +655,10 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
     releases.push(lockImports(root));
     // A Git lookup that fails here fails again at every step that would change
     // Git's ignore list, and that step refuses; a copy needs neither.
-    let git: GitDirs | null = null;
-    try { git = gitDirs(root); } catch { /* see above */ }
-    if (git) releases.push(lockRepository(git));
+    try { importGit = { git: gitDirs(root) }; } catch (error) { importGit = { error }; }
+    if ('git' in importGit && importGit.git) releases.push(lockRepository(importGit.git));
   } catch (error) {
+    importGit = undefined;
     for (const release of releases.reverse()) release();
     report.refused.push(`Nothing was imported: ${error instanceof Error ? error.message : error}`);
     return report;
@@ -647,6 +666,7 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
   try {
     importLocked(picked, root, options.mode, report);
   } finally {
+    importGit = undefined;
     for (const release of releases.reverse()) release();
   }
   return report;

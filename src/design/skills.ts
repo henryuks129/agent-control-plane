@@ -41,6 +41,13 @@ export type DesignSetting = boolean | string[] | undefined;
 // first; Codex and OpenCode read the second.
 const SKILL_FOLDERS = ['.claude/skills', '.agents/skills'];
 
+/** Where an agent reads skills from, when ACP knows; otherwise undefined. */
+export function skillFoldersOf(agent: string): string[] | undefined {
+  if (agent === 'claude') return ['.claude/skills'];
+  if (agent === 'codex') return ['.agents/skills'];
+  return undefined;
+}
+
 // Left inside each folder ACP creates, so a later run can tell its own copy
 // (safe to refresh) from a skill the project keeps under the same name.
 const MARKER = '.acp-attached';
@@ -190,7 +197,7 @@ export function loadDesignSetting(root: string): DesignSetting {
  * folder: there is nothing of ACP's to withdraw behind a link. Writing new
  * copies through one is refused.
  */
-export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir(), options: { scope?: string; strict?: boolean } = {}): Promise<AttachResult> {
+export async function attachSkills(worktree: string, skills: DesignSkill[], dir = catalogDir(), options: { scope?: string; strict?: boolean; readBy?: string[] } = {}): Promise<AttachResult> {
   const scope = options.scope ?? 'design';
   const attached: string[] = [];
   const skipped: string[] = [];
@@ -209,9 +216,12 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   const owned = (target: string) => { try { return !fs.lstatSync(target).isSymbolicLink() && fs.lstatSync(path.join(target, MARKER)).isFile(); } catch { return false; } };
   const exists = (target: string) => { try { fs.lstatSync(target); return true; } catch { return false; } };
   // Markers from earlier builds carry no scopes; those copies were automatic.
+  // A marker that cannot be read is an error, so its claim is never guessed;
+  // only a readable marker from an earlier build falls back to `design`.
   const markerOf = (target: string): { source?: string; scopes: string[] } => {
+    const text = fs.readFileSync(path.join(target, MARKER), 'utf8');
     try {
-      const data = JSON.parse(fs.readFileSync(path.join(target, MARKER), 'utf8'));
+      const data = JSON.parse(text);
       if (Array.isArray(data?.scopes)) return { source: data.source, scopes: data.scopes.filter((item: unknown): item is string => typeof item === 'string') };
       return { source: data?.source, scopes: [typeof data?.scope === 'string' ? data.scope : 'design'] };
     } catch { return { scopes: ['design'] }; }
@@ -228,6 +238,11 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
   // SKILL.md would leave the agent told to read a skill that is not there.
   const usableProjectSkill = (name: string, targets: string[]) => {
     const mine = targets.filter(ownedByProject);
+    // The agent must find the project's skill where it reads skills.
+    for (const folder of options.readBy ?? []) {
+      const target = targets.find(item => path.dirname(item) === path.join(worktree, folder));
+      if (!target || !ownedByProject(target) || !hasRegularManifest(target)) throw new SkillNotAttached(name, `the agent reads skills from ${folder}, and this repository's own skill of that name is not there`);
+    }
     // None left means the project's folder went away after planning skipped
     // this skill, so nothing would be there for the agent to read.
     if (!mine.length) throw new SkillNotAttached(name, 'the folder of that name in this repository went away while skills were being attached; try again');
@@ -258,7 +273,14 @@ export async function attachSkills(worktree: string, skills: DesignSkill[], dir 
     const check: { files?: Map<string, SkillFile>; problem?: string } = hasRegularManifest(source) ? checkSkill(source) : { problem: 'it has no SKILL.md that is a real file' };
     if (!check.files) {
       if (options.strict) throw new SkillNotAttached(skill.name, check.problem ?? 'it cannot be read');
-      targets.filter(owned).forEach(target => remove.add(target));
+      // Only this caller's claim goes: a copy another caller chose stays.
+      for (const target of targets.filter(owned)) {
+        const { source: from, scopes } = markerOf(target);
+        if (!scopes.includes(scope)) continue;
+        const others = scopes.filter(item => item !== scope);
+        if (others.length) rewrite.set(target, markerText(from, others));
+        else remove.add(target);
+      }
       skipped.push(skill.name);
       continue;
     }
