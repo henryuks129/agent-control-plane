@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { accessFetch } from '../web/src/access.js';
 
-test('expired or restarted browser sessions renew once without replaying accepted writes', async () => {
+test('expired browser sessions on the same instance renew once without replaying accepted writes', async () => {
   const original = globalThis.fetch;
   const calls: string[] = [];
   let protectedCalls = 0;
   globalThis.fetch = async input => {
     calls.push(String(input));
-    if (input === '/api/access') return new Response('{}',{status:200});
+    if (input === '/api/access') return new Response('{}',{status:200,headers:{'x-acp-instance-id':'original'}});
     return new Response('{}',{status:++protectedCalls===1 ? 401 : 200});
   };
   try {
@@ -25,7 +25,7 @@ test('concurrent API and event-stream refusals share one renewal and retry at mo
   let renewals = 0;
   const counts = new Map<string,number>();
   globalThis.fetch = async input => {
-    if (input === '/api/access') {renewals++;await new Promise(resolve=>setTimeout(resolve,10));return new Response('{}',{status:200});}
+    if (input === '/api/access') {renewals++;await new Promise(resolve=>setTimeout(resolve,10));return new Response('{}',{status:200,headers:{'x-acp-instance-id':'original'}});}
     const route = String(input);counts.set(route,(counts.get(route)??0)+1);
     return new Response('{}',{status:401});
   };
@@ -47,4 +47,22 @@ test('non-auth failures and non-reusable request bodies are not replayed', async
     assert.equal((await accessFetch('/api/app/attachments',{method:'POST',body:new Blob(['sample'])})).status,401);
     assert.equal(calls,2);
   } finally {globalThis.fetch=original;}
+});
+
+test('a successor instance cannot receive a replayed browser write', async () => {
+  const original = globalThis.fetch;
+  let instance = 'original';
+  let writes = 0;
+  globalThis.fetch = async input => {
+    if (input === '/api/access') return new Response('{}',{headers:{'x-acp-instance-id':instance}});
+    if (input === '/read') return new Response('{}',{status:401});
+    writes++;
+    return new Response('{}',{status:401});
+  };
+  try {
+    await accessFetch('/read');
+    instance = 'successor';
+    assert.equal((await accessFetch('/write',{method:'POST',body:'{}'})).status,401);
+    assert.equal(writes,1);
+  } finally { globalThis.fetch = original; }
 });
