@@ -1,3 +1,6 @@
+import openCodeLogo from '../marks/opencode-light.svg?inline';
+import codexLogo from '../marks/openai-mark.svg?inline';
+import claudeLogo from '../marks/claude-mark.svg?inline';
 // Small pieces shared by every page, ported from the app design's markup.
 import type { ReactNode } from 'react';
 import { MARK, WORD } from '../brand';
