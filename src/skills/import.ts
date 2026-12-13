@@ -235,7 +235,12 @@ function importCommand(item: FoundItem, root: string, record: Record, report: Im
   report.imported.push(item.id);
 }
 
-function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, report: ImportReport) {
+function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, fromPlugins: { [name: string]: CleanServer }, report: ImportReport) {
+  // One name means one server: a plugin's server with this name was imported on this computer.
+  if (fromPlugins[item.name]) {
+    report.refused.push(`${item.id}: a server called ${item.name} was already imported from a plugin (${fromPlugins[item.name].from}).`);
+    return;
+  }
   const existing = servers[item.name];
   if (existing && existing.from !== item.from) {
     report.refused.push(`${item.id}: .acp/mcp.json already has a server called ${item.name} (from ${existing.from}). Remove it there first to replace it.`);
@@ -308,7 +313,7 @@ export function importItems(scan: Scan, picks: string[], options: { root: string
   let pluginParts = 0;
 
   for (const item of picked) {
-    if (item.kind === 'mcp' && !item.plugin) { importServer(item, servers, report); continue; }
+    if (item.kind === 'mcp' && !item.plugin) { importServer(item, servers, plugins.servers, report); continue; }
     if (item.kind !== 'mcp' && !SAFE_NAME.test(item.name)) {
       report.refused.push(`${item.id}: the name cannot be used as a folder name.`);
       continue;

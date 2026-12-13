@@ -655,3 +655,83 @@ test('a hook that was not imported cannot be turned on, and the command says how
   assert.equal(ok.exitCode, 0, ok.output);
   assert.equal(runImportCommand(['--disable-hook', 'helper-PreToolUse-1'], { home, root }).exitCode, 0);
 });
+
+// ---- Review findings on plugin import ----
+
+test('plugin parts imported from a folder inside the repository are still kept out of Git', () => {
+  const { home, root } = fixture();
+  const nested = path.join(root, 'app');
+  fs.mkdirSync(nested);
+  const report = importItems(scanAgents({ home, root: nested }), ['claude:mcp:notes', 'claude:agent:reviewer'], { root: nested, mode: 'copy' });
+  assert.equal(report.imported.length, 2, report.refused.join('\n'));
+  assert.ok(ignoredByGit(root, 'app/.acp/local/plugins.json'));
+  assert.ok(ignoredByGit(root, 'app/.claude/agents/reviewer.md'));
+});
+
+test('a shared MCP server and a plugin server never share a name, whichever comes first', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), '.mcp.json'), JSON.stringify({ mcpServers: { zai: { command: 'node', args: ['x.js'] } } }));
+  let report = importItems(scanAgents({ home, root }), ['claude:mcp:zai'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['claude:mcp:zai'], report.refused.join('\n'));
+  report = importItems(scanAgents({ home, root }), ['codex:mcp:zai'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /zai.*plugin/);
+  assert.equal(loadMcp(root).zai, undefined);
+});
+
+test('the plugin record is not written through a linked folder', () => {
+  const { home, root } = fixture();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-outside-'));
+  write(path.join(outside, 'plugins.json'), 'theirs\n');
+  fs.mkdirSync(path.join(root, '.acp'), { recursive: true });
+  fs.symlinkSync(outside, path.join(root, '.acp/local'));
+  const report = importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /link/);
+  assert.equal(fs.readFileSync(path.join(outside, 'plugins.json'), 'utf8'), 'theirs\n');
+});
+
+test('a script named with the plugin folder quoted on its own is still checked, and an unreadable form is refused', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ hooks: [{ type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}"/scripts/check.sh' }, { type: 'command', command: 'cd "$CLAUDE_PLUGIN_ROOT" && ./scripts/check.sh' }] }],
+  } }));
+  const report = importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1', 'claude:hook:helper-PreToolUse-2'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['claude:hook:helper-PreToolUse-1'], report.refused.join('\n'));
+  assert.deepEqual(loadPluginRecord(root).hooks['helper-PreToolUse-1'].scripts.map(script => script.path), ['scripts/check.sh']);
+  assert.match(report.refused.join('\n'), /helper-PreToolUse-2.*cannot check/);
+});
+
+test('a hook is not turned on into a settings file Git already tracks', () => {
+  const { home, root } = fixture();
+  write(path.join(root, '.claude/settings.local.json'), '{}\n');
+  execFileSync('git', ['add', '.claude/settings.local.json'], { cwd: root });
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  const on = enableHook(root, 'helper-PreToolUse-1');
+  assert.equal(on.ok, false);
+  assert.match(on.message, /tracked by Git/);
+  assert.equal(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'), '{}\n');
+});
+
+test('turning off one of two hooks with the same command leaves the other on', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo same' }] }, { matcher: 'Edit', hooks: [{ type: 'command', command: 'echo same' }] }],
+  } }));
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1', 'claude:hook:helper-PreToolUse-2'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  assert.equal(enableHook(root, 'helper-PreToolUse-2').ok, true);
+  assert.equal(disableHook(root, 'helper-PreToolUse-1').ok, true);
+  const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
+  assert.deepEqual(settings.hooks.PreToolUse.map((group: { matcher: string }) => group.matcher), ['Edit']);
+  assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-2'].enabled, true);
+});
+
+test('a plugin subagent with a secret in its description is not listed, and the list never shows it', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), 'agents/leaky-agent.md'), `---\ndescription: Use ${FAKE_KEY}\n---\nBody.\n`);
+  const found = scanAgents({ home, root });
+  assert.equal(found.items.some(item => item.id === 'claude:agent:leaky-agent'), false);
+  assert.match(found.cannotMove.map(entry => entry.reason).join('\n'), /leaky-agent.*secret/);
+  assert.doesNotMatch(runImportCommand([], { home, root }).output, /sk-a/);
+});

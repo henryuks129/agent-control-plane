@@ -72,7 +72,7 @@ function previewLine(item: FoundItem, mode: Mode): string {
   if (item.kind === 'agent') return `  ${item.id} -> .claude/agents/${item.name}.md (Claude Code only; this computer only, kept out of Git)`;
   if (item.kind === 'hook') {
     // The command is shown in full: it is what Claude Code would run once the hook is turned on.
-    const scripts = hookScripts(item.hook!.command);
+    const { scripts } = hookScripts(item.hook!.command);
     return [
       `  ${item.id} -> recorded in .acp/local/plugins.json, off (Claude Code only)`,
       `    runs on: ${item.hook!.event}${item.hook!.matcher ? ` (${item.hook!.matcher})` : ''}`,

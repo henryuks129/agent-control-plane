@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
-import { excludeFromGit } from './git.js';
+import { excludeFromGit, trackedByGit } from './git.js';
 import { serverForImport, type CleanServer } from './mcp.js';
 import type { FoundItem } from './scan.js';
 
@@ -80,6 +80,8 @@ function writeWhole(file: string, text: string) {
 }
 
 export function savePluginRecord(root: string, record: PluginRecord) {
+  const problem = cannotWrite(root, RECORD);
+  if (problem) throw new Error(problem);
   // A project need not ignore `.acp/local/` itself, so the record is kept
   // out of Git here, before it is written: it holds paths in the home folder.
   excludeFromGit(root, `/${RECORD}`);
@@ -102,6 +104,14 @@ function linkOnTheWay(root: string, relative: string): string | undefined {
   return undefined;
 }
 
+/** Why ACP must not write a project file it keeps on this computer, if it must not. */
+function cannotWrite(root: string, relative: string): string | undefined {
+  const link = linkOnTheWay(root, relative);
+  if (link) return `${link} is a link, so ACP will not write through it`;
+  if (trackedByGit(root, relative)) return `${relative} is tracked by Git, so what ACP writes there would be committed. Take it out of Git (git rm --cached ${relative}) to keep it on this computer`;
+  return undefined;
+}
+
 /** A regular file read whole, or why it cannot be. */
 function readFile(file: string, limit: number): { bytes?: Buffer; problem?: string } {
   let stat: fs.Stats;
@@ -111,10 +121,21 @@ function readFile(file: string, limit: number): { bytes?: Buffer; problem?: stri
   return { bytes: fs.readFileSync(file) };
 }
 
-/** The plugin files a hook command names through `${CLAUDE_PLUGIN_ROOT}`. */
-export function hookScripts(command: string): string[] {
-  const found = [...command.matchAll(/\$\{?CLAUDE_PLUGIN_ROOT\}?\/([^\s"'`;|&<>()]+)/g)].map(match => match[1]);
-  return [...new Set(found)];
+// The plugin folder followed by a path: `${CLAUDE_PLUGIN_ROOT}/x`,
+// `$CLAUDE_PLUGIN_ROOT/x`, and with the folder quoted on its own, `"${CLAUDE_PLUGIN_ROOT}"/x`.
+const SCRIPT_REFERENCE = /(["']?)\$(\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)\1\/([^\s"'`;|&<>()$]+)/g;
+const ANY_REFERENCE = /\$(?:\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)/g;
+
+/**
+ * The plugin files a hook command names through `${CLAUDE_PLUGIN_ROOT}`.
+ * `unreadable` is set when the command uses the plugin folder in a way that
+ * cannot be read as a file (`cd "$CLAUDE_PLUGIN_ROOT" && ./run.sh`): what it
+ * runs could then change without ACP noticing, so such a hook is refused.
+ */
+export function hookScripts(command: string): { scripts: string[]; unreadable: boolean } {
+  const found = [...command.matchAll(SCRIPT_REFERENCE)].map(match => match[3]);
+  const mentions = [...command.matchAll(ANY_REFERENCE)].length;
+  return { scripts: [...new Set(found)], unreadable: mentions > found.length };
 }
 
 /** Each script a hook runs, checked and hashed, or the reason it cannot come in. */
@@ -160,8 +181,8 @@ function importServer(item: FoundItem, record: PluginRecord, shared: { [name: st
 function importAgent(item: FoundItem, root: string, record: PluginRecord, report: ImportReport): boolean {
   const relative = `.claude/agents/${item.name}.md`;
   const dest = path.join(root, relative);
-  const link = linkOnTheWay(root, relative);
-  if (link) { report.refused.push(`${item.id}: ${link} is a link, so ACP will not write through it.`); return false; }
+  const problem = cannotWrite(root, relative);
+  if (problem) { report.refused.push(`${item.id}: ${problem}.`); return false; }
   // A subagent the project keeps itself is never replaced; only ACP's own copy is.
   if (fs.existsSync(dest) && !record.agents[item.name]) {
     report.refused.push(`${item.id}: ${relative} already exists and was not imported by ACP. It was left as it is.`);
@@ -189,7 +210,9 @@ function importHook(item: FoundItem, record: PluginRecord, report: ImportReport)
   }
   const kinds = findSecrets(hook.command);
   if (kinds.length) { report.refused.push(`${item.id}: its command looks like it contains a secret (${kinds.join(', ')}). Not imported.`); return false; }
-  const checked = checkScripts(item.plugin!.dir, hookScripts(hook.command));
+  const named = hookScripts(hook.command);
+  if (named.unreadable) { report.refused.push(`${item.id}: its command uses the plugin folder in a way ACP cannot check, so a plugin update could change what it runs unseen. Not imported.`); return false; }
+  const checked = checkScripts(item.plugin!.dir, named.scripts);
   if (!checked.scripts) { report.refused.push(`${item.id}: ${checked.problem}. Not imported.`); return false; }
   record.hooks[item.name] = {
     id: item.id, from: item.from, plugin: item.plugin!.name, pluginRoot: item.plugin!.dir,
@@ -202,6 +225,9 @@ function importHook(item: FoundItem, record: PluginRecord, report: ImportReport)
 
 /** Imports one plugin part into `record`. Returns whether it came in. */
 export function importPluginPart(item: FoundItem, root: string, record: PluginRecord, shared: { [name: string]: CleanServer }, report: ImportReport): boolean {
+  // Checked before anything is written, so a refused record leaves nothing behind.
+  const problem = cannotWrite(root, RECORD);
+  if (problem) { report.refused.push(`${item.id}: ${problem}.`); return false; }
   const done = item.kind === 'mcp' ? importServer(item, record, shared, report)
     : item.kind === 'agent' ? importAgent(item, root, record, report)
       : item.kind === 'hook' ? importHook(item, record, report)
@@ -220,8 +246,8 @@ function findHook(record: PluginRecord, pick: string): [string, HookRecord] | un
 }
 
 function readSettings(root: string): { settings?: Record<string, unknown>; problem?: string } {
-  const link = linkOnTheWay(root, SETTINGS);
-  if (link) return { problem: `${link} is a link, so ACP will not write through it` };
+  const blocked = cannotWrite(root, SETTINGS) ?? cannotWrite(root, RECORD);
+  if (blocked) return { problem: blocked };
   const file = path.join(root, SETTINGS);
   if (!fs.existsSync(file)) return { settings: {} };
   try {
@@ -288,10 +314,15 @@ export function disableHook(root: string, pick: string): HookResult {
   if (!settings) return { ok: false, message: `${name} was not turned off: ${problem}. Remove it from ${SETTINGS} by hand.` };
   const hooks = isObject(settings.hooks) ? settings.hooks : {};
   const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
-  // Only the entry ACP wrote goes; anything the person added stays.
+  // Only the one entry ACP wrote for this hook goes: the same command can be
+  // on for another matcher, and anything the person added stays.
+  let removed = false;
   const kept = groups.map(group => {
-    if (!isObject(group) || !Array.isArray(group.hooks)) return group;
-    return { ...group, hooks: group.hooks.filter(entry => !(isObject(entry) && entry.command === hook.enabledCommand)) };
+    if (removed || !isObject(group) || !Array.isArray(group.hooks) || (group.matcher || undefined) !== hook.matcher) return group;
+    const at = group.hooks.findIndex(entry => isObject(entry) && entry.command === hook.enabledCommand);
+    if (at < 0) return group;
+    removed = true;
+    return { ...group, hooks: group.hooks.filter((_entry, i) => i !== at) };
   }).filter(group => !isObject(group) || !Array.isArray(group.hooks) || group.hooks.length > 0);
   if (kept.length) hooks[hook.event] = kept;
   else delete hooks[hook.event];

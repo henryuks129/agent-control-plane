@@ -253,7 +253,10 @@ function pluginParts(s: Scanner, name: string, dir: string, left: string[]) {
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     const file = path.join(agents, entry.name);
     const meta = frontMatter(s.read(file) ?? '');
-    s.add({ agent: 'claude', kind: 'agent', name: entry.name.slice(0, -3), from: `${from} (${s.shown(agents)})`, summary: meta.field('description') || firstLine(meta.body), path: file, plugin });
+    const summary = meta.field('description') || firstLine(meta.body);
+    // The list prints the summary, so one holding a secret is not listed at all.
+    if (findSecrets(summary).length) { left.push(`subagent ${entry.name.slice(0, -3)}, whose description looks like it holds a secret`); continue; }
+    s.add({ agent: 'claude', kind: 'agent', name: entry.name.slice(0, -3), from: `${from} (${s.shown(agents)})`, summary, path: file, plugin });
   }
 
   const hooksFile = path.join(dir, 'hooks/hooks.json');
@@ -269,7 +272,7 @@ function pluginParts(s: Scanner, name: string, dir: string, left: string[]) {
           continue;
         }
         // The list prints the command in full, so one holding a secret is not listed at all.
-        if (findSecrets(hook.command).length) { left.push(`a hook on ${event} whose command looks like it holds a secret`); continue; }
+        if (findSecrets(`${matcher ?? ''} ${hook.command}`).length) { left.push(`a hook on ${event} whose command looks like it holds a secret`); continue; }
         n++;
         const found: PluginHook = { event, matcher, command: hook.command, timeout: typeof hook.timeout === 'number' ? hook.timeout : undefined };
         s.add({ agent: 'claude', kind: 'hook', name: `${name}-${event}-${n}`, from: `${from} (${s.shown(hooksFile)})`, summary: `${event}${matcher ? ` (${matcher})` : ''}: ${hook.command}`, plugin, hook: found });

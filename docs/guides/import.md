@@ -39,7 +39,11 @@ computer: `.acp/local/plugins.json`, the copied subagents and
 `.acp/knowledge.md`. Import them again on each computer that has the plugin.
 
 ACP never replaces a subagent in `.claude/agents/` that it did not put
-there, and refuses one whose text looks like it holds a secret.
+there, and refuses one whose text looks like it holds a secret. It never
+writes these files through a linked folder, nor into one Git already
+tracks: an exclude rule does not hide a tracked file, so ACP asks you to
+take it out of Git first (`git rm --cached <file>`). A name that one MCP
+server already has, shared or from a plugin, is refused for the other.
 
 ## Plugin hooks are off until you turn them on
 
@@ -61,8 +65,12 @@ timeout carry over; other hook options do not.
 `acp import --disable-hook <name>` takes out only the entry ACP added.
 
 A hook is refused on import when its command or any plugin file it runs
-looks like it holds a secret, when a file it names is missing, or when a
-name leads outside the plugin folder. A hook that is on cannot be imported
+looks like it holds a secret, when a file it names is missing, when a name
+leads outside the plugin folder, or when the command uses the plugin folder
+in a way ACP cannot read as a file (`cd "$CLAUDE_PLUGIN_ROOT" && ./run.sh`),
+because a plugin update could then change what it runs unseen. ACP reads
+`${CLAUDE_PLUGIN_ROOT}/x`, `$CLAUDE_PLUGIN_ROOT/x` and
+`"${CLAUDE_PLUGIN_ROOT}"/x`. A hook that is on cannot be imported
 again until it is turned off. If the plugin is also turned on in Claude Code,
 its own copy of the hook runs there as well.
 
