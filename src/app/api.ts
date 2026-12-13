@@ -58,7 +58,7 @@ import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js'
 import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
-import { loadMcp, loadRecord } from '../skills/import.js';
+import { loadAllMcp, loadRecord } from '../skills/import.js';
 import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
@@ -431,7 +431,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         summary: skill.summary,
         source: skill.repository !== 'this project' ? 'built in' : record.skills[skill.name]?.from ?? 'this project',
       })),
-      mcp: Object.entries(loadMcp(root)).map(([name, server]) => ({ name, from: server.from, transport: server.transport })),
+      mcp: Object.entries(loadAllMcp(root)).map(([name, server]) => ({ name, from: server.from, transport: server.transport })),
     };
   }
 

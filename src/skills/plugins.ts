@@ -1,0 +1,305 @@
+// The parts of an installed Claude Code plugin that `acp import` brings in
+// besides its skills and commands:
+//
+//   MCP servers  ->  .acp/local/plugins.json   (secret values removed)
+//   subagents    ->  .claude/agents/<name>.md  (Claude Code reads them there)
+//   hooks        ->  .acp/local/plugins.json   (recorded off)
+//
+// A plugin is installed on one computer, and its servers and hooks run files
+// from its folder there, so everything here is this computer only: the
+// record, the subagent copies and Claude Code's local settings are all added
+// to Git's exclude list.
+//
+// A hook runs a shell command on a Claude Code event without asking. Turning
+// one on without the person would break ACP's promise that nothing changes
+// until they approve, so an import only records it. It runs only after
+// `acp import --enable-hook <name>`, and only if the scripts it runs are still
+// the ones that were checked when it was imported.
+
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { findSecrets } from '../memory/agents-file.js';
+import { excludeFromGit } from './git.js';
+import { serverForImport, type CleanServer } from './mcp.js';
+import type { FoundItem } from './scan.js';
+
+const RECORD = '.acp/local/plugins.json';
+const SETTINGS = '.claude/settings.local.json';
+// A subagent is one Markdown file and a hook script a small helper; past
+// these sizes the file is refused rather than held in memory.
+const MAX_AGENT_BYTES = 1024 * 1024;
+const MAX_SCRIPT_BYTES = 4 * 1024 * 1024;
+
+export interface HookRecord {
+  id: string;
+  from: string;
+  plugin: string;
+  /** The plugin's folder, which `${CLAUDE_PLUGIN_ROOT}` stands for. */
+  pluginRoot: string;
+  event: string;
+  matcher?: string;
+  /** Exactly as the plugin wrote it. */
+  command: string;
+  timeout?: number;
+  /** The plugin files the command runs, relative to its folder, as checked on import. */
+  scripts: Array<{ path: string; sha256: string }>;
+  enabled: boolean;
+  /** While on: the command as written into Claude Code's settings, to find it again. */
+  enabledCommand?: string;
+}
+
+export interface PluginRecord {
+  servers: { [name: string]: CleanServer };
+  agents: { [name: string]: { id: string; from: string; summary: string; sha256: string } };
+  hooks: { [name: string]: HookRecord };
+}
+
+interface ImportReport { imported: string[]; refused: string[]; notes: string[] }
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+export function loadPluginRecord(root: string): PluginRecord {
+  let data: unknown = {};
+  try { data = JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8')); } catch { /* none yet */ }
+  const part = (key: string) => (isObject(data) && isObject(data[key]) ? data[key] : {});
+  return { servers: part('servers'), agents: part('agents'), hooks: part('hooks') } as PluginRecord;
+}
+
+/** Writes a file as one step, so a failed write never leaves it cut short. */
+function writeWhole(file: string, text: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const staged = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(staged, text);
+    fs.renameSync(staged, file);
+  } finally {
+    fs.rmSync(staged, { force: true });
+  }
+}
+
+export function savePluginRecord(root: string, record: PluginRecord) {
+  // A project need not ignore `.acp/local/` itself, so the record is kept
+  // out of Git here, before it is written: it holds paths in the home folder.
+  excludeFromGit(root, `/${RECORD}`);
+  writeWhole(path.join(root, RECORD), `${JSON.stringify({
+    about: 'Parts of Claude Code plugins brought in with acp import. They use files in the plugin folders on this computer, so this file stays here and out of Git. Hooks are off until acp import --enable-hook <name>.',
+    ...record,
+  }, null, 2)}\n`);
+}
+
+/**
+ * Whether a folder on the way to a file ACP writes in the project is a link.
+ * A link there could send the write anywhere on the person's computer.
+ */
+function linkOnTheWay(root: string, relative: string): string | undefined {
+  const parts = relative.split('/').slice(0, -1);
+  for (let i = 1; i <= parts.length; i++) {
+    const step = parts.slice(0, i).join('/');
+    try { if (fs.lstatSync(path.join(root, step)).isSymbolicLink()) return step; } catch { return undefined; }
+  }
+  return undefined;
+}
+
+/** A regular file read whole, or why it cannot be. */
+function readFile(file: string, limit: number): { bytes?: Buffer; problem?: string } {
+  let stat: fs.Stats;
+  try { stat = fs.lstatSync(file); } catch { return { problem: 'is not there' }; }
+  if (!stat.isFile()) return { problem: 'is not a plain file' };
+  if (stat.size > limit) return { problem: `is larger than ${limit / 1024 / 1024} MB` };
+  return { bytes: fs.readFileSync(file) };
+}
+
+/** The plugin files a hook command names through `${CLAUDE_PLUGIN_ROOT}`. */
+export function hookScripts(command: string): string[] {
+  const found = [...command.matchAll(/\$\{?CLAUDE_PLUGIN_ROOT\}?\/([^\s"'`;|&<>()]+)/g)].map(match => match[1]);
+  return [...new Set(found)];
+}
+
+/** Each script a hook runs, checked and hashed, or the reason it cannot come in. */
+function checkScripts(dir: string, scripts: string[]): { scripts?: HookRecord['scripts']; problem?: string } {
+  const checked: HookRecord['scripts'] = [];
+  let realDir: string;
+  try { realDir = fs.realpathSync(dir); } catch { return { problem: 'the plugin folder is not on this computer' }; }
+  for (const script of scripts) {
+    const file = path.resolve(dir, script);
+    let real = '';
+    try { real = fs.realpathSync(file); } catch { /* reported below as not there */ }
+    // `..` or a link could lead outside the plugin, to a file no one checked.
+    if (real && !real.startsWith(realDir + path.sep)) return { problem: `its script ${script} leads outside the plugin folder` };
+    const read = readFile(file, MAX_SCRIPT_BYTES);
+    if (!read.bytes) return { problem: `its script ${script} ${read.problem === 'is not there' ? 'is not in the plugin folder' : read.problem}` };
+    const kinds = read.bytes.subarray(0, 8000).includes(0) ? [] : findSecrets(read.bytes.toString('utf8'));
+    if (kinds.length) return { problem: `its script ${script} looks like it contains a secret (${kinds.join(', ')})` };
+    checked.push({ path: script, sha256: sha256(read.bytes) });
+  }
+  return { scripts: checked };
+}
+
+const where = (hook: Pick<HookRecord, 'event' | 'matcher'>) => `${hook.event}${hook.matcher ? ` (${hook.matcher})` : ''}`;
+
+function importServer(item: FoundItem, record: PluginRecord, shared: { [name: string]: CleanServer }, report: ImportReport): boolean {
+  if (shared[item.name]) {
+    report.refused.push(`${item.id}: .acp/mcp.json already has a server called ${item.name}. Remove it there first to bring this one in.`);
+    return false;
+  }
+  const existing = record.servers[item.name];
+  if (existing && existing.from !== item.from) {
+    report.refused.push(`${item.id}: a server called ${item.name} was already imported from ${existing.from}.`);
+    return false;
+  }
+  const { server, refused, notes } = serverForImport(item.server!, item.from, item.name);
+  if (!server) { report.refused.push(`${item.id}: ${refused}`); return false; }
+  server.local = `this computer only: it comes from the plugin ${item.plugin!.name} installed here`;
+  record.servers[item.name] = server;
+  report.notes.push(...notes, `${item.name}: ${server.local}, so it is kept in ${RECORD}, out of Git.`);
+  return true;
+}
+
+function importAgent(item: FoundItem, root: string, record: PluginRecord, report: ImportReport): boolean {
+  const relative = `.claude/agents/${item.name}.md`;
+  const dest = path.join(root, relative);
+  const link = linkOnTheWay(root, relative);
+  if (link) { report.refused.push(`${item.id}: ${link} is a link, so ACP will not write through it.`); return false; }
+  // A subagent the project keeps itself is never replaced; only ACP's own copy is.
+  if (fs.existsSync(dest) && !record.agents[item.name]) {
+    report.refused.push(`${item.id}: ${relative} already exists and was not imported by ACP. It was left as it is.`);
+    return false;
+  }
+  const read = readFile(item.path!, MAX_AGENT_BYTES);
+  if (!read.bytes) { report.refused.push(`${item.id}: the file ${read.problem}.`); return false; }
+  const kinds = findSecrets(read.bytes.toString('utf8'));
+  if (kinds.length) { report.refused.push(`${item.id}: looks like it contains a secret (${kinds.join(', ')}). Not imported.`); return false; }
+  // Kept out of Git before it is written, so it is never visible there.
+  excludeFromGit(root, `/${relative}`);
+  writeWhole(dest, read.bytes.toString('utf8'));
+  record.agents[item.name] = { id: item.id, from: item.from, summary: item.summary, sha256: sha256(read.bytes) };
+  // Codex has no subagent format, and turning one into a skill would make a
+  // role description read as a how-to; it is listed as Claude Code only.
+  report.notes.push(`${item.name}: copied to ${relative} for Claude Code only; Codex and OpenCode do not read it. It is this computer only and kept out of Git.`);
+  return true;
+}
+
+function importHook(item: FoundItem, record: PluginRecord, report: ImportReport): boolean {
+  const hook = item.hook!;
+  if (record.hooks[item.name]?.enabled) {
+    report.refused.push(`${item.id}: it is on. Turn it off first with acp import --disable-hook ${item.name}, then import it again.`);
+    return false;
+  }
+  const kinds = findSecrets(hook.command);
+  if (kinds.length) { report.refused.push(`${item.id}: its command looks like it contains a secret (${kinds.join(', ')}). Not imported.`); return false; }
+  const checked = checkScripts(item.plugin!.dir, hookScripts(hook.command));
+  if (!checked.scripts) { report.refused.push(`${item.id}: ${checked.problem}. Not imported.`); return false; }
+  record.hooks[item.name] = {
+    id: item.id, from: item.from, plugin: item.plugin!.name, pluginRoot: item.plugin!.dir,
+    event: hook.event, matcher: hook.matcher, command: hook.command, timeout: hook.timeout,
+    scripts: checked.scripts, enabled: false,
+  };
+  report.notes.push(`${item.name}: recorded off. It runs on ${where(hook)} in Claude Code only after you run: acp import --enable-hook ${item.name}`);
+  return true;
+}
+
+/** Imports one plugin part into `record`. Returns whether it came in. */
+export function importPluginPart(item: FoundItem, root: string, record: PluginRecord, shared: { [name: string]: CleanServer }, report: ImportReport): boolean {
+  const done = item.kind === 'mcp' ? importServer(item, record, shared, report)
+    : item.kind === 'agent' ? importAgent(item, root, record, report)
+      : item.kind === 'hook' ? importHook(item, record, report)
+        : false;
+  if (done) report.imported.push(item.id);
+  return done;
+}
+
+// ---- Turning a hook on and off ----
+
+export interface HookResult { ok: boolean; message: string }
+
+function findHook(record: PluginRecord, pick: string): [string, HookRecord] | undefined {
+  if (Object.hasOwn(record.hooks, pick)) return [pick, record.hooks[pick]];
+  return Object.entries(record.hooks).find(([, hook]) => hook.id === pick);
+}
+
+function readSettings(root: string): { settings?: Record<string, unknown>; problem?: string } {
+  const link = linkOnTheWay(root, SETTINGS);
+  if (link) return { problem: `${link} is a link, so ACP will not write through it` };
+  const file = path.join(root, SETTINGS);
+  if (!fs.existsSync(file)) return { settings: {} };
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return isObject(data) ? { settings: data } : { problem: `${SETTINGS} is not a JSON object` };
+  } catch (error) {
+    // Rewriting a file ACP cannot read would lose what the person put there.
+    return { problem: `${SETTINGS} could not be read (${error instanceof Error ? error.message : error})` };
+  }
+}
+
+const shellQuote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+export function enableHook(root: string, pick: string): HookResult {
+  const record = loadPluginRecord(root);
+  const found = findHook(record, pick);
+  if (!found) return { ok: false, message: `${pick} was not imported. Import it first: acp import ${pick} --yes` };
+  const [name, hook] = found;
+  if (hook.enabled) return { ok: true, message: `${name} is already on.` };
+  // The scripts must be the ones that were checked: a plugin update could
+  // have changed what the hook runs after the person looked at it.
+  const now = checkScripts(hook.pluginRoot, hook.scripts.map(script => script.path));
+  if (!now.scripts) return { ok: false, message: `${name} was not turned on: ${now.problem}.` };
+  const changed = hook.scripts.filter((script, i) => now.scripts![i].sha256 !== script.sha256).map(script => script.path);
+  if (changed.length) return { ok: false, message: `${name} was not turned on: ${changed.join(', ')} changed since it was imported. Import it again to review the new version.` };
+
+  const { settings, problem } = readSettings(root);
+  if (!settings) return { ok: false, message: `${name} was not turned on: ${problem}.` };
+  // Outside its plugin, Claude Code does not set CLAUDE_PLUGIN_ROOT, so the
+  // command sets it first and is otherwise exactly as recorded.
+  const command = `CLAUDE_PLUGIN_ROOT=${shellQuote(hook.pluginRoot)}; export CLAUDE_PLUGIN_ROOT; ${hook.command}`;
+  const hooks = isObject(settings.hooks) ? settings.hooks : {};
+  const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
+  const entry: Record<string, unknown> = { type: 'command', command };
+  if (hook.timeout !== undefined) entry.timeout = hook.timeout;
+  groups.push({ ...(hook.matcher ? { matcher: hook.matcher } : {}), hooks: [entry] });
+  hooks[hook.event] = groups;
+  settings.hooks = hooks;
+  // Claude Code keeps this file on this computer; ACP makes sure Git does too.
+  excludeFromGit(root, `/${SETTINGS}`);
+  writeWhole(path.join(root, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
+  record.hooks[name] = { ...hook, enabled: true, enabledCommand: command };
+  savePluginRecord(root, record);
+  return {
+    ok: true,
+    message: [
+      `Turned on ${name}. Claude Code will run this command on ${where(hook)} in this project, without asking:`,
+      `  ${command}`,
+      ...(hook.scripts.length ? [`It runs these files from the plugin ${hook.plugin}: ${hook.scripts.map(script => script.path).join(', ')}`] : []),
+      `Written to ${SETTINGS}, which stays on this computer.`,
+      `If the plugin ${hook.plugin} is also turned on in Claude Code, its own copy of this hook runs there as well.`,
+      `To turn it off: acp import --disable-hook ${name}`,
+    ].join('\n'),
+  };
+}
+
+export function disableHook(root: string, pick: string): HookResult {
+  const record = loadPluginRecord(root);
+  const found = findHook(record, pick);
+  if (!found) return { ok: false, message: `${pick} was not imported, so there is nothing to turn off.` };
+  const [name, hook] = found;
+  if (!hook.enabled) return { ok: true, message: `${name} is already off.` };
+  const { settings, problem } = readSettings(root);
+  if (!settings) return { ok: false, message: `${name} was not turned off: ${problem}. Remove it from ${SETTINGS} by hand.` };
+  const hooks = isObject(settings.hooks) ? settings.hooks : {};
+  const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
+  // Only the entry ACP wrote goes; anything the person added stays.
+  const kept = groups.map(group => {
+    if (!isObject(group) || !Array.isArray(group.hooks)) return group;
+    return { ...group, hooks: group.hooks.filter(entry => !(isObject(entry) && entry.command === hook.enabledCommand)) };
+  }).filter(group => !isObject(group) || !Array.isArray(group.hooks) || group.hooks.length > 0);
+  if (kept.length) hooks[hook.event] = kept;
+  else delete hooks[hook.event];
+  if (Object.keys(hooks).length) settings.hooks = hooks;
+  else delete settings.hooks;
+  writeWhole(path.join(root, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
+  const { enabledCommand: _dropped, ...off } = hook;
+  record.hooks[name] = { ...off, enabled: false };
+  savePluginRecord(root, record);
+  return { ok: true, message: `Turned off ${name}. It stays recorded; turn it on again with acp import --enable-hook ${name}` };
+}
