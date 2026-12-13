@@ -49,7 +49,7 @@ test('the page loads only its own scripts and Google Fonts', () => {
 });
 
 test('the landing page embeds the current app preview without enabling server access', () => {
-  const frame = html.match(/<iframe[^>]+>/)?.[0] ?? '';
+  const frame = html.match(/<iframe[\s\S]*?<\/iframe>/)?.[0] ?? '';
   assert.match(frame, /sandbox="allow-scripts"/);
   assert.match(frame, /title="ACP sample workspace"/);
   assert.match(frame, /srcdoc=/);
