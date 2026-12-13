@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { navigation, permissionAllowed, authorizeDesktopRequest } from '../desktop/src/core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance } from '../desktop/src/core/policy.js';
 import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
 import { freePort, waitForHealth } from '../desktop/src/core/server.js';
 import { serverEnvironment, serverLaunch, serverBootstrap } from '../desktop/src/core/server.js';
@@ -262,6 +262,14 @@ test('desktop authentication is restricted to its own window and current server 
  assert.equal(authorizeDesktopRequest(ORIGIN+'/api/access',undefined,7,7),false);
  assert.equal(authorizeDesktopRequest(ORIGIN+'/api/access',ORIGIN,7,undefined),false);
  assert.equal(authorizeDesktopRequest('http://user:secret@127.0.0.1:51234/api/access',ORIGIN,7,7),false);
+});
+
+test('a page is shown only when the server that started for this launch answered it',()=>{
+ assert.equal(answeredByInstance({'X-Acp-Instance':['ours']},'ours'),true);
+ assert.equal(answeredByInstance({'x-acp-instance':['someone-else']},'ours'),false);
+ assert.equal(answeredByInstance({'content-type':['text/html']},'ours'),false);
+ assert.equal(answeredByInstance(undefined,'ours'),false);
+ assert.equal(answeredByInstance({'x-acp-instance':['ours','ours']},'ours'),false,'one answer names one instance');
 });
 
 test('the utility bootstrap restores empty variables without carrying credential values',()=>{

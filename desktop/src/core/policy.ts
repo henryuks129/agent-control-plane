@@ -28,3 +28,14 @@ export function permissionAllowed(_permission: string): boolean {
 export function authorizeDesktopRequest(target: string, origin: string | undefined, sender: number | undefined, window: number | undefined): boolean {
  return Boolean(origin && window !== undefined && sender === window && navigation(target, origin) === 'allow');
 }
+
+/**
+ * Whether a response came from the server this launch started. Checking the
+ * health answer is not enough: if that server exits, another local program
+ * can take its port before the window loads, and its page would be shown as
+ * acp's. Every answer from acp names the launch's instance.
+ */
+export function answeredByInstance(headers: Record<string, string[] | string> | undefined, instance: string): boolean {
+  const found = Object.entries(headers ?? {}).filter(([name]) => name.toLowerCase() === 'x-acp-instance').flatMap(([, value]) => Array.isArray(value) ? value : [value]);
+  return found.length === 1 && found[0] === instance;
+}

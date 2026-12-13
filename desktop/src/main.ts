@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
-import { navigation, permissionAllowed, authorizeDesktopRequest } from './core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
 import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
@@ -85,7 +85,7 @@ function writeSettings(settings: Settings) {
 /** acp inside the app, or the repository itself while developing. */
 function acpRoot() { return app.isPackaged ? path.join(process.resourcesPath, 'acp') : path.resolve(here, '..', '..'); }
 
-let server: { process: UtilityProcess; origin: string; project: string; token: string; exit?: string } | undefined;
+let server: { process: UtilityProcess; origin: string; project: string; token: string; instance: string; exit?: string } | undefined;
 let shellPath: Promise<string | undefined> | undefined;
 
 /** The login shell's PATH, asked once, never longer than five seconds. */
@@ -119,7 +119,7 @@ async function startServer(project: string) {
   log.write(`\n--- ${new Date().toISOString()} starting acp in ${project} on ${origin}\n`);
   const child = utilityProcess.fork(path.join(here, 'server-bootstrap.cjs'), [], { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
   child.postMessage(serverBootstrap(launch.entry, launch.args, env));
-  const current: NonNullable<typeof server> = { process: child, origin, project, token };
+  const current: NonNullable<typeof server> = { process: child, origin, project, token, instance };
   server = current;
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
@@ -155,7 +155,8 @@ function lockDown() {
   ses.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission));
   // The credential stays in the main process, including across page reloads.
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
-    if (!server || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
+    // Once the server has exited, whatever answers on its port is not acp and gets no credential.
+    if (!server || server.exit || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
     const headers = {...details.requestHeaders};
     for (const name of Object.keys(headers)) if (name.toLowerCase() === 'authorization') delete headers[name];
     callback({requestHeaders: {...headers, Authorization: `Bearer ${server.token}`}});
@@ -163,6 +164,7 @@ function lockDown() {
   ses.webRequest.onHeadersReceived((details, callback) => {
     // Only acp's own answers get the policy; the window shows nothing else.
     if (!server || !details.url.startsWith(`${server.origin}/`)) return callback({});
+    if (server.exit || !answeredByInstance(details.responseHeaders, server.instance)) return callback({ cancel: true });
     const headers = { ...details.responseHeaders };
     for (const name of Object.keys(headers)) if (name.toLowerCase() === 'content-security-policy') delete headers[name];
     callback({ responseHeaders: { ...headers, 'Content-Security-Policy': [policy] } });
