@@ -42,6 +42,7 @@ export function serveWeb(request: http.IncomingMessage, response: http.ServerRes
     return true;
   }
   if (url.pathname.startsWith('/preview/')) {
+    response.setHeader('Content-Security-Policy', "worker-src 'none'; child-src 'none'; connect-src 'none'");
     const preview = dist && path.join(dist, 'preview');
     if (!preview || !fs.existsSync(path.join(preview, 'index.html'))) {
       response.writeHead(503, {'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});

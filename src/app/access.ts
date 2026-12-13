@@ -64,8 +64,9 @@ export function accessGate(token: string, options: {local?: boolean; now?: () =>
       return true;
     }
     if (request.headers.authorization === undefined) {
-      const write = !['GET', 'HEAD'].includes(request.method ?? '') && url.pathname !== '/api/access';
-      if (write && requested === undefined) {
+      // A cookie can reach unrelated services on other ports. Require the
+      // independent in-memory binding for every data request, including reads.
+      if (url.pathname !== '/api/access' && requested === undefined) {
         response.writeHead(409, {'content-type':'application/json'});
         response.end(JSON.stringify({error:'Workspace changed. Reload ACP before continuing.'}));
         return true;
@@ -73,7 +74,7 @@ export function accessGate(token: string, options: {local?: boolean; now?: () =>
       grants.set(request, () => authorized(request));
     }
     if (url.pathname === '/api/access') {
-      response.setHeader('x-acp-instance-id', instance);
+      if (localBrowser(request, url)) response.setHeader('x-acp-instance-id', instance);
       response.writeHead(200, {'content-type':'application/json'});
       response.end(JSON.stringify({authorized:true}));
       return true;
