@@ -9,7 +9,7 @@ import { forgetModels, saveModels } from './cache.js';
 import { testProvider, type FetchLike } from './client.js';
 import { providerModels } from './models.js';
 import { API_PROVIDERS, apiProviderById, type ApiProvider } from './providers.js';
-import { stillSaved, type KeyStore } from './store.js';
+import { credentialTag, type KeyStore } from './store.js';
 
 export const KEYS_USAGE = `Key commands:
   acp keys                      each service: whether a key is saved, and where
@@ -79,7 +79,8 @@ async function add(provider: ApiProvider, dataDir: string, deps: KeysDeps): Prom
     lines.push(`Test failed: ${tested.error}`);
     return { output: lines.join('\n'), exitCode: 1 };
   }
-  if (await stillSaved(deps.store, provider, given)) saveModels(dataDir, provider.id, tested.models, (deps.now ?? (() => new Date()))());
+  const at = (deps.now ?? (() => new Date()))();
+  await deps.store.whileSaved(provider, given, () => saveModels(dataDir, provider.id, tested.models, at, credentialTag(given)));
   lines.push(tested.unchecked ?? `Test passed: ${plural(tested.models.length, 'model')}. See them with: acp models ${provider.id}`);
   return { output: lines.join('\n'), exitCode: 0 };
 }

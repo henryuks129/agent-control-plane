@@ -158,13 +158,13 @@ test('project memory that is really a key file is never sent', { skip: !unix }, 
 // ---- The keychain ----
 
 test('a keychain that cannot be read is a failed removal, not "nothing saved"', async () => {
-  const run = (find: { code: number; stderr?: string; missing?: boolean }): SecretExec => async (_binary, args) =>
+  const run = (find: { code: number | null; stderr?: string; missing?: boolean }): SecretExec => async (_binary, args) =>
     args[0] === 'find-generic-password' || args[0] === 'lookup' ? { code: find.code, stdout: '', stderr: find.stderr ?? '', missing: Boolean(find.missing) } : { code: 0, stdout: '', stderr: '', missing: false };
   await assert.rejects(keychainBackend('darwin', run({ code: 36, stderr: 'User interaction is not allowed.' }))!.remove('XAI_API_KEY'), /could not read/);
   assert.equal(await keychainBackend('darwin', run({ code: 44, stderr: 'The specified item could not be found in the keychain.' }))!.remove('XAI_API_KEY'), false);
   await assert.rejects(keychainBackend('linux', run({ code: 1, stderr: 'Cannot autolaunch D-Bus without X11' }))!.remove('XAI_API_KEY'), /could not read/);
   assert.equal(await keychainBackend('linux', run({ code: 1 }))!.remove('XAI_API_KEY'), false);
-  assert.equal(await keychainBackend('linux', run({ code: 0, missing: true }))!.remove('XAI_API_KEY'), false, 'no tool, nothing saved there');
+  assert.equal(await keychainBackend('linux', run({ code: null, missing: true }))!.remove('XAI_API_KEY'), false, 'no tool, nothing saved there');
 });
 
 // ---- .env ----

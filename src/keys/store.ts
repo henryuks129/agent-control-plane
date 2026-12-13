@@ -4,6 +4,7 @@
 // argument, because arguments show in the process list to every user.
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,8 @@ export type KeySource = 'keychain' | '.env' | 'environment';
 
 export interface SecretBackend {
   name: Exclude<KeySource, 'environment'>;
+  /** For a store kept in a file, its full path: two projects' .env files are two stores. */
+  where?: string;
   get(name: string): Promise<string | undefined>;
   /** Like `get`, but throws when the store could not be asked, rather than answering "not there". */
   lookup?(name: string): Promise<string | undefined>;
@@ -163,12 +166,37 @@ function ownerAlive(lock: string): boolean {
 }
 
 /**
+ * Removes a dead holder's lock. Two acps can find the same dead lock; the
+ * first may already have put its own in place by the time the second
+ * removes "the dead one". So a takeover is itself exclusive, and the lock
+ * is checked again inside it: only the very lock that was found dead goes.
+ * The guard is held for a moment only, so one left behind by a crash is old.
+ */
+function takeOver(lock: string, hooks: { beforeTakeover?: () => void }): void {
+  const guard = `${lock}.takeover`;
+  let seen: string;
+  try { seen = fs.readFileSync(lock, 'utf8'); } catch { return; }
+  try { fs.closeSync(fs.openSync(guard, 'wx', 0o600)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    try { if (Date.now() - fs.statSync(guard).mtimeMs > 10_000) fs.rmSync(guard, { force: true }); } catch { /* gone */ }
+    return;
+  }
+  try {
+    hooks.beforeTakeover?.();
+    let now: string | undefined;
+    try { now = fs.readFileSync(lock, 'utf8'); } catch { now = undefined; }
+    if (now === seen && !ownerAlive(lock)) fs.rmSync(lock, { force: true });
+  } finally { fs.rmSync(guard, { force: true }); }
+}
+
+/**
  * The same lock, waited for without blocking: for work that itself waits,
  * such as a keychain save. The lock holds its owner's process number and is
  * taken over only when that process has gone, never for being old: a save
  * that pauses must not have another slip in half way.
  */
-export async function withFileLockAsync<T>(file: string, work: () => Promise<T>): Promise<T> {
+export async function withFileLockAsync<T>(file: string, work: () => Promise<T>, hooks: { beforeTakeover?: () => void } = {}): Promise<T> {
   const lock = `${file}.lock`;
   // This holder's own mark, so only the lock it took is ever removed.
   const token = `${process.pid}:${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
@@ -180,7 +208,7 @@ export async function withFileLockAsync<T>(file: string, work: () => Promise<T>)
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (!ownerAlive(lock)) { fs.rmSync(lock, { force: true }); continue; }
+      if (!ownerAlive(lock)) { takeOver(lock, hooks); continue; }
       if (Date.now() - started > 60_000) throw new Error('Keys are being changed by another acp; try again.');
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -192,6 +220,17 @@ export async function withFileLockAsync<T>(file: string, work: () => Promise<T>)
 
 /** Key sets known to be half-written, by store and service, kept where every acp of this person reads them. */
 export interface Marks { has(id: string): boolean; add(id: string): void; delete(id: string): void }
+
+/** The mark for one service in one store. The keychain is one for every project; each .env is its own. */
+export function markId(backend: SecretBackend, provider: ApiProvider): string {
+  return `${backend.name}${backend.where ? `@${backend.where}` : ''}:${provider.id}`;
+}
+
+/** A short, one-way tag for a set of credentials, so a model list is matched to the key that fetched it without keeping the key. */
+export function credentialTag(credentials: { key?: string; extra?: Record<string, string> }): string {
+  const extra = Object.entries(credentials.extra ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return createHash('sha256').update(JSON.stringify(['acp-models', credentials.key ?? '', extra])).digest('hex').slice(0, 16);
+}
 
 export function memoryMarks(): Marks { return new Set<string>(); }
 
@@ -223,11 +262,21 @@ export function envFileBackend(file: string, ignored: (file: string) => Promise<
       throw new Error(`acp could not read ${file}, so it did not change it: ${(error as Error).message}`);
     }
   };
-  const write = (lines: string[]) => {
+  // One name for the copy, so it can be checked with Git before a key is
+  // written to it; the file lock keeps two writers off it.
+  const temp = `${file}.acp-tmp`;
+  const write = (lines: string[], staged: boolean) => {
     const text = lines.join('\n').replace(/\n*$/, '\n');
+    if (!staged) {
+      // Git would see the copy (only `.env` itself is ignored), and a copy
+      // left by a crash could be committed: the file is rewritten in place.
+      fs.writeFileSync(file, text, { mode: 0o600 });
+      fs.chmodSync(file, 0o600);
+      return;
+    }
     // Written beside it and then moved into place, so a failed write leaves
     // the old file whole.
-    const temp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`;
+    fs.rmSync(temp, { force: true });
     try {
       fs.writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
       fs.chmodSync(temp, 0o600);
@@ -237,16 +286,20 @@ export function envFileBackend(file: string, ignored: (file: string) => Promise<
       throw error;
     }
   };
-  const update = (change: (lines: string[]) => string[] | undefined): boolean => withFileLock(file, () => {
-    const next = change(read());
-    if (!next) return false;
-    write(next);
-    return true;
-  });
+  const update = async (change: (lines: string[]) => string[] | undefined): Promise<boolean> => {
+    const staged = await ignored(temp);
+    return withFileLock(file, () => {
+      const next = change(read());
+      if (!next) return false;
+      write(next, staged);
+      return true;
+    });
+  };
   // Read the way the config loader reads, so `NAME = value` is found too.
   const matches = (line: string, name: string) => parseDotEnvLine(line)?.name === name;
   return {
     name: '.env',
+    where: (() => { try { return path.join(fs.realpathSync(path.dirname(file)), path.basename(file)); } catch { return path.resolve(file); } })(),
     async get(name) {
       for (const line of read()) {
         const entry = parseDotEnvLine(line);
@@ -256,7 +309,7 @@ export function envFileBackend(file: string, ignored: (file: string) => Promise<
     },
     async set(name, value) {
       if (!(await ignored(file))) throw new Error(`${file} is not ignored by Git, so acp will not write a key to it. Add .env to .gitignore first.`);
-      update(lines => [...lines.filter(line => !matches(line, name) && line !== ''), `${name}=${value}`]);
+      await update(lines => [...lines.filter(line => !matches(line, name) && line !== ''), `${name}=${value}`]);
     },
     async remove(name) {
       return update(lines => {
@@ -274,6 +327,8 @@ export interface KeyEntry {
   masked: string;
   /** Extra settings, such as an account ID, and whether each is set. */
   extra: Array<{ env: string; label: string; set: boolean }>;
+  /** `credentialTag` of what is saved now, to match a cached model list; never the key. */
+  tag: string;
 }
 
 /**
@@ -288,15 +343,6 @@ function checked(found: { key?: string; extra: Record<string, string>; keyName: 
   return { ...(found.key ? { key: found.key } : {}), extra: found.extra };
 }
 
-/** True while the saved credentials are still exactly these: a test result belongs to the key it tested. */
-export async function stillSaved(store: KeyStore, provider: ApiProvider, credentials: { key?: string; extra?: Record<string, string> }): Promise<boolean> {
-  try {
-    const now = await store.credentials(provider);
-    const sorted = (extra: Record<string, string> = {}) => JSON.stringify(Object.entries(extra).sort());
-    return now.key === credentials.key && sorted(now.extra) === sorted(credentials.extra);
-  } catch { return false; }
-}
-
 export const mask = (key: string) => (key.length >= 20 ? `••••${key.slice(-4)}` : '••••');
 
 export class KeyStore {
@@ -306,12 +352,12 @@ export class KeyStore {
   /** Called with each name whose saved value changed, so copies elsewhere can be dropped. */
   private readonly changed: (name: string) => void;
 
-  /** Held across processes for a whole read or change of a key set. */
-  private readonly lock: <T>(work: () => Promise<T>) => Promise<T>;
+  /** Held across processes for a whole read or change of a key set. `change` is true for a save or removal. */
+  private readonly lock: <T>(work: () => Promise<T>, change: boolean) => Promise<T>;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly marks: Marks;
 
-  constructor(options: { backends: SecretBackend[]; env?: Record<string, string | undefined>; changed?: (name: string) => void; lock?: <T>(work: () => Promise<T>) => Promise<T>; marks?: Marks }) {
+  constructor(options: { backends: SecretBackend[]; env?: Record<string, string | undefined>; changed?: (name: string) => void; lock?: <T>(work: () => Promise<T>, change: boolean) => Promise<T>; marks?: Marks }) {
     this.marks = options.marks ?? memoryMarks();
     this.backends = options.backends;
     this.env = options.env ?? {};
@@ -324,8 +370,8 @@ export class KeyStore {
    * (through the lock) across processes: two saves interleaved field by
    * field would leave one save's key with the other's account ID.
    */
-  private serial<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(() => this.lock(work));
+  private serial<T>(work: () => Promise<T>, change = false): Promise<T> {
+    const next = this.queue.then(() => this.lock(work, change));
     this.queue = next.catch(() => {});
     return next;
   }
@@ -351,6 +397,21 @@ export class KeyStore {
     return checked(await this.serial(() => this.gather(provider)));
   }
 
+  /**
+   * Runs `work` (keeping a model list, say) only while these are still the
+   * saved credentials, inside the same lock a removal takes: a list is never
+   * kept for a key removed or replaced since it was fetched.
+   */
+  async whileSaved(provider: ApiProvider, credentials: { key?: string; extra?: Record<string, string> }, work: () => void): Promise<boolean> {
+    return this.serial(async () => {
+      let now: { key?: string; extra: Record<string, string> };
+      try { now = checked(await this.gather(provider)); } catch { return false; }
+      if (credentialTag(now) !== credentialTag(credentials)) return false;
+      work();
+      return true;
+    });
+  }
+
   /** Where the key is, and the settings read from that same place. Settings and requests both use it. */
   private async gather(provider: ApiProvider): Promise<{ key?: string; extra: Record<string, string>; keyName: string; source: KeySource | null }> {
     const names = (provider.extra ?? []).map(setting => setting.env);
@@ -369,7 +430,7 @@ export class KeyStore {
       if (key) {
         // A save that failed and could not be put back may have left a new
         // key with an old account ID; it is not used until saved again.
-        if (this.marks.has(`${backend.name}:${provider.id}`)) throw new Error(`The ${provider.name} key in the ${backend.name === 'keychain' ? 'system keychain' : backend.name} was only partly saved. Save it again with: acp keys add ${provider.id}, or remove it.`);
+        if (this.marks.has(markId(backend, provider))) throw new Error(`The ${provider.name} key in the ${backend.name === 'keychain' ? 'system keychain' : backend.name} was only partly saved. Save it again with: acp keys add ${provider.id}, or remove it.`);
         return { key, extra: await readAll(name => backend.get(name)), keyName: provider.keyEnv, source: backend.name };
       }
     }
@@ -398,7 +459,18 @@ export class KeyStore {
       let last: unknown;
       for (const backend of this.backends) {
         const before: Record<string, string | undefined> = {};
-        for (const name of names) before[name] = await backend.get(name);
+        // Read as requests read: a store that cannot be asked may hold an
+        // older key that requests would stop at, so a key saved further down
+        // would never be used. Saying so is better than saving it there.
+        for (const name of names) {
+          try { before[name] = await (backend.lookup ?? backend.get).call(backend, name); }
+          catch (error) { throw new Error(`acp did not save the ${provider.name} key: ${error instanceof Error ? error.message : String(error)}`); }
+        }
+        // Marked before the first write, so a process that stops part way
+        // leaves a set no read will use; cleared once it is whole or put back.
+        const id = markId(backend, provider);
+        const wasMarked = this.marks.has(id);
+        this.marks.add(id);
         try {
           for (const [name, value] of Object.entries(values)) await backend.set(name, value);
           // A setting not given this time must not survive from an older save.
@@ -411,19 +483,20 @@ export class KeyStore {
               if (now === before[name]) continue;
               if (before[name] === undefined) await backend.remove(name); else await backend.set(name, before[name]!);
             }
+            if (!wasMarked) this.marks.delete(id);
           } catch {
             // Not put back: clear it instead, and if that fails too, mark it
             // so no read uses a half-written set.
             let cleared = true;
             for (const name of names) { try { if (await backend.get(name) !== undefined) await backend.remove(name); } catch { cleared = false; } }
-            if (!cleared) this.marks.add(`${backend.name}:${provider.id}`);
+            if (cleared) this.marks.delete(id);
             throw new Error(`The ${where(backend)} did not save the ${provider.name} key, and acp could not put back what it held for ${provider.name}${cleared ? ', so it was removed there' : '; it will not be used until you save it again or remove it'}. Nothing else was changed.`);
           }
           if (Object.values(before).some(value => value !== undefined)) above.push(backend);
           continue;
         }
         for (const name of names) this.changed(name);
-        for (const each of this.backends) this.marks.delete(`${each.name}:${provider.id}`);
+        for (const each of this.backends) this.marks.delete(markId(each, provider));
         // An older set further down would be used if this store could not
         // be read later, so it goes once the new one is in place.
         for (const lower of this.backends.slice(this.backends.indexOf(backend) + 1)) {
@@ -443,7 +516,7 @@ export class KeyStore {
         return backend.name;
       }
       throw last instanceof Error ? last : new Error('No place to keep the key was found.');
-    });
+    }, true);
   }
 
   /**
@@ -452,7 +525,7 @@ export class KeyStore {
    * still sets it (acp cannot change that).
    */
   async remove(provider: ApiProvider): Promise<{ removed: KeySource[]; failed: Array<{ source: KeySource; error: string }>; environment: boolean }> {
-    return this.serial(() => this.removeAll(provider));
+    return this.serial(() => this.removeAll(provider), true);
   }
 
   private async removeAll(provider: ApiProvider): Promise<{ removed: KeySource[]; failed: Array<{ source: KeySource; error: string }>; environment: boolean }> {
@@ -464,7 +537,7 @@ export class KeyStore {
         let any = false;
         for (const name of names) if (await backend.remove(name)) any = true;
         if (any) removed.push(backend.name);
-        this.marks.delete(`${backend.name}:${provider.id}`);
+        this.marks.delete(markId(backend, provider));
       } catch (error) {
         failed.push({ source: backend.name, error: error instanceof Error ? error.message : String(error) });
       }
@@ -479,7 +552,7 @@ export class KeyStore {
       // set only where it will be sent from.
       const found = await this.gather(provider).catch(() => ({ key: undefined, extra: {} as Record<string, string>, source: null }));
       const extra = (provider.extra ?? []).map(setting => ({ ...setting, set: Boolean(found.extra[setting.env]) }));
-      return { provider, source: found.source, masked: found.key ? mask(found.key) : '', extra };
+      return { provider, source: found.source, masked: found.key ? mask(found.key) : '', extra, tag: credentialTag(found) };
     }));
   }
 }
@@ -496,13 +569,15 @@ export function defaultKeyStore(root: string, env: NodeJS.ProcessEnv = process.e
   const shell = withoutDotEnvCopies(env);
   return new KeyStore({ backends: [...(keychain ? [keychain] : []), envFileBackend(path.join(root, '.env'))], env: shell,
     changed: name => forgetDotEnvCopy(name, env),
-    lock: async work => {
+    lock: async (work, change) => {
       try { fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 }); fs.accessSync(stateDir, fs.constants.W_OK); }
       catch (error) {
-        // A read-only home (a container) has nowhere to hold the lock, and
-        // nowhere acp could save a key either: reads go ahead without it.
-        if (['EROFS', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return work();
-        throw error;
+        // A read-only home (a container) has nowhere to hold the lock. A
+        // read goes ahead without it, but a save or removal does not: the
+        // project's .env or the keychain may still be writable, and two
+        // unlocked saves could mix one key with the other's account ID.
+        if (!change && ['EROFS', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return work();
+        throw new Error(`acp could not hold the key lock in ${stateDir}, so it changed no key: ${(error as Error).message}`);
       }
       return withFileLockAsync(path.join(stateDir, 'keys'), work);
     },

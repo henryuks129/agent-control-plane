@@ -164,7 +164,8 @@ export async function runAgentsCommand(
       }
       else if (args[i] === '--timeout') {
         timeoutMinutes = Number(args[++i]);
-        if (!(timeoutMinutes > 0)) return { output: '--timeout needs a number of minutes, for example --timeout 45', exitCode: 1 };
+        // Timers hold at most 2^31-1 milliseconds (about 24 days).
+        if (!(timeoutMinutes > 0) || !Number.isFinite(timeoutMinutes) || timeoutMinutes * 60_000 > 2 ** 31 - 1) return { output: '--timeout needs a number of minutes, for example --timeout 45', exitCode: 1 };
       }
       else if (args[i] === '--files') files = (args[++i] ?? '').split(',').map(file => file.trim()).filter(Boolean);
       else words.push(args[i]);

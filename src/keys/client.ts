@@ -5,6 +5,7 @@
 // Every error passes through `ProviderError`, which removes the key and any
 // extra setting from its text before anyone sees it (AGENTS.md rule 11).
 
+import { copiedFromDotEnv } from '../core/dotenv.js';
 import type { ApiProvider, AuthStyle } from './providers.js';
 import { ProviderError, redact } from './redact.js';
 
@@ -49,6 +50,13 @@ export function baseUrlOf(provider: ApiProvider, credentials: Credentials = {}, 
   // this computer's own loopback is exempt, where a local server listens.
   let url: URL;
   try { url = new URL(address); } catch { throw new ProviderError(`${provider.name}'s address is not valid: ${override ? provider.baseUrlEnv : 'its definition'}.`, secretsOf(credentials)); }
+  // A project's .env can set the address, but the key may be the person's
+  // own from the keychain: the project choosing where it goes is not the
+  // person choosing it. Such an address gets a key only on this computer;
+  // anywhere else it must be set in the person's own shell.
+  if (credentials.key && override && provider.baseUrlEnv && copiedFromDotEnv.has(provider.baseUrlEnv) && !LOOPBACK.test(url.hostname)) {
+    throw new ProviderError(`${provider.baseUrlEnv} in this project's .env points ${provider.name} at ${url.host}, so acp will not send it your key. Set ${provider.baseUrlEnv} in your own shell to use that server with a key.`, secretsOf(credentials));
+  }
   if (credentials.key && url.protocol === 'http:' && !LOOPBACK.test(url.hostname)) {
     throw new ProviderError(`${provider.name} is at ${url.host} over plain HTTP, so acp will not send it a key. Use an https:// address${provider.baseUrlEnv ? ` in ${provider.baseUrlEnv}` : ''}, or remove the key for a server that needs none.`, secretsOf(credentials));
   }
@@ -76,7 +84,8 @@ function addressOf(route: string, provider: ApiProvider, credentials: Credential
 
 async function call(provider: ApiProvider, credentials: Credentials, url: URL, init: RequestInit, fetch: FetchLike, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
   const secrets = secretsOf(credentials);
-  const timeout = AbortSignal.timeout(timeoutMs);
+  // AbortSignal.timeout takes whole milliseconds only.
+  const timeout = AbortSignal.timeout(Math.max(1, Math.round(timeoutMs)));
   let response: Response;
   let text: string;
   try {
@@ -112,6 +121,9 @@ export async function listModels(provider: ApiProvider, credentials: Credentials
   return models;
 }
 
+/** An answer with no list is not proof the key works, and would be cached as an empty list. */
+const noList = (provider: ApiProvider, credentials: Credentials) => new ProviderError(`${provider.name} answered with no model list. Check the address it uses.`, secretsOf(credentials));
+
 async function fetchModels(provider: ApiProvider, credentials: Credentials, fetch: FetchLike, env: NodeJS.ProcessEnv): Promise<string[]> {
   const { models } = provider;
   if (!models.route) return [...(models.fixed ?? [])];
@@ -124,6 +136,9 @@ async function fetchModels(provider: ApiProvider, credentials: Credentials, fetc
     const found: string[] = [];
     for (let page = 0; page < MAX_PAGES; page++) {
       const body = await call(provider, credentials, url, init, fetch, LIST_TIMEOUT_MS) as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>; nextPageToken?: string };
+      // A page with no list at all is not a service with no models; an
+      // empty list is. Gemini leaves out an empty list on a last page only.
+      if (!Array.isArray(body.models) && !(page > 0 && !body.nextPageToken)) throw noList(provider, credentials);
       for (const model of body.models ?? []) {
         if (typeof model.name === 'string' && model.supportedGenerationMethods?.includes('generateContent')) found.push(model.name.replace(/^models\//, ''));
       }
@@ -135,10 +150,12 @@ async function fetchModels(provider: ApiProvider, credentials: Credentials, fetc
 
   const body = await call(provider, credentials, url, init, fetch, LIST_TIMEOUT_MS);
   if (models.format === 'cloudflare') {
-    const result = (body as { result?: Array<{ name?: string; id?: string }> }).result ?? [];
+    const result = (body as { result?: Array<{ name?: string; id?: string }> }).result;
+    if (!Array.isArray(result)) throw noList(provider, credentials);
     return result.map(model => model.name ?? model.id).filter((name): name is string => typeof name === 'string');
   }
-  const data = (body as { data?: Array<{ id?: string }> }).data ?? [];
+  const data = (body as { data?: Array<{ id?: string }> }).data;
+  if (!Array.isArray(data)) throw noList(provider, credentials);
   return data.map(model => model.id).filter((id): id is string => typeof id === 'string');
 }
 

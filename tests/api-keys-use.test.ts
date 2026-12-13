@@ -48,6 +48,17 @@ function memoryStore(values: Record<string, string> = {}) {
   });
 }
 
+/** What a run printed live to the terminal, which the returned summary does not hold. */
+async function printed<T>(work: () => Promise<T>): Promise<{ result: T; text: string }> {
+  let text = '';
+  const out = process.stdout.write.bind(process.stdout);
+  const err = process.stderr.write.bind(process.stderr);
+  const capture = (chunk: string | Uint8Array) => { text += String(chunk); return true; };
+  process.stdout.write = capture as typeof process.stdout.write;
+  process.stderr.write = capture as typeof process.stderr.write;
+  try { return { result: await work(), text }; } finally { process.stdout.write = out; process.stderr.write = err; }
+}
+
 function fakeFetch(routes: Record<string, { status?: number; body: unknown }>, calls: Array<{ url: string; init?: RequestInit }> = []): FetchLike {
   return async (url, init) => {
     calls.push({ url: String(url), init });
@@ -151,8 +162,10 @@ test('acp run api with a missing key says how to add it', async () => {
 test('acp run api --edit goes through OpenCode with the key only in its environment', async () => {
   const project = tempProject();
   const { run, calls } = fakeOpencode();
-  const result = await runAgentsCommand('agents:run', ['api', '--edit', '--model', 'moonshot/kimi-k3', 'Add a line'], project, { run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }), fetch: fakeFetch({}) });
+  const { result, text } = await printed(() => runAgentsCommand('agents:run', ['api', '--edit', '--model', 'moonshot/kimi-k3', 'Add a line'], project, { run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }), fetch: fakeFetch({}) }));
   assert.equal(result.exitCode, 0, result.output);
+  assert.match(text, /step_start/, 'the agent\'s progress is shown live');
+  assert.ok(!text.includes(KEY), 'a key the tool printed is removed from the live output');
   const turn = calls.find(call => call.args[0] === 'run')!;
   assert.ok(turn.args.includes('acp-moonshot/kimi-k3'));
   assert.ok(!turn.args.some(arg => arg.includes(KEY)), 'never an argument');
@@ -253,6 +266,25 @@ test('a run stopped part way through printing the key returns none of it', async
     opts.onStdout?.(partial);
     return { code: null, stdout: partial, stderr: 'Stopped after 1 ms.', missing: false, timedOut: true };
   };
-  const result = await runAgentsCommand('agents:run', ['api', '--edit', '--model', 'moonshot/kimi-k3', 'Add a line'], project, { run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }), fetch: fakeFetch({}) });
+  const { result, text } = await printed(() => runAgentsCommand('agents:run', ['api', '--edit', '--model', 'moonshot/kimi-k3', 'Add a line'], project, { run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }), fetch: fakeFetch({}) }));
   assert.ok(!result.output.includes(KEY.slice(0, 12)), result.output);
+  assert.match(text, /progress/, 'what came before the key is shown live');
+  assert.ok(!text.includes(KEY.slice(0, 12)), 'the part of the key that came is not shown live');
+});
+
+test('a session turn stopped part way through printing the key stores none of it', async () => {
+  const project = tempProject();
+  const base = fakeOpencode();
+  const run: CommandRunner = async (binary, args, opts = {}) => {
+    if (binary !== 'opencode' || args[0] !== 'run') return base.run(binary, args, opts);
+    const partial = `progress ${KEY.slice(0, 12)}`;
+    opts.onStdout?.(partial);
+    return { code: null, stdout: partial, stderr: 'Stopped after 1 ms.', missing: false, timedOut: true };
+  };
+  const deps: SessionDeps = { run, startWorker: () => 1, stopProcess: () => {}, isAlive: () => true, pollMs: 1, stopGraceMs: 20 };
+  const session = await startSession(project, { agent: 'opencode', model: 'acp-moonshot/kimi-k3', request: 'Add a line', mode: 'edit' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, keys: memoryStore({ MOONSHOT_API_KEY: KEY }) });
+  const stored = everything(project.dataDir);
+  assert.match(stored, /progress/);
+  assert.ok(!stored.includes(KEY.slice(0, 12)), 'no part of the key in the log or events');
 });

@@ -17,7 +17,7 @@ import { providerModels } from './models.js';
 import { opencodeModel } from './opencode.js';
 import { apiProviderById, type ApiProvider } from './providers.js';
 import { redact } from './redact.js';
-import { stillSaved, type KeyEntry, type KeyStore } from './store.js';
+import { credentialTag, type KeyEntry, type KeyStore } from './store.js';
 import type { ApiModelsResponse, KeyInfo, KeysResponse, KeyTestResponse } from '../app/contracts.js';
 
 export interface KeysApiDeps {
@@ -31,7 +31,8 @@ export class KeysApiError extends Error {
 
 function info(entry: KeyEntry, dataDir: string): KeyInfo {
   const { provider } = entry;
-  const cached = cachedModels(dataDir, provider.id, new Date(), Infinity);
+  // Only a list fetched with the credentials saved now: another account's list and check time are not this key's.
+  const cached = cachedModels(dataDir, provider.id, new Date(), Infinity, entry.tag);
   return {
     id: provider.id,
     name: provider.name,
@@ -58,7 +59,7 @@ async function test(provider: ApiProvider, dataDir: string, deps: KeysApiDeps, g
   // the test runs; its list is kept only while it is still the saved one.
   const credentials = given ?? await deps.store.credentials(provider);
   const result = await testProvider(provider, credentials, deps.fetch);
-  if (result.ok && await stillSaved(deps.store, provider, credentials)) saveModels(dataDir, provider.id, result.models);
+  if (result.ok) await deps.store.whileSaved(provider, credentials, () => saveModels(dataDir, provider.id, result.models, new Date(), credentialTag(credentials)));
   return {
     provider: await one(provider, dataDir, deps),
     ok: result.ok,

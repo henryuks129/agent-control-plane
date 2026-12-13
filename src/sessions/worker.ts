@@ -15,7 +15,7 @@ import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import type { CommandRunner } from '../providers/detect.js';
 import { defaultKeyStore, type KeyStore } from '../keys/store.js';
-import { redact } from '../keys/redact.js';
+import { redact, redactFinal } from '../keys/redact.js';
 import { agentById } from '../providers/registry.js';
 import { apiModelLaunch, composePrompt, withApiModelArgs, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
@@ -220,7 +220,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   });
   const secrets = api?.secrets ?? [];
   // Parsed first and redacted after, so removing a key never breaks a line's JSON.
-  const clean = (text: string | undefined) => (text === undefined || !secrets.length ? text : redact(text, secrets));
+  // The last of the output may end part way through a key (a turn stopped
+  // while it was printed); that part is hidden too.
+  const clean = (text: string | undefined, final = false) => (text === undefined || !secrets.length ? text : final ? redactFinal(text, secrets) : redact(text, secrets));
 
   let reported = session.agentSessionId;
   let lastMessage = '';
@@ -230,9 +232,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // await. It is kept and thrown once the agent has ended, so the turn is
   // marked as needing the person instead of staying "working".
   let readFailure: { error: unknown } | undefined;
-  const read = (line: string) => {
+  const read = (line: string, final = false) => {
     for (const found of readAgentEvents(session.agent, line)) {
-      const event = { ...found, text: clean(found.text) };
+      const event = { ...found, text: clean(found.text, final) };
       // Claude Code's ID is the one ACP chose; it is recorded only once a turn
       // has gone through (below), even though its first event repeats it.
       if (event.sessionId && session.agent !== 'claude' && event.sessionId !== reported && store.turnOpen(session.id, n)) {
@@ -274,14 +276,14 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       try {
         const lines = (pending + chunk).split('\n');
         pending = lines.pop()!;
-        lines.forEach(read);
+        lines.forEach(line => read(line));
       } catch (error) {
         readFailure = { error };
       }
     },
   });
   if (readFailure) throw readFailure.error;
-  if (pending) read(pending);
+  if (pending) read(pending, true);
 
   let status: Exclude<SessionStatus, 'working'> = 'done';
   let reason: string | undefined;

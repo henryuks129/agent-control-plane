@@ -9,7 +9,9 @@ import path from 'node:path';
 // current without asking on each view. `acp models --refresh` asks now.
 export const MODELS_FRESH_MS = 24 * 60 * 60_000;
 
-interface Entry { models: string[]; at: string }
+// `tag` names the credentials that fetched the list (a one-way hash, never
+// the key), so a list fetched for one key or account is not shown for another.
+interface Entry { models: string[]; at: string; tag?: string }
 
 const fileOf = (dataDir: string) => path.join(dataDir, 'api-models.json');
 
@@ -22,9 +24,9 @@ function readAll(dataDir: string): Record<string, Entry> {
   }
 }
 
-export function saveModels(dataDir: string, provider: string, models: string[], now: Date = new Date()): void {
+export function saveModels(dataDir: string, provider: string, models: string[], now: Date = new Date(), tag?: string): void {
   const all = readAll(dataDir);
-  all[provider] = { models, at: now.toISOString() };
+  all[provider] = { models, at: now.toISOString(), ...(tag ? { tag } : {}) };
   saveAll(dataDir, all);
 }
 
@@ -43,10 +45,11 @@ function saveAll(dataDir: string, all: Record<string, Entry>): void {
   fs.renameSync(temp, fileOf(dataDir));
 }
 
-/** The cached list while it is fresh, or undefined. `maxAgeMs` Infinity: any list ever fetched. */
-export function cachedModels(dataDir: string, provider: string, now: Date = new Date(), maxAgeMs: number = MODELS_FRESH_MS): { models: string[]; at: Date } | undefined {
+/** The cached list while it is fresh, or undefined. `maxAgeMs` Infinity: any list ever fetched. With `tag`, only a list fetched with those credentials. */
+export function cachedModels(dataDir: string, provider: string, now: Date = new Date(), maxAgeMs: number = MODELS_FRESH_MS, tag?: string): { models: string[]; at: Date } | undefined {
   const entry = readAll(dataDir)[provider];
   if (!entry || !Array.isArray(entry.models)) return undefined;
+  if (tag !== undefined && entry.tag !== tag) return undefined;
   const at = new Date(entry.at);
   if (Number.isNaN(at.getTime()) || now.getTime() - at.getTime() > maxAgeMs) return undefined;
   return { models: entry.models.filter((model): model is string => typeof model === 'string'), at };

@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
-import { loadUserMemory, type ProjectMemory } from '../memory/store.js';
+import type { ProjectMemory } from '../memory/store.js';
 import { parseRule } from '../memory/rules.js';
 import { composePrompt } from '../providers/run.js';
 import { chat, type ChatResult, type FetchLike } from './client.js';
@@ -119,6 +119,30 @@ export function loadCheckedMemory(root: string, dataDir: string, hooks: { afterO
   return { knowledge, rules };
 }
 
+/**
+ * The user's memory file, from acp's own data folder. That folder can sit
+ * inside the project, so a link there could point at a key file: the file
+ * must be the plain file at that very path, with one name, and is read from
+ * the descriptor that was checked.
+ */
+export function loadCheckedUserMemory(dataDir: string): string {
+  const file = path.join(realOr(dataDir), 'memory', 'user.md');
+  try { fs.lstatSync(file); } catch { return ''; } // no user memory yet
+  const linked = () => new Error(`memory/user.md in acp's data folder is a link or has another name, so it is not sent to a model. Replace it with a plain file.`);
+  let real: string;
+  try { real = fs.realpathSync(file); } catch { throw linked(); }
+  if (real !== file) throw linked();
+  const fd = fs.openSync(file, OPEN_FLAGS);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink > 1) throw linked();
+    let now: fs.Stats;
+    try { if (fs.realpathSync(file) !== file) throw linked(); now = fs.statSync(file); } catch { throw linked(); }
+    if (now.ino !== stat.ino || now.dev !== stat.dev) throw linked();
+    return fs.readFileSync(fd, 'utf8').trim();
+  } finally { fs.closeSync(fd); }
+}
+
 /** The named files, read within the limits, with their project-relative names. */
 function readFiles(root: string, dataDir: string, files: string[]): { text: string; names: string[] } {
   const base = fs.realpathSync(root);
@@ -155,7 +179,7 @@ export async function answerQuestion(input: QuestionInput, deps: { store: KeySto
   const files = readFiles(input.root, input.dataDir, input.files);
   const memory = renderBundle(resolveMemory({
     project: loadCheckedMemory(input.root, input.dataDir),
-    user: loadUserMemory(input.dataDir),
+    user: loadCheckedUserMemory(input.dataDir),
     // The names as resolved, so `docs/../src/a.ts` gets the rules for `src/a.ts`.
     files: files.names,
     request: input.request,
