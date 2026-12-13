@@ -20,10 +20,13 @@ const events: StreamMessage[] = [ { type: 'event', event: { seq: 1, turn: 1, kin
 const read = async <T>(value: T): Promise<T> => structuredClone(value);
 const blocked = async (..._args: unknown[]): Promise<never> => { throw new ApiError(403, 'This is a demo. Open ACP on your computer to use your own projects and agents.'); };
 const knownThread = (id: string) => { if (id !== summary.id) throw new ApiError(404, 'This sample thread is not available.'); };
-let selected = 'sample';
+let selected: string | null = null;
 export const currentProject = () => selected;
-export const setProject = (id: string) => { selected = id; };
+export const setProject = (id: string | null) => { selected = id; };
 export const api = {
+  chats: () => read({chats: []}), chat: (_id: string) => blocked(),
+  searchChats: (_query: string) => read({hits: []}),
+  importChats: (_ids: string[] | 'all') => blocked(),
   overview: () => read(overview), agents: (_refresh = false) => read(agents), refreshUsage: () => read(agents),
   projects: () => read({ projects: [project] }), threads: () => read({ threads: [summary] }),
   thread: async (id: string) => { knownThread(id); return read(thread); },

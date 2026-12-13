@@ -197,4 +197,23 @@ If API-token publication reports a lock, retry after the other ACP finishes.
 After a crash, remove the api-token.lock folder only once all ACP instances
 using that data folder have stopped. A waiting publisher never steals a lock.
 
-On Windows, ACP awaits taskkill /T /F and confirms the worker PID exited; it relies on taskkill for descendants rather than independently enumerating them. The process-group verification described above applies to macOS and Linux. A missing worker PID never becomes proof of exit merely because time has elapsed.
+Windows has no process groups, so ACP checks two moments separately:
+
+- `acp stop` runs taskkill /T /F on the worker, waits for it, and confirms
+  the worker's own process ID has exited.
+- When an agent returns, whether it finished or ran out of time, the worker
+  lists the processes descended from itself and from the agent, including
+  helpers whose parent (the agent) has already exited. It ends what is left
+  with taskkill and waits for each one. The worktree stays with the session
+  until a listing shows nothing left. Until then the worker keeps checking,
+  because on Windows only the worker holds the turn; `acp stop` can end it.
+
+A helper started by a process that has itself exited, other than the agent,
+is not followed: Windows keeps only each process's direct parent. On macOS
+and Linux the process-group check above covers every descendant. A missing
+worker ID never becomes proof of exit merely because time has elapsed.
+
+If ACP exits after it records a turn but before it starts that turn's
+worker, the next `acp sessions`, `acp stop` or `acp send` finds the starting
+process gone and releases the turn as needing you. A worker records itself
+before it starts the agent, so a release and a late worker cannot both win.

@@ -76,8 +76,15 @@ export function chooseModel(input: RouteInput): Choice {
     if (mode === 'ask' && definition && !definition.readOnly) return `${agent} has no read-only mode, and this run only asks a question`;
     return undefined;
   };
+  // One reading per agent for this decision: a refresh can land between
+  // reads, and admission, sorting and the reason must all use the same figure.
+  const readings = new Map<AgentId, number | undefined>();
+  const remaining = (agent: AgentId): number | undefined => {
+    if (!readings.has(agent)) readings.set(agent, usage.remainingCapacity(agent));
+    return readings.get(agent);
+  };
   const lowPlan = (agent: AgentId): string | undefined => {
-    const left = usage.remainingCapacity(agent);
+    const left = remaining(agent);
     return left !== undefined && left < config.lowCapacity ? `the plan has ${percent(left)} left` : undefined;
   };
   const usable = (entry: TierModel): boolean => {
@@ -87,7 +94,7 @@ export function chooseModel(input: RouteInput): Choice {
     if (why) { skipped.push(`${label}: ${why}`); return false; }
     return true;
   };
-  const room = (entry: TierModel) => (entry.free ? 2 : usage.remainingCapacity(entry.agent) ?? UNKNOWN_ROOM);
+  const room = (entry: TierModel) => (entry.free ? 2 : remaining(entry.agent) ?? UNKNOWN_ROOM);
 
   const tiers = config.fallback[size.size];
   for (const [step, tier] of tiers.entries()) {
@@ -103,7 +110,7 @@ export function chooseModel(input: RouteInput): Choice {
     if (step > 0) reasons.push(`fell back to the ${tier} tier: no ${tiers.slice(0, step).join(' or ')} model could run`);
     if (best.free) reasons.push('a free model');
     else {
-      const left = usage.remainingCapacity(best.agent);
+      const left = remaining(best.agent);
       if (left !== undefined) reasons.push(`the plan has ${percent(left)} left`);
     }
     return pick(best.agent, best.model, tier, skipped);
