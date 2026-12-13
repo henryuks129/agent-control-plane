@@ -10,7 +10,10 @@ export function navigate(to: string, replace = false) {
   else location.hash = to;
 }
 export function usePath(): string { return useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => location.hash.slice(1) || '/'); }
-export const segments = (path: string) => path.split('/').filter(Boolean).map(decodeURIComponent);
+export const segments = (path: string) => path.split('/').filter(Boolean).map(segment => {
+  try { return decodeURIComponent(segment); }
+  catch { return segment; }
+});
 export function Link({ to, onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { to: string }) {
   const click = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);

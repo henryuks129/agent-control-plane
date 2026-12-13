@@ -3,7 +3,13 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type http from 'node:http';
 
+const grants = new WeakMap<http.IncomingMessage, () => boolean>();
+export function stillAuthorized(request: http.IncomingMessage): boolean {
+  return grants.get(request)?.() ?? true;
+}
+
 export function accessGate(token: string, options: {local?: boolean; now?: () => number} = {}) {
+  const instance = randomBytes(16).toString('hex');
   const expected = Buffer.from(token);
   const cookieName = `acp-browser-${randomBytes(8).toString('hex')}`;
   const sessions = new Map<string, number>();
@@ -51,7 +57,18 @@ export function accessGate(token: string, options: {local?: boolean; now?: () =>
       response.end(JSON.stringify({error:'This workspace is private. Open ACP on the computer running your agents, or explore the preview.'}));
       return true;
     }
+    if (request.headers.authorization === undefined) {
+      const binding = request.headers['x-acp-instance-id'];
+      const write = !['GET', 'HEAD'].includes(request.method ?? '') && url.pathname !== '/api/access';
+      if ((write || binding !== undefined) && binding !== instance) {
+        response.writeHead(409, {'content-type':'application/json'});
+        response.end(JSON.stringify({error:'Workspace changed. Reload ACP before continuing.'}));
+        return true;
+      }
+      grants.set(request, () => authorized(request));
+    }
     if (url.pathname === '/api/access') {
+      response.setHeader('x-acp-instance-id', instance);
       response.writeHead(200, {'content-type':'application/json'});
       response.end(JSON.stringify({authorized:true}));
       return true;

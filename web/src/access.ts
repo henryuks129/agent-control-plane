@@ -1,18 +1,23 @@
 // Browser sessions are HttpOnly cookies: no credential is pasted or exposed to JS.
-export const accessHeaders = (): Record<string, string> => ({});
+// Pin this tab to its original server, even when another tab replaces the cookie.
+let instance: string | undefined;
+export const accessHeaders = (): Record<string, string> => instance ? {'x-acp-instance-id':instance} : {};
 let connecting: Promise<boolean> | undefined;
 let redirecting = false;
 
 async function connect(): Promise<boolean> {
   const response = await fetch('/api/access', {
-    method: 'POST', headers: {'content-type':'application/json'},
+    method: 'POST', headers: {...accessHeaders(), 'content-type':'application/json'},
     body: '{}', credentials: 'same-origin', cache: 'no-store',
   });
   if (response.status === 401 || response.status === 403) {
     redirecting = true;
     location.replace('/preview/');
   }
-  return response.ok;
+  const actual = response.headers.get('x-acp-instance-id');
+  if (!response.ok || !actual || (instance && actual !== instance)) return false;
+  instance = actual;
+  return true;
 }
 
 function ensureAccess(): Promise<boolean> {

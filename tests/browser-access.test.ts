@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startUi } from '../src/cli/ui.js';
-import { accessGate } from '../src/app/access.js';
+import { accessGate, stillAuthorized } from '../src/app/access.js';
 
 test('only a direct local browser can establish a session', () => {
   const gate = (accessGate as any)('synthetic-browser-access-token', {local:true});
@@ -24,13 +24,21 @@ test('browser sessions expire and non-local peers or public binds cannot open th
     const response = {setHeader:(key:string,value:string)=>{headers[key]=value;},writeHead:(status:number)=>{response.status=status;},end:()=>{},status:0};
     const request = {method:'POST',headers:{host:'localhost:4317',origin:'http://localhost:4317'},socket:{remoteAddress:'127.0.0.1'},...changes};
     selected(request as any,response as any,new URL('http://localhost:4317/api/access'));
-    return {headers,status:response.status};
+    return {headers,status:response.status,request};
   }
   const opened = call();
   assert.equal(opened.status,200);
   const cookie = opened.headers['set-cookie'].split(';')[0];
   assert.equal(call({method:'GET',headers:{host:'localhost:4317',cookie}}).status,200);
+  const stream = call({method:'GET',headers:{host:'localhost:4317',cookie}}).request;
+  assert.equal(stillAuthorized(stream as any),true);
   now += 28800 * 1000;
+  assert.equal(stillAuthorized(stream as any),false);
+  const fresh = call().headers['set-cookie'].split(';')[0];
+  const evicted = call({method:'GET',headers:{host:'localhost:4317',cookie:fresh}}).request;
+  assert.equal(stillAuthorized(evicted as any),true);
+  for (let i=0; i<128; i++) call();
+  assert.equal(stillAuthorized(evicted as any),false);
   assert.equal(call({method:'GET',headers:{host:'localhost:4317',cookie}}).status,401);
   assert.equal(call({socket:{remoteAddress:'192.0.2.2'}}).status,401);
   assert.equal(call({},accessGate('synthetic-browser-access-token',{local:false})).status,401);
@@ -41,7 +49,7 @@ test('browser sessions expire and non-local peers or public binds cannot open th
 
 async function instance(work: (base: string) => Promise<void>, env: NodeJS.ProcessEnv = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-browser-access-'));
-  const server = startUi({config:{dataDir:dir,worktreeDir:path.join(dir,'worktrees')}} as any, 0, '127.0.0.1', {ACP_API_TOKEN:'synthetic-browser-access-token', ...env});
+  const server = startUi({dataDir:dir,worktreeDir:path.join(dir,'worktrees')}, 0, '127.0.0.1', {ACP_API_TOKEN:'synthetic-browser-access-token', ...env});
   await new Promise<void>(resolve => server.once('listening', resolve));
   try { await work(`http://127.0.0.1:${(server.address() as {port:number}).port}`); }
   finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); fs.rmSync(dir,{recursive:true,force:true}); }
@@ -56,6 +64,11 @@ test('local browser opens automatically with a bounded HttpOnly session and no p
   assert.match(cookie, /SameSite=Strict/i);
   assert.match(cookie, /Max-Age=28800/i);
   assert.doesNotMatch(cookie, /synthetic-browser-access-token/);
+  const instance = opened.headers.get('x-acp-instance-id');
+  assert.ok(instance);
+  const write = (id:string) => fetch(base+'/api/app/unknown',{method:'POST',headers:{cookie:cookie.split(';')[0],origin:base,'content-type':'application/json','x-acp-instance-id':id},body:'{}'});
+  assert.equal((await write('previous-instance')).status,409);
+  assert.notEqual((await write(instance)).status,409);
   const headers = {cookie:cookie.split(';')[0]};
   assert.equal((await fetch(base+'/api/access',{headers})).status,200);
   assert.equal((await fetch(base+'/api/usage',{headers})).status,200);
