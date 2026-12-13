@@ -106,8 +106,15 @@ fixed by default:
        `acp runs` lists it.
     2. Look through each old task's worktree and keep any you still need.
     3. Remove the rest with `git worktree remove <folder>` (add `--force`
-       only once you have checked it holds nothing you want), then delete
-       the branch by the name Git showed: `git branch -D <branch>`.
+       only once you have checked it holds nothing you want). Removing a
+       worktree leaves its branches. Then delete only the task's own
+       branch, `acp/` plus the changed task ID, which
+       `git branch --list 'acp/*'` shows. If the worktree had been switched
+       to another branch, such as `feature`, `git worktree list` showed that
+       one instead: leave it, and check the task branch for commits you
+       want before `git branch -D <branch>`:
+       `git log <branch> --not --exclude=<branch> --branches` lists the
+       commits no other branch has.
   - **Database rows.** `acp.sqlite` in acp's data folder keeps the engine's
     tables: task checkpoints, agent runs, review findings, and the lessons
     and learning records that copied their evidence and reasoning.
