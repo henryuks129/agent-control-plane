@@ -92,9 +92,7 @@ acp start
 ```
 
 acp prints the address it listens on, `http://127.0.0.1:4317` unless you
-change it. Open it in your browser. If the page asks for an access token,
-use `ACP_API_TOKEN` if you set it; otherwise copy it from the `api-token`
-file in acp's data folder (`.data/` in that project). `acp doctor` shows the settings in use, such as the data folder
+change it. Open it in your browser. Direct local browsers connect automatically. Docker, public and proxied instances open a read-only sample workspace without access to the host’s agents. `acp doctor` shows the settings in use, such as the data folder
 and host.
 
 To run it in Docker instead, see [docs/guides/docker.md](docs/guides/docker.md):

@@ -150,7 +150,7 @@ function holdsToken(request: http.IncomingMessage, token: string): boolean {
 }
 
 /** Returns a handler that answers the session routes and returns false for any other path. */
-export function createSessionsApi(given: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string> }) {
+export function createSessionsApi(given: Where, deps: SessionDeps, options: { token: string; trusted?: Set<string>; authorized?: (request: http.IncomingMessage) => boolean }) {
   // Requests are answered on one thread: never wait long for a session lock.
   const where: Where = { busyMs: SERVER_BUSY_MS, ...given };
   const trusted = options.trusted ?? new Set<string>();
@@ -159,7 +159,7 @@ export function createSessionsApi(given: Where, deps: SessionDeps, options: { to
     if (parts[0] !== 'api' || parts[1] !== 'sessions' || parts.length > 4) return false;
     const [, , ref, action] = parts;
 
-    if (!holdsToken(request, options.token)) {
+    if (!(options.authorized ? options.authorized(request) : holdsToken(request, options.token))) {
       response.setHeader('www-authenticate', 'Bearer');
       json(response, 401, { error: `The sessions API needs Authorization: Bearer <token>. The token is in ${path.join(where.dataDir, 'api-token')}, or set it with ACP_API_TOKEN.` });
       return true;

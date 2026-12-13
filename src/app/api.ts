@@ -1,3 +1,4 @@
+import { stillAuthorized } from './access.js';
 // The web app's API: `/api/app/*`, typed by `./contracts.ts`.
 //
 // Each route adapts an existing module instead of adding a second copy of
@@ -466,8 +467,15 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     response.on('close', end);
     request.on('close', end);
     if (request.destroyed || response.destroyed || response.writableEnded) { end(); return; }
+    const checkGrant = () => {
+      if (closed) return false;
+      if (stillAuthorized(request)) return true;
+      end();
+      response.end();
+      return false;
+    };
     const write = (text: string) => {
-      if (closed || full) return false;
+      if (!checkGrant() || full) return false;
       if (!response.write(text)) full = true;
       return true;
     };
@@ -488,7 +496,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     };
     let busy = false;
     timers.push(setInterval(() => {
-      if (busy) return;
+      if (!checkGrant() || busy) return;
       busy = true;
       tick().finally(() => { busy = false; });
     }, 400));
