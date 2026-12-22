@@ -262,17 +262,17 @@ test('saves from two folders share one lock, since the keychain is shared', asyn
 test('a lock held by a running acp is waited for however old it is; a dead one\'s is taken over', async () => {
   const file = path.join(temp(), 'keys');
   const old = new Date(Date.now() - 120_000);
-  fs.writeFileSync(`${file}.lock.1`, String(process.pid));
-  fs.utimesSync(`${file}.lock.1`, old, old);
+  fs.writeFileSync(`${file}.lock`, String(process.pid));
+  fs.utimesSync(`${file}.lock`, old, old);
   let ran = false;
   const waiting = withFileLockAsync(file, async () => { ran = true; });
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(ran, false, 'not taken from a live owner');
-  fs.rmSync(`${file}.lock.1`);
+  fs.rmSync(`${file}.lock`);
   await waiting;
   assert.equal(ran, true);
 
-  fs.writeFileSync(`${file}.lock.1`, '2147483646'); // no such process
+  fs.writeFileSync(`${file}.lock`, '2147483646'); // no such process
   const started = Date.now();
   await withFileLockAsync(file, async () => {});
   assert.ok(Date.now() - started < 1000);
@@ -302,8 +302,8 @@ test('a set that could not be put back is never read half-saved', async () => {
 
 test('a lock is released only by the acp that holds it', async () => {
   const file = path.join(temp(), 'keys');
-  await withFileLockAsync(file, async () => { fs.writeFileSync(`${file}.lock.1`, `${process.pid}:someone-else`); });
-  assert.equal(fs.readFileSync(`${file}.lock.1`, 'utf8'), `${process.pid}:someone-else`, 'another holder\'s lock is left alone');
+  await withFileLockAsync(file, async () => { fs.writeFileSync(`${file}.lock`, `${process.pid}:someone-else`); });
+  assert.equal(fs.readFileSync(`${file}.lock`, 'utf8'), `${process.pid}:someone-else`, 'another holder\'s lock is left alone');
 });
 
 test('a key in the environment is read where the lock folder cannot be written', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {

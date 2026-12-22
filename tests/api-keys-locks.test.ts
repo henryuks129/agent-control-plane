@@ -39,17 +39,45 @@ function memoryBackend(name: SecretBackend['name'], values: Record<string, strin
 
 test('a dead lock taken over by another acp in the meantime is waited for, not removed', async () => {
   const file = path.join(temp(), 'keys');
-  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
+  fs.writeFileSync(`${file}.lock`, '999999999-dead');
   let entered = false;
-  // Between seeing the dead holder and taking over, another acp takes over first.
   let once = false;
-  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeTakeover: () => { if (!once) { once = true; fs.writeFileSync(`${file}.lock.2`, `${process.pid}:other`); } } });
+  // After winning the right to remove the dead lock, it finds another acp has replaced it.
+  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeTakeover: () => { if (!once) { once = true; fs.writeFileSync(`${file}.lock`, `${process.pid}-other`); } } });
   await sleep(150);
   assert.equal(entered, false, 'the live lock of the other acp is waited for');
-  assert.equal(fs.readFileSync(`${file}.lock.2`, 'utf8'), `${process.pid}:other`);
-  fs.rmSync(`${file}.lock.2`);
+  assert.equal(fs.readFileSync(`${file}.lock`, 'utf8'), `${process.pid}-other`);
+  fs.rmSync(`${file}.lock`);
   await held;
   assert.equal(entered, true);
+});
+
+test('an acp that saw a dead lock long ago does not get in once another holds a new lock', async () => {
+  const file = path.join(temp(), 'keys');
+  fs.writeFileSync(`${file}.lock`, '999999999-dead');
+  let entered = false;
+  let once = false;
+  // A sees the dead lock and pauses. Meanwhile B takes it over and finishes, and C takes the lock.
+  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeClaim: () => { if (!once) { once = true; fs.rmSync(`${file}.lock`); fs.writeFileSync(`${file}.lock`, `${process.pid}-C`); } } });
+  await sleep(150);
+  assert.equal(entered, false, 'A waits for C');
+  assert.equal(fs.readFileSync(`${file}.lock`, 'utf8'), `${process.pid}-C`, 'C\'s lock is not removed');
+  fs.rmSync(`${file}.lock`);
+  await held;
+  assert.equal(entered, true);
+});
+
+test('a takeover left unfinished by an acp that died is finished by the next one', async () => {
+  const dir = temp();
+  const file = path.join(dir, 'keys');
+  fs.writeFileSync(`${file}.lock`, '999999999-dead');
+  const { createHash } = await import('node:crypto');
+  const claim = `${file}.lock.claim.${createHash('sha256').update('999999999-dead').digest('hex').slice(0, 16)}`;
+  fs.writeFileSync(claim, '999999998-died-while-taking-over');
+  const started = Date.now();
+  await withFileLockAsync(file, async () => {});
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(fs.existsSync(`${file}.lock`), false, 'released');
 });
 
 test('a key is not saved or removed without the lock, though it can be read', { skip: !unix || process.getuid?.() === 0 }, async () => {
@@ -242,21 +270,21 @@ test('a user memory file that is a link is not sent to a model', { skip: !unix }
 
 // ---- Second round ----
 
-test('a takeover that loses to another acp yields to other work before trying again', async () => {
+test('a takeover that keeps finding a different lock yields to other work before trying again', async () => {
   const file = path.join(temp(), 'keys');
-  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
+  fs.writeFileSync(`${file}.lock`, '999999999-dead-0');
   let tries = 0;
   let triesWhenTimerRan = -1;
   setTimeout(() => { triesWhenTimerRan = tries; }, 0);
-  // Each time, another acp has just taken the next lock and died, up to 200 times.
-  await withFileLockAsync(file, async () => {}, { beforeTakeover: () => { if (tries < 200) { tries++; fs.writeFileSync(`${file}.lock.${tries + 1}`, '999999999:dead'); } } });
+  // Each time, another dead lock has taken its place, up to 200 times.
+  await withFileLockAsync(file, async () => {}, { beforeTakeover: () => { if (tries < 200) fs.writeFileSync(`${file}.lock`, `999999999-dead-${++tries}`); } });
   assert.ok(triesWhenTimerRan >= 0 && triesWhenTimerRan < 50, `other work waited for ${triesWhenTimerRan} tries`);
 });
 
 test('a lock that cannot be read is waited for, not taken over in a loop', { skip: !unix || process.getuid?.() === 0 }, async () => {
   const file = path.join(temp(), 'keys');
-  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
-  fs.chmodSync(`${file}.lock.1`, 0);
+  fs.writeFileSync(`${file}.lock`, '999999999-dead');
+  fs.chmodSync(`${file}.lock`, 0);
   let entered = false;
   let timerRan = false;
   setTimeout(() => { timerRan = true; }, 0);
@@ -264,7 +292,7 @@ test('a lock that cannot be read is waited for, not taken over in a loop', { ski
   await sleep(100);
   assert.equal(timerRan, true);
   assert.equal(entered, false, 'a holder acp cannot check is treated as running');
-  fs.rmSync(`${file}.lock.1`, { force: true });
+  fs.rmSync(`${file}.lock`, { force: true });
   await held;
 });
 
@@ -272,7 +300,7 @@ test('two acps that find the same dead lock never hold it at once', { skip: !uni
   const dir = temp();
   const file = path.join(dir, 'keys');
   const log = path.join(dir, 'log');
-  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
+  fs.writeFileSync(`${file}.lock`, '999999999-dead');
   const store = new URL('../src/keys/store.js', import.meta.url).href;
   const one = (name: string) => new Promise<void>((resolve, reject) => {
     const script = `const { withFileLockAsync } = await import(${JSON.stringify(store)}); const fs = await import('node:fs');
@@ -351,7 +379,7 @@ test('a removal that stops part way leaves the rest unused until it is finished'
 test('the model cache waits for another acp writing it, however long it takes', async () => {
   const dataDir = temp();
   fs.mkdirSync(dataDir, { recursive: true });
-  const lock = path.join(dataDir, 'api-models.json.lock.1');
+  const lock = path.join(dataDir, 'api-models.json.lock');
   // A live writer whose lock is old: taking it for being old would undo its write.
   const child = spawn(process.execPath, ['-e', `const fs=require('fs');fs.writeFileSync(${JSON.stringify(lock)},String(process.pid));const old=new Date(Date.now()-60000);fs.utimesSync(${JSON.stringify(lock)},old,old);setTimeout(()=>fs.rmSync(${JSON.stringify(lock)}),400)`]);
   const exited = new Promise(resolve => child.on('exit', resolve));

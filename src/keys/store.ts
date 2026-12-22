@@ -135,104 +135,121 @@ export const gitIgnores = async (file: string, env: NodeJS.ProcessEnv = process.
 };
 
 /**
- * A lock shared by every acp of this person, for one file.
+ * A lock shared by every acp of this person, for one file: `<file>.lock`,
+ * holding its holder's token (process number and a random part, never
+ * reused). It is always created whole, by linking a finished file into
+ * place, which fails if the lock is there.
  *
- * Each holder creates the next numbered lock file (`<file>.lock.1`, `.2`,
- * ...) with an exclusive create, which only one process can win for a given
- * number, and writes its process number there. The highest number is the
- * lock. A holder that died is taken over by creating the number after its
- * own, so taking over never deletes a lock and never leaves a moment with
- * none: no file system offers "delete this file only if it is still the dead
- * one", and every scheme that deletes then creates lets a third process in.
- * A lock is never taken for being old, since a live holder may be waiting
- * on the keychain. Old numbers of dead holders are removed by the next
- * holder, and each holder removes its own number when it is done.
+ * A live holder's lock is never removed, however old. A dead holder's lock
+ * is removed only by the acp that wins the claim for that very lock: a file
+ * named from a hash of the dead lock's token, made with the same exclusive
+ * create. Inside its claim the winner reads the lock again and removes it
+ * only if it still holds that token. Tokens are never reused, so an acp
+ * acting on an old view of the lock finds a different token and removes
+ * nothing; and no file is ever removed while the acp that made it runs. A
+ * claimant that died is succeeded by a claim named from its own token, so
+ * no name is ever used twice. (Schemes that delete a lock and make a new one
+ * by name, or reuse names, let a third acp in between.)
  */
-type LockStep = { held: string } | { wait: true };
+type LockStep = { held: true } | { wait: true } | { again: true };
+type LockHooks = { beforeClaim?: () => void; beforeTakeover?: () => void };
 
-const lockPrefix = (file: string) => `${path.basename(file)}.lock.`;
+const newToken = () => `${process.pid}-${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
-function lockNumbers(file: string): number[] {
-  const prefix = lockPrefix(file);
-  let names: string[];
-  try { names = fs.readdirSync(path.dirname(file)); } catch { return []; }
-  return names.filter(name => name.startsWith(prefix)).map(name => Number(name.slice(prefix.length)))
-    .filter(number => Number.isSafeInteger(number) && number > 0).sort((a, b) => a - b);
+type Seen = { text: string } | 'missing' | 'unreadable';
+function readLock(file: string): Seen {
+  try { return { text: fs.readFileSync(file, 'utf8') }; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable'; }
 }
 
-const lockPath = (file: string, number: number) => path.join(path.dirname(file), `${lockPrefix(file)}${number}`);
-
-/** True while the holder of this lock file may be running. One acp cannot check (no access, say) counts as running. */
-function holderAlive(lock: string): boolean {
-  let text: string;
-  let age: number;
-  try { text = fs.readFileSync(lock, 'utf8').trim(); age = Date.now() - fs.statSync(lock).mtimeMs; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
-  const pid = Number(text.split(':')[0]);
-  // Created but not yet written: its holder is about to write it, unless it
-  // died in between, which a long time without the number shows.
-  if (!Number.isInteger(pid) || pid <= 0) return age < 30_000;
+/** True while the process that wrote this token may be running. */
+function tokenAlive(text: string): boolean {
+  const pid = Number(text.trim().split(/[:-]/)[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-/** One try at the lock: holds it, or says to wait and try again. */
-function tryLock(file: string, token: string, hooks: { beforeTakeover?: () => void }): LockStep {
-  const numbers = lockNumbers(file);
-  const top = numbers.at(-1);
-  if (top !== undefined) {
-    if (holderAlive(lockPath(file, top))) return { wait: true };
-    hooks.beforeTakeover?.();
-  }
-  const mine = lockPath(file, (top ?? 0) + 1);
-  try {
-    const fd = fs.openSync(mine, 'wx', 0o600);
-    try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); }
-  } catch (error) {
-    // Another acp took that number first: it holds the lock now.
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { wait: true };
-    throw error;
-  }
-  // Numbers below this one belong to holders that are gone; only a dead
-  // holder's is removed, and a live one below a held lock cannot exist.
-  for (const number of numbers) {
-    const old = lockPath(file, number);
-    if (!holderAlive(old)) fs.rmSync(old, { force: true });
-  }
-  return { held: mine };
+/** Creates `file` holding `text`, whole, or returns false if it is there. */
+function createWhole(file: string, text: string): boolean {
+  const draft = `${file}.${Math.random().toString(36).slice(2)}.draft`;
+  fs.writeFileSync(draft, text, { mode: 0o600, flag: 'wx' });
+  try { fs.linkSync(draft, file); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
+  finally { fs.rmSync(draft, { force: true }); }
 }
 
-function release(held: string, token: string): void {
-  try { if (fs.readFileSync(held, 'utf8') === token) fs.rmSync(held, { force: true }); } catch { /* already gone */ }
+const claimFor = (lock: string, token: string) => `${lock}.claim.${createHash('sha256').update(token).digest('hex').slice(0, 16)}`;
+
+/** Removes the dead lock `dead` if this acp wins the claim for it; false means another acp is on it. */
+function takeOver(lock: string, dead: string, token: string, hooks: LockHooks): boolean {
+  let target = dead;
+  for (let depth = 0; depth < 32; depth++) {
+    const claim = claimFor(lock, target);
+    if (createWhole(claim, token)) {
+      try {
+        hooks.beforeTakeover?.();
+        const now = readLock(lock);
+        if (typeof now === 'object' && now.text === dead) fs.rmSync(lock, { force: true });
+        return true;
+      } finally {
+        // Only its own claim, which no other acp removes while this one runs.
+        const mine = readLock(claim);
+        if (typeof mine === 'object' && mine.text === token) fs.rmSync(claim, { force: true });
+      }
+    }
+    const holder = readLock(claim);
+    if (holder === 'missing') continue; // just finished: try the claim again
+    if (holder === 'unreadable' || tokenAlive(holder.text)) return false;
+    target = holder.text; // the claimant died: claim after it, by its token
+  }
+  return false;
 }
 
-const newToken = () => `${process.pid}:${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+/** One try at the lock. */
+function tryLock(file: string, token: string, hooks: LockHooks): LockStep {
+  const lock = `${file}.lock`;
+  if (createWhole(lock, token)) return { held: true };
+  const seen = readLock(lock);
+  if (seen === 'missing') return { again: true };
+  // One acp cannot check (no access, say) counts as running.
+  if (seen === 'unreadable' || tokenAlive(seen.text)) return { wait: true };
+  hooks.beforeClaim?.();
+  return takeOver(lock, seen.text, token, hooks) ? { again: true } : { wait: true };
+}
+
+function release(file: string, token: string): void {
+  const lock = `${file}.lock`;
+  // Its own lock only; no other acp removes a running holder's lock.
+  const seen = readLock(lock);
+  if (typeof seen === 'object' && seen.text === token) fs.rmSync(lock, { force: true });
+}
 
 /** Holds the lock while `work` runs, waiting without blocking: for work that itself waits, such as a keychain save. */
-export async function withFileLockAsync<T>(file: string, work: () => Promise<T>, hooks: { beforeTakeover?: () => void } = {}): Promise<T> {
+export async function withFileLockAsync<T>(file: string, work: () => Promise<T>, hooks: LockHooks = {}): Promise<T> {
   const token = newToken();
   const started = Date.now();
-  let held: string;
-  for (;;) {
+  for (let tries = 0; ; tries++) {
     const step = tryLock(file, token, hooks);
-    if ('held' in step) { held = step.held; break; }
+    if ('held' in step) break;
     if (Date.now() - started > 60_000) throw new Error('Keys are being changed by another acp; try again.');
-    await new Promise(resolve => setTimeout(resolve, 25));
+    // A takeover is tried again at once, but never twice in a row without
+    // letting other work run.
+    await new Promise(resolve => setTimeout(resolve, 'again' in step && tries % 2 === 0 ? 0 : 25));
   }
-  try { return await work(); } finally { release(held, token); }
+  try { return await work(); } finally { release(file, token); }
 }
 
 /** The same lock for short work that does not wait, such as rewriting `.env`; it blocks while it waits. */
 export function withFileLock<T>(file: string, work: () => T): T {
   const token = newToken();
   const started = Date.now();
-  let held: string;
   for (;;) {
     const step = tryLock(file, token, {});
-    if ('held' in step) { held = step.held; break; }
+    if ('held' in step) break;
     if (Date.now() - started > 5_000) throw new Error(`${file} is being changed by another acp; try again.`);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    if ('wait' in step) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   }
-  try { return work(); } finally { release(held, token); }
+  try { return work(); } finally { release(file, token); }
 }
 
 /** Key sets known to be half-written, by store and service, kept where every acp of this person reads them. */
