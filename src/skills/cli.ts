@@ -5,7 +5,7 @@
 
 import { AGENT_NAMES, scanAgents, type Agent, type FoundItem, type Kind, type Where } from './scan.js';
 import { cleanServer } from './mcp.js';
-import { importItems, loadMcp, loadRecord, planImport, type Mode } from './import.js';
+import { importItems, loadMcp, loadRecord, planImport, withImportLocks, type Mode } from './import.js';
 import { disableHook, enableHook, hookScripts, loadPluginRecord } from './plugins.js';
 
 export const IMPORT_USAGE = `acp import                          show the skills, commands, MCP servers, subagents and hooks your agents have
@@ -93,8 +93,14 @@ export function runImportCommand(args: string[], where: Where): { output: string
     if (at < 0) continue;
     const name = args[at + 1];
     if (!name || name.startsWith('--')) return { output: `Name the hook: acp import ${flag} <name>\n${IMPORT_USAGE}`, exitCode: 1 };
-    const result = run(where.root, name);
-    return { output: result.message, exitCode: result.ok ? 0 : 1 };
+    // Under the import lock, so two changes at once cannot each write the
+    // record and settings from what they read before the other wrote.
+    try {
+      const result = withImportLocks(where.root, () => run(where.root, name));
+      return { output: result.message, exitCode: result.ok ? 0 : 1 };
+    } catch (error) {
+      return { output: `${name} was not changed: ${error instanceof Error ? error.message : error}`, exitCode: 1 };
+    }
   }
   const yes = args.includes('--yes');
   const mode: Mode = args.includes('--link') ? 'link' : 'copy';

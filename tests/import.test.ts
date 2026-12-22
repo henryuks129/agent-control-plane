@@ -1972,3 +1972,107 @@ test("ACP replaces only its own unchanged copy of a subagent", () => {
   assert.match(report.refused.join('\n'), /reviewer.*changed/);
   assert.match(fs.readFileSync(path.join(root, '.claude/agents/reviewer.md'), 'utf8'), /My own change/);
 });
+
+// ---- Third review of plugin import ----
+
+test('Git variables pointing at another repository do not decide where plugin parts are kept out of Git', () => {
+  const { home, root } = fixture();
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-other-repo-'));
+  execFileSync('git', ['init', '-q'], { cwd: other });
+  const saved = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE };
+  process.env.GIT_DIR = path.join(other, '.git');
+  process.env.GIT_WORK_TREE = other;
+  let report;
+  try {
+    report = importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  } finally {
+    if (saved.dir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved.dir;
+    if (saved.tree === undefined) delete process.env.GIT_WORK_TREE; else process.env.GIT_WORK_TREE = saved.tree;
+  }
+  assert.deepEqual(report.imported, ['claude:mcp:notes'], report.refused.join('\n'));
+  assert.ok(ignoredByGit(root, '.acp/local/plugins.json'));
+  assert.doesNotMatch(fs.readFileSync(path.join(other, '.git/info/exclude'), 'utf8'), /plugins\.json/);
+});
+
+test('a plugin part is not written when the project still tells Git to include it', () => {
+  const { home, root } = fixture();
+  write(path.join(root, '.gitignore'), '!/.acp/local/plugins.json\n!/.claude/agents/reviewer.md\n');
+  const report = importItems(scanAgents({ home, root }), ['claude:mcp:notes', 'claude:agent:reviewer'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /Git would still/);
+  assert.equal(fs.existsSync(path.join(root, '.acp/local/plugins.json')), false);
+  assert.equal(fs.existsSync(path.join(root, '.claude/agents/reviewer.md')), false);
+});
+
+test('a subagent copy is not left behind when its record cannot be saved', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:mcp:helper-web'], { root, mode: 'copy' });
+  const local = path.join(root, '.acp/local');
+  fs.chmodSync(local, 0o555);
+  let report;
+  try {
+    report = importItems(scanAgents({ home, root }), ['claude:agent:reviewer'], { root, mode: 'copy' });
+  } finally {
+    fs.chmodSync(local, 0o755);
+  }
+  assert.deepEqual(report.imported, []);
+  assert.equal(fs.existsSync(path.join(root, '.claude/agents/reviewer.md')), false);
+  const retry = importItems(scanAgents({ home, root }), ['claude:agent:reviewer'], { root, mode: 'copy' });
+  assert.deepEqual(retry.imported, ['claude:agent:reviewer'], retry.refused.join('\n'));
+});
+
+test('a file planted where ACP might stage the record is never written through', () => {
+  const { home, root } = fixture();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-outside-'));
+  write(path.join(outside, 'target'), 'theirs\n');
+  fs.mkdirSync(path.join(root, '.acp/local'), { recursive: true });
+  fs.symlinkSync(path.join(outside, 'target'), path.join(root, `.acp/local/plugins.json.${process.pid}.tmp`));
+  importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  assert.equal(fs.readFileSync(path.join(outside, 'target'), 'utf8'), 'theirs\n');
+});
+
+test('a hook whose script path runs on past the part ACP can read is refused', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ hooks: [{ type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"suffix' }] }],
+  } }));
+  const report = importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /cannot check/);
+});
+
+test('a hook is not turned on or off while an import holds the lock', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  write(path.join(root, '.acp/.import.lock'), `${process.pid}\n`);
+  const result = runImportCommand(['--enable-hook', 'helper-PreToolUse-1'], { home, root });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.output, /another import/);
+  assert.equal(fs.existsSync(path.join(root, '.claude/settings.local.json')), false);
+});
+
+test('two hooks with the same matcher and command each keep their own entry', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo same', timeout: 10 }, { type: 'command', command: 'echo same', timeout: 20 }] }],
+  } }));
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1', 'claude:hook:helper-PreToolUse-2'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  assert.equal(enableHook(root, 'helper-PreToolUse-2').ok, true);
+  const read = () => JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8')).hooks.PreToolUse
+    .flatMap((group: { hooks: Array<{ timeout: number }> }) => group.hooks.map(entry => entry.timeout));
+  assert.deepEqual(read().sort(), [10, 20]);
+  assert.equal(disableHook(root, 'helper-PreToolUse-2').ok, true);
+  assert.deepEqual(read(), [10]);
+  assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, true);
+});
+
+test('a plugin record that cannot be read is kept, not replaced', () => {
+  const { home, root } = fixture();
+  write(path.join(root, '.acp/local/plugins.json'), '{ broken');
+  const report = importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /could not be read/);
+  assert.equal(fs.readFileSync(path.join(root, '.acp/local/plugins.json'), 'utf8'), '{ broken');
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, false);
+});

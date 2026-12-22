@@ -20,7 +20,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
-import { excludeFromGit, trackedByGit } from './git.js';
+import { replaceFile } from './files.js';
+import { keepOutOfGit } from './git.js';
 import { serverForImport, type CleanServer } from './mcp.js';
 import type { FoundItem } from './scan.js';
 
@@ -60,31 +61,48 @@ interface ImportReport { imported: string[]; refused: string[]; notes: string[] 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-export function loadPluginRecord(root: string): PluginRecord {
-  let data: unknown = {};
-  try { data = JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8')); } catch { /* none yet */ }
+const recordFrom = (data: unknown): PluginRecord => {
   const part = (key: string) => (isObject(data) && isObject(data[key]) ? data[key] : {});
   return { servers: part('servers'), agents: part('agents'), hooks: part('hooks') } as PluginRecord;
+};
+
+/** The record for listing what was imported: one that cannot be read lists nothing. */
+export function loadPluginRecord(root: string): PluginRecord {
+  return readPluginRecord(root).record ?? recordFrom({});
 }
 
-/** Writes a file as one step, so a failed write never leaves it cut short. */
-function writeWhole(file: string, text: string) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const staged = `${file}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(staged, text);
-    fs.renameSync(staged, file);
-  } finally {
-    fs.rmSync(staged, { force: true });
+/**
+ * The record for changing it. It is the only note of which hooks ACP put in
+ * Claude Code's settings, so one that exists but cannot be read is never
+ * replaced: `problem` says so, and the caller changes nothing.
+ */
+export function readPluginRecord(root: string): { record?: PluginRecord; problem?: string } {
+  // A link would make ACP trust, and later replace, a file outside the project.
+  const link = linkOnTheWay(root, RECORD);
+  if (link) return { problem: `${link} is a link, so ACP will not read or write through it` };
+  let text: string;
+  try { text = fs.readFileSync(path.join(root, RECORD), 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { record: recordFrom({}) };
+    return { problem: `${RECORD} could not be read (${error instanceof Error ? error.message : error})` };
   }
+  try {
+    const data = JSON.parse(text);
+    if (isObject(data)) return { record: recordFrom(data) };
+  } catch { /* reported below */ }
+  return { problem: `${RECORD} could not be read as ACP's record. It was left as it is; fix or remove it, then try again` };
 }
+
+/**
+ * Writes a file as one step under a name no one can guess, created afresh,
+ * so neither a failed write nor a link planted beside it can touch anything else.
+ */
+const writeWhole = replaceFile;
 
 export function savePluginRecord(root: string, record: PluginRecord) {
-  const problem = cannotWrite(root, RECORD);
-  if (problem) throw new Error(problem);
   // A project need not ignore `.acp/local/` itself, so the record is kept
   // out of Git here, before it is written: it holds paths in the home folder.
-  excludeFromGit(root, `/${RECORD}`);
+  const problem = cannotWrite(root, RECORD);
+  if (problem) throw new Error(problem);
   writeWhole(path.join(root, RECORD), `${JSON.stringify({
     about: 'Parts of Claude Code plugins brought in with acp import. They use files in the plugin folders on this computer, so this file stays here and out of Git. Hooks are off until acp import --enable-hook <name>.',
     ...record,
@@ -108,8 +126,7 @@ function linkOnTheWay(root: string, relative: string): string | undefined {
 function cannotWrite(root: string, relative: string): string | undefined {
   const link = linkOnTheWay(root, relative);
   if (link) return `${link} is a link, so ACP will not write through it`;
-  if (trackedByGit(root, relative)) return `${relative} is tracked by Git, so what ACP writes there would be committed. Take it out of Git (git rm --cached ${relative}) to keep it on this computer`;
-  return undefined;
+  return keepOutOfGit(root, relative);
 }
 
 /** A regular file read whole, or why it cannot be. */
@@ -135,9 +152,13 @@ const ANY_REFERENCE = /CLAUDE_PLUGIN_ROOT/g;
  * runs could then change without ACP noticing, so such a hook is refused.
  */
 export function hookScripts(command: string): { scripts: string[]; unreadable: boolean } {
-  const found = [...command.matchAll(SCRIPT_REFERENCE)].map(match => match[3]);
+  const matches = [...command.matchAll(SCRIPT_REFERENCE)];
+  const found = matches.map(match => match[3]);
+  // The path must end where the shell word does: in `"…/check.sh"suffix` the
+  // shell runs `check.shsuffix`, a file ACP did not read.
+  const cut = matches.some(match => !/^["']?(?:$|[\s;|&<>()])/.test(command.slice(match.index! + match[0].length)));
   const mentions = [...command.matchAll(ANY_REFERENCE)].length;
-  return { scripts: [...new Set(found)], unreadable: mentions > found.length };
+  return { scripts: [...new Set(found)], unreadable: cut || mentions > found.length };
 }
 
 /** Each script a hook runs, checked and hashed, or the reason it cannot come in. */
@@ -208,10 +229,27 @@ function importAgent(item: FoundItem, root: string, record: PluginRecord, report
   if (!read.bytes) { report.refused.push(`${item.id}: the file ${read.problem}.`); return false; }
   const kinds = findSecrets(read.bytes.toString('utf8'));
   if (kinds.length) { report.refused.push(`${item.id}: looks like it contains a secret (${kinds.join(', ')}). Not imported.`); return false; }
-  // Kept out of Git before it is written, so it is never visible there.
-  excludeFromGit(root, `/${relative}`);
-  writeWhole(dest, read.bytes.toString('utf8'));
+  // The record is saved before the copy is written, so a copy on disk is
+  // always one the record says is ACP's; if the copy then fails, the record
+  // is put back. (cannotWrite above already kept the copy out of Git.)
+  const before = Object.hasOwn(record.agents, item.name) ? record.agents[item.name] : undefined;
+  const restore = () => { if (before) record.agents[item.name] = before; else delete record.agents[item.name]; };
   record.agents[item.name] = { id: item.id, from: item.from, summary: item.summary, sha256: sha256(read.bytes) };
+  try {
+    savePluginRecord(root, record);
+  } catch (error) {
+    restore();
+    report.refused.push(`${item.id}: its record could not be saved (${error instanceof Error ? error.message : error}). Nothing was copied.`);
+    return false;
+  }
+  try {
+    writeWhole(dest, read.bytes.toString('utf8'));
+  } catch (error) {
+    restore();
+    try { savePluginRecord(root, record); } catch { /* the record names a copy that is not there; a retry writes it */ }
+    report.refused.push(`${item.id}: ${relative} could not be written (${error instanceof Error ? error.message : error}).`);
+    return false;
+  }
   // Codex has no subagent format, and turning one into a skill would make a
   // role description read as a how-to; it is listed as Claude Code only.
   report.notes.push(`${item.name}: copied to ${relative} for Claude Code only; Codex and OpenCode do not read it. It is this computer only and kept out of Git.`);
@@ -288,15 +326,18 @@ function pluginStillHas(hook: HookRecord): boolean {
 const shellQuote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
 export function enableHook(root: string, pick: string): HookResult {
-  const record = loadPluginRecord(root);
+  const { record, problem: unreadable } = readPluginRecord(root);
+  if (!record) return { ok: false, message: `${pick} was not turned on: ${unreadable}.` };
   const found = findHook(record, pick);
   if (!found) return { ok: false, message: `${pick} was not imported. Import it first: acp import ${pick} --yes` };
   const [name, hook] = found;
   const { settings, problem } = readSettings(root);
   if (!settings) return { ok: false, message: `${name} was not turned on: ${problem}.` };
   // Outside its plugin, Claude Code does not set CLAUDE_PLUGIN_ROOT, so the
-  // command sets it first and is otherwise exactly as recorded.
-  const command = `CLAUDE_PLUGIN_ROOT=${shellQuote(hook.pluginRoot)}; export CLAUDE_PLUGIN_ROOT; ${hook.command}`;
+  // command sets it first and is otherwise exactly as recorded. It starts
+  // with `: acp-hook <name>`, a shell no-op, so each hook's entry is its own
+  // even when two hooks run the same command.
+  const command = `: acp-hook ${name}; CLAUDE_PLUGIN_ROOT=${shellQuote(hook.pluginRoot)}; export CLAUDE_PLUGIN_ROOT; ${hook.command}`;
   const hooks = isObject(settings.hooks) ? settings.hooks : {};
   const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
   // A retry after a failed step finds the entry already there and does not add it twice.
@@ -329,8 +370,7 @@ export function enableHook(root: string, pick: string): HookResult {
     hooks[hook.event] = groups;
     settings.hooks = hooks;
     try {
-      // Claude Code keeps this file on this computer; ACP makes sure Git does too.
-      excludeFromGit(root, `/${SETTINGS}`);
+      // Claude Code keeps this file on this computer; readSettings made sure Git does too.
       writeWhole(path.join(root, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
     } catch (error) {
       record.hooks[name] = hook;
@@ -352,7 +392,8 @@ export function enableHook(root: string, pick: string): HookResult {
 }
 
 export function disableHook(root: string, pick: string): HookResult {
-  const record = loadPluginRecord(root);
+  const { record, problem: unreadable } = readPluginRecord(root);
+  if (!record) return { ok: false, message: `${pick} was not turned off: ${unreadable}.` };
   const found = findHook(record, pick);
   if (!found) return { ok: false, message: `${pick} was not imported, so there is nothing to turn off.` };
   const [name, hook] = found;

@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
 import { serverForImport, type CleanServer } from './mcp.js';
-import { importPluginPart, loadPluginRecord, savePluginRecord } from './plugins.js';
+import { importPluginPart, loadPluginRecord, readPluginRecord, savePluginRecord } from './plugins.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
 import { addIgnoreLine, CREDENTIAL_FILE, IMPORT_RECORD, removeIgnoreLines } from './files.js';
 
@@ -353,6 +353,23 @@ export function lockGitRepository(root: string): (() => void) | null {
   return git ? lockRepository(git) : null;
 }
 
+/**
+ * Runs `run` holding the same locks an import takes, for anything else that
+ * changes what an import writes: turning a plugin hook on or off. Throws
+ * `LockBusy` while another import or hook change holds them.
+ */
+export function withImportLocks<T>(root: string, run: () => T): T {
+  const releases: Array<() => void> = [];
+  try {
+    releases.push(lockImports(root));
+    const git = gitDirs(root);
+    if (git) releases.push(lockRepository(git));
+    return run();
+  } finally {
+    for (const release of releases.reverse()) release();
+  }
+}
+
 function takeLock(file: string, shown: string): () => void {
   const mine = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
   fs.writeFileSync(mine, `${process.pid}\n`);
@@ -685,8 +702,9 @@ function importLocked(picked: FoundItem[], root: string, mode: Mode, report: Imp
   const servers = loadMcp(root);
   // Plugin parts are recorded apart, on this computer only, so importing one
   // leaves what the project commits unchanged.
-  const plugins = loadPluginRecord(root);
-  let pluginParts = 0;
+  const pluginRead = readPluginRecord(root);
+  const plugins = pluginRead.record ?? loadPluginRecord(root);
+  const pluginIds: string[] = [];
 
   for (const item of picked) {
     if (item.kind === 'mcp' && !item.plugin) { importServer(item, servers, plugins.servers, report); continue; }
@@ -695,8 +713,9 @@ function importLocked(picked: FoundItem[], root: string, mode: Mode, report: Imp
       continue;
     }
     if (item.plugin) {
+      if (pluginRead.problem) { report.refused.push(`${item.id}: ${pluginRead.problem}.`); continue; }
       try {
-        if (importPluginPart(item, root, plugins, servers, report)) pluginParts++;
+        if (importPluginPart(item, root, plugins, servers, report)) pluginIds.push(item.id);
       } catch (error) {
         report.refused.push(`${item.id}: could not be imported (${error instanceof Error ? error.message : error}).`);
       }
@@ -718,8 +737,16 @@ function importLocked(picked: FoundItem[], root: string, mode: Mode, report: Imp
     }
   }
 
-  if (pluginParts) savePluginRecord(root, plugins);
-  if (report.imported.length > pluginParts) {
+  if (pluginIds.length) {
+    try {
+      savePluginRecord(root, plugins);
+    } catch (error) {
+      // Without the record nothing of these is kept, so none counts as imported.
+      report.imported = report.imported.filter(id => !pluginIds.includes(id));
+      for (const id of pluginIds) report.refused.push(`${id}: the plugin record could not be saved (${error instanceof Error ? error.message : error}).`);
+    }
+  }
+  if (report.imported.some(id => !pluginIds.includes(id))) {
     // The record is already saved with each skill; MCP servers and the
     // knowledge block are written once, from the record as it is now.
     if (Object.keys(servers).length) {
