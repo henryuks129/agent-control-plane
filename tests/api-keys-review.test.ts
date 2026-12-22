@@ -246,3 +246,15 @@ test('a key from any source is checked before use, so redaction can always find 
   await assert.rejects(shortExtra.credentials(apiProviderById('cloudflare')!), /CLOUDFLARE_ACCOUNT_ID/);
   assert.deepEqual(await new KeyStore({ backends: [], env: { OLLAMA_API_KEY: KEY } }).credentials(ollama), { key: KEY, extra: {} });
 });
+
+test('a long line shortened by redaction does not show part of a key across two writes', () => {
+  const key = 'A'.repeat(1024);
+  let shown = '';
+  const out = lineRedactor([key], text => { shown += text; });
+  // Redacting 64 whole keys leaves far fewer characters than the tail kept back.
+  out.write(key.repeat(64) + key.slice(0, 300));
+  out.write(key.slice(300) + '\n');
+  out.end();
+  assert.ok(!shown.includes('A'.repeat(4)), shown.slice(0, 200));
+  assert.equal(shown, `${'[redacted]'.repeat(65)}\n`);
+});
