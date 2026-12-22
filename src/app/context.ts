@@ -224,6 +224,9 @@ export function toTurnContext(context: ResolvedContext): TurnContext {
 
 const contextFile = (dataDir: string, sessionId: string, turn: number) => path.join(dataDir, 'sessions', sessionId, `context-${turn}.json`);
 
+/** Removes what an earlier try at this turn saved: a turn taken back gives its number to the next one. */
+export const forgetTurnContext = (dataDir: string, sessionId: string, turn: number) => fs.rmSync(contextFile(dataDir, sessionId, turn), { force: true });
+
 /** What a turn was given, and the person's own words, kept apart from the request the agent got. */
 export interface SavedTurn { context: TurnContext; words: string }
 

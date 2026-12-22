@@ -11,6 +11,7 @@ import { agentStatus, type CommandRunner } from '../providers/detect.js';
 import { AGENTS, agentById, checkModelName, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
 
 export const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
+import { forgetTurnContext } from '../app/context.js';
 import { isApplying, withDecisions } from '../app/decisions.js';
 import { NotNow, type QueuedRef } from './queue-store.js';
 import { SessionStore, type Session, type Turn } from './store.js';
@@ -312,6 +313,7 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   // follow-up came in.
   const prepare = options.prepare ?? (async (session: Session) => { await attachSkills(session.worktree, [], undefined, { scope: CHOSEN_SCOPE }); });
   try {
+    forgetTurnContext(where.dataDir, opened.id, opened.turns);
     // A stop asked for while the turn is prepared (waiting for a lock, say) is
     // checked before anything is written, not only before the worker starts.
     await prepare(opened, () => withStore(where, store => store.get(opened.id)?.stopping === opened.turns));

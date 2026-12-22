@@ -554,6 +554,21 @@ test('the app queues, edits, moves, removes and resumes, and a queued message ke
   });
 });
 
+test('a message put back leaves nothing behind for the turn that takes its number', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Look at the docs', { context: { folders: ['docs'] } });
+  await runTurn(p.where, id, { run: p.run });
+  await startQueued(p.where, { ...p.deps, startWorker: () => undefined });
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  await sendFollowUp(p.where, id, 'Something else', p.deps);
+  await withApp(p, async call => {
+    const [, turn] = (await call<ThreadDetail>(`/threads/${id}`)).body.turnsList;
+    assert.equal(turn.request, 'Something else');
+    assert.equal(turn.context, null);
+  });
+});
+
 test('the live stream carries the queue, so every open page shows the same one', async () => {
   const p = setup();
   await withApp(p, async (call, base) => {
