@@ -103,9 +103,22 @@ const handoff = (where: Pick<Where, 'dataDir'>) => ({ dataDir: where.dataDir });
  * After a handoff failed or was turned away: releases the turn this process
  * opened, unless a worker has recorded itself for it meanwhile (that worker
  * then owns it). A turn a stop was asked for ends as stopped.
+ *
+ * If the lock outlasts the wait, the release is tried again later, waiting
+ * longer each time (up to 30 s): a check releases a turn only once its
+ * launcher has gone, so in a server that keeps running nothing else would.
+ * The timer does not keep a command running; once it exits, the next check
+ * releases the turn. `busyMs` and `retryMs` are shortened in tests.
  */
-function releaseOwnLaunch(where: Pick<Where, 'dataDir'>, id: string, turn: number) {
-  try { withStore(handoff(where), store => store.releaseLaunch(id, turn, process.pid)); } catch { /* Released by the next check once this process has gone. */ }
+export function releaseOwnLaunch(where: Pick<Where, 'dataDir'>, id: string, turn: number, options: { busyMs?: number; retryMs?: number } = {}) {
+  const attempt = (delay: number) => {
+    try {
+      withStore({ dataDir: where.dataDir, busyMs: options.busyMs }, store => store.releaseLaunch(id, turn, process.pid));
+    } catch {
+      setTimeout(() => attempt(Math.min(delay * 2, 30_000)), delay).unref();
+    }
+  };
+  attempt(options.retryMs ?? 1000);
 }
 
 function withStore<T>(where: Pick<Where, 'dataDir' | 'busyMs'>, work: (store: SessionStore) => T): T {

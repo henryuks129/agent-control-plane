@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { findChats, forgetChats, importChats, searchChats, showChat, type ChatDeps } from '../src/chats/service.js';
 import type { SessionDeps } from '../src/sessions/service.js';
 import { chatId as chatIdFor } from '../src/chats/files.js';
+import { snippet } from '../src/chats/store.js';
 
 // ---- A repository, and the folders the agents keep their chats in ----
 
@@ -553,4 +554,11 @@ test('chats dropped while an import is still finding chats are not brought back'
   assert.equal(result.imported.length, 0);
   assert.ok(result.failed.length > 0 && result.failed.every(failure => /removed while/.test(failure.error)));
   assert.ok((await findChats(where, { home, rpc: noAppServer })).every(chat => !chat.imported));
+});
+
+test('a snippet shows the match even when lower case is longer than the text', () => {
+  // Each İ becomes two characters in lower case, so the match is further along there than in the text.
+  const text = `${'İ'.repeat(200)}NEEDLE`;
+  assert.match(snippet(text, 'needle'), /NEEDLE/);
+  assert.match(snippet(`start ${'İ'.repeat(5)} the NEEDLE here`, 'needle'), /the NEEDLE here/);
 });
