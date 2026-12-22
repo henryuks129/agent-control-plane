@@ -442,3 +442,28 @@ test('a removed key is reported as removed even when its model list cannot be cl
     } finally { fs.chmodSync(dataDir, 0o700); }
   }
 });
+
+test('a lock is never seen empty: it appears only by linking a finished file into place', async t => {
+  const dir = temp();
+  const file = path.join(dir, 'keys');
+  const lock = `${file}.lock`;
+  const direct: string[] = [];
+  const linked: string[] = [];
+  const write = fs.writeFileSync;
+  const open = fs.openSync;
+  const link = fs.linkSync;
+  t.mock.method(fs, 'writeFileSync', (target: fs.PathOrFileDescriptor, ...rest: unknown[]) => { if (target === lock) direct.push('writeFileSync'); return (write as (...args: unknown[]) => void)(target, ...rest); });
+  t.mock.method(fs, 'openSync', (target: fs.PathLike, ...rest: unknown[]) => { if (target === lock) direct.push('openSync'); return (open as (...args: unknown[]) => number)(target, ...rest); });
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => { if (to === lock) linked.push(String(from)); return link(from, to); });
+  let inside = '';
+  await withFileLockAsync(file, async () => { inside = fs.readFileSync(lock, 'utf8'); });
+  t.mock.restoreAll();
+  assert.deepEqual(direct, [], 'the lock is never created empty and written afterwards');
+  assert.equal(linked.length, 1);
+  assert.match(inside, new RegExp(`^${process.pid}-`), 'it holds its holder\'s token from the start');
+  // A file there with no process number is no live holder's, since a live one is never empty.
+  fs.writeFileSync(lock, '');
+  const started = Date.now();
+  await withFileLockAsync(file, async () => {});
+  assert.ok(Date.now() - started < 1000);
+});
