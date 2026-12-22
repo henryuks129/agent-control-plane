@@ -76,7 +76,7 @@ export function whisperEngine({ env = process.env, home = os.homedir(), platform
     const setup: EngineStatus['setup'] = [];
     if (!program) {
       setup.push(env.ACP_WHISPER_BIN ? { text: `ACP_WHISPER_BIN is set, but there is no program at ${env.ACP_WHISPER_BIN}. Correct it, then restart acp.` }
-        : platform === 'darwin' ? { text: 'Install the speech program:', command: 'brew install whisper-cpp' }
+        : platform === 'darwin' ? { text: 'Install the speech program:', command: 'brew install whisper.cpp' }
         : { text: `Install whisper.cpp so that whisper-cli is on your PATH, then restart acp. See ${GUIDE}.` });
     }
     if (!model) {

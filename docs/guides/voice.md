@@ -23,7 +23,7 @@ download either one for you.
 
 acp uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT licence).
 
-- macOS: `brew install whisper-cpp`
+- macOS: `brew install whisper.cpp`
 - Linux and Windows: build it or take a release from its page, and put
   `whisper-cli` on your `PATH`. Restart acp afterwards.
 

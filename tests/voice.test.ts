@@ -78,7 +78,7 @@ test('with no speech program, the setup steps say how to install it and where a 
   try {
     const mac = whisperEngine({ env: { PATH: home }, home, platform: 'darwin' }).status();
     assert.equal(mac.state, 'no-engine');
-    assert.equal(mac.setup[0].command, 'brew install whisper-cpp');
+    assert.equal(mac.setup[0].command, 'brew install whisper.cpp');
     assert.match(mac.setup[1].text, /\.acp[\\/]models/);
     const linux = whisperEngine({ env: { PATH: home }, home, platform: 'linux' }).status();
     assert.equal(linux.setup[0].command, undefined);
