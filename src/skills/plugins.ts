@@ -52,7 +52,7 @@ export interface HookRecord {
 
 export interface PluginRecord {
   servers: { [name: string]: CleanServer };
-  agents: { [name: string]: { id: string; from: string; summary: string; sha256: string } };
+  agents: { [name: string]: { id: string; from: string; summary: string; sha256: string; replacing?: string } };
   hooks: { [name: string]: HookRecord };
 }
 
@@ -138,27 +138,50 @@ function readFile(file: string, limit: number): { bytes?: Buffer; problem?: stri
   return { bytes: fs.readFileSync(file) };
 }
 
-// The plugin folder followed by a path: `${CLAUDE_PLUGIN_ROOT}/x`,
-// `$CLAUDE_PLUGIN_ROOT/x`, and with the folder quoted on its own, `"${CLAUDE_PLUGIN_ROOT}"/x`.
-const SCRIPT_REFERENCE = /(["']?)\$(\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)\1\/([^\s"'`;|&<>()$]+)/g;
-// Every mention counts, in any form (`${CLAUDE_PLUGIN_ROOT:-x}` included), so
-// one the reference above cannot read makes the command unreadable.
-const ANY_REFERENCE = /CLAUDE_PLUGIN_ROOT/g;
+/**
+ * The shell words of a command, each with its value once quotes are taken
+ * off. `literal` is set when a `$` in the word cannot expand: it was inside
+ * single quotes or after a backslash. Words end only at whitespace or an
+ * operator outside quotes, as in the shell, so `"a;b"` stays one word.
+ */
+function shellWords(command: string): Array<{ value: string; literal: boolean }> {
+  const words: Array<{ value: string; literal: boolean }> = [];
+  let word: { value: string; literal: boolean } | undefined;
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (!quote && (/\s/.test(c) || ';|&<>()'.includes(c))) { word = undefined; continue; }
+    if (!word) { word = { value: '', literal: false }; words.push(word); }
+    if (c === quote) { quote = undefined; continue; }
+    if (!quote && (c === '"' || c === "'")) { quote = c; continue; }
+    if (c === '\\' && quote !== "'") { word.literal = true; word.value += command[++i] ?? ''; continue; }
+    if (c === '$' && quote === "'") word.literal = true;
+    word.value += c;
+  }
+  return words;
+}
+
+// A word that is the plugin folder and a plain path inside it, nothing more.
+const SCRIPT_WORD = /^\$(?:\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT)\/([A-Za-z0-9._@+/-]+)$/;
 
 /**
  * The plugin files a hook command names through `${CLAUDE_PLUGIN_ROOT}`.
- * `unreadable` is set when the command uses the plugin folder in a way that
- * cannot be read as a file (`cd "$CLAUDE_PLUGIN_ROOT" && ./run.sh`): what it
- * runs could then change without ACP noticing, so such a hook is refused.
+ * `unreadable` is set when any shell word that mentions the plugin folder is
+ * not exactly the folder and a plain path (`cd "$CLAUDE_PLUGIN_ROOT"`,
+ * `"${CLAUDE_PLUGIN_ROOT}/a;b"`, `${CLAUDE_PLUGIN_ROOT:-x}/a`, a quoted or
+ * escaped `$`): what it runs could then differ from what ACP checked, so
+ * such a hook is refused.
  */
 export function hookScripts(command: string): { scripts: string[]; unreadable: boolean } {
-  const matches = [...command.matchAll(SCRIPT_REFERENCE)];
-  const found = matches.map(match => match[3]);
-  // The path must end where the shell word does: in `"…/check.sh"suffix` the
-  // shell runs `check.shsuffix`, a file ACP did not read.
-  const cut = matches.some(match => !/^["']?(?:$|[\s;|&<>()])/.test(command.slice(match.index! + match[0].length)));
-  const mentions = [...command.matchAll(ANY_REFERENCE)].length;
-  return { scripts: [...new Set(found)], unreadable: cut || mentions > found.length };
+  const scripts: string[] = [];
+  let unreadable = false;
+  for (const word of shellWords(command)) {
+    if (!word.value.includes('CLAUDE_PLUGIN_ROOT')) continue;
+    const match = word.literal ? null : SCRIPT_WORD.exec(word.value);
+    if (match) scripts.push(match[1]);
+    else unreadable = true;
+  }
+  return { scripts: [...new Set(scripts)], unreadable };
 }
 
 /** Each script a hook runs, checked and hashed, or the reason it cannot come in. */
@@ -220,7 +243,10 @@ function importAgent(item: FoundItem, root: string, record: PluginRecord, report
       return false;
     }
     const now = readFile(dest, MAX_AGENT_BYTES);
-    if (!now.bytes || sha256(now.bytes) !== own.sha256) {
+    // `replacing` is the copy a reimport set out to replace: if that reimport
+    // failed partway, the old copy is still ACP's own.
+    const digest = now.bytes ? sha256(now.bytes) : '';
+    if (digest !== own.sha256 && digest !== own.replacing) {
       report.refused.push(`${item.id}: ${relative} changed since ACP copied it. It was left as it is; move your changes elsewhere to import it again.`);
       return false;
     }
@@ -234,7 +260,12 @@ function importAgent(item: FoundItem, root: string, record: PluginRecord, report
   // is put back. (cannotWrite above already kept the copy out of Git.)
   const before = Object.hasOwn(record.agents, item.name) ? record.agents[item.name] : undefined;
   const restore = () => { if (before) record.agents[item.name] = before; else delete record.agents[item.name]; };
-  record.agents[item.name] = { id: item.id, from: item.from, summary: item.summary, sha256: sha256(read.bytes) };
+  // Until the new copy is written, the record also keeps the digest of the
+  // copy on disk, so a failure at any later step, putting the record back
+  // included, leaves a copy the record still recognises.
+  const onDisk = fs.existsSync(dest) ? readFile(dest, MAX_AGENT_BYTES).bytes : undefined;
+  const entry = { id: item.id, from: item.from, summary: item.summary, sha256: sha256(read.bytes) };
+  record.agents[item.name] = onDisk ? { ...entry, replacing: sha256(onDisk) } : entry;
   try {
     savePluginRecord(root, record);
   } catch (error) {
@@ -246,10 +277,12 @@ function importAgent(item: FoundItem, root: string, record: PluginRecord, report
     writeWhole(dest, read.bytes.toString('utf8'));
   } catch (error) {
     restore();
-    try { savePluginRecord(root, record); } catch { /* the record names a copy that is not there; a retry writes it */ }
+    try { savePluginRecord(root, record); } catch { /* the saved record still recognises the old copy through `replacing` */ }
     report.refused.push(`${item.id}: ${relative} could not be written (${error instanceof Error ? error.message : error}).`);
     return false;
   }
+  // The copy is the new one now; the end of the import saves the record without `replacing`.
+  record.agents[item.name] = entry;
   // Codex has no subagent format, and turning one into a skill would make a
   // role description read as a how-to; it is listed as Claude Code only.
   report.notes.push(`${item.name}: copied to ${relative} for Claude Code only; Codex and OpenCode do not read it. It is this computer only and kept out of Git.`);

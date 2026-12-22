@@ -84,10 +84,11 @@ through `${CLAUDE_PLUGIN_ROOT}`, looks like it holds a secret, when such a file 
 leads outside the plugin folder, or when the command uses the plugin folder
 in a way ACP cannot read as a file (`cd "$CLAUDE_PLUGIN_ROOT" && ./run.sh`),
 because a plugin update could then change what it runs unseen. ACP reads
-`${CLAUDE_PLUGIN_ROOT}/x`, `$CLAUDE_PLUGIN_ROOT/x` and
-`"${CLAUDE_PLUGIN_ROOT}"/x`, each ending where the shell word ends; any other
-mention of the plugin folder, such as `${CLAUDE_PLUGIN_ROOT:-default}` or
-`"${CLAUDE_PLUGIN_ROOT}/x"more`, is refused. Turning hooks on and off takes the
+the command as the shell splits it into words, quotes included: a word that
+mentions the plugin folder must be exactly `${CLAUDE_PLUGIN_ROOT}/path` or
+`$CLAUDE_PLUGIN_ROOT/path`, quoted or not, with a plain path. Any other
+mention, such as `${CLAUDE_PLUGIN_ROOT:-default}/x`, `"${CLAUDE_PLUGIN_ROOT}/a;b"`,
+or the folder in single quotes or after a backslash, is refused. Turning hooks on and off takes the
 same lock as an import, so two changes cannot overwrite each other. A hook that is on cannot be imported
 again until it is turned off. If the plugin is also turned on in Claude Code,
 its own copy of the hook runs there as well.

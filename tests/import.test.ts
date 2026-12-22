@@ -1677,8 +1677,15 @@ test('a design refresh beside a project skill keeps the copy another caller chos
 // ---- Plugin parts: MCP servers, subagents and hooks ----
 
 const pluginDirOf = (home: string) => path.join(home, '.claude/plugins/cache/market/helper/1.0.0');
+// Git's own location variables are removed, as ACP does, so the answer is
+// about `root` even when a test or the shell running it sets them.
+const gitEnv = () => {
+  const env = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX']) delete env[name];
+  return env;
+};
 const ignoredByGit = (root: string, file: string) => {
-  try { execFileSync('git', ['check-ignore', '-q', file], { cwd: root }); return true; } catch { return false; }
+  try { execFileSync('git', ['check-ignore', '-q', file], { cwd: root, env: gitEnv(), stdio: 'ignore' }); return true; } catch { return false; }
 };
 
 test("a scan lists a plugin's MCP servers, subagents and command hooks", () => {
@@ -1877,7 +1884,7 @@ test('a script named with the plugin folder quoted on its own is still checked, 
 test('a hook is not turned on into a settings file Git already tracks', () => {
   const { home, root } = fixture();
   write(path.join(root, '.claude/settings.local.json'), '{}\n');
-  execFileSync('git', ['add', '.claude/settings.local.json'], { cwd: root });
+  execFileSync('git', ['add', '-f', '.claude/settings.local.json'], { cwd: root });
   importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
   const on = enableHook(root, 'helper-PreToolUse-1');
   assert.equal(on.ok, false);
@@ -2038,7 +2045,8 @@ test('a hook whose script path runs on past the part ACP can read is refused', (
   } }));
   const report = importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
   assert.deepEqual(report.imported, []);
-  assert.match(report.refused.join('\n'), /cannot check/);
+  // The whole shell word is read, so the file checked is the one the shell runs.
+  assert.match(report.refused.join('\n'), /scripts\/check\.shsuffix is not in the plugin folder/);
 });
 
 test('a hook is not turned on or off while an import holds the lock', () => {
@@ -2075,4 +2083,137 @@ test('a plugin record that cannot be read is kept, not replaced', () => {
   assert.match(report.refused.join('\n'), /could not be read/);
   assert.equal(fs.readFileSync(path.join(root, '.acp/local/plugins.json'), 'utf8'), '{ broken');
   assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, false);
+});
+
+// ---- Follow-up replies on the third review ----
+
+test('the Git check in these tests answers about the project even with Git variables set', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-other-repo-'));
+  execFileSync('git', ['init', '-q'], { cwd: other });
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = path.join(other, '.git');
+  try {
+    assert.ok(ignoredByGit(root, '.acp/local/plugins.json'));
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
+  }
+});
+
+test('a folder whose name starts with a bracket is still kept out of Git', () => {
+  const { home, root } = fixture();
+  const nested = path.join(root, '[app]');
+  fs.mkdirSync(nested);
+  const report = importItems(scanAgents({ home, root: nested }), ['claude:mcp:notes'], { root: nested, mode: 'copy' });
+  assert.equal(report.imported.length, 1, report.refused.join('\n'));
+  assert.ok(ignoredByGit(root, '[app]/.acp/local/plugins.json'));
+});
+
+test('a shell operator inside the quotes is part of the path, so the hook is refused', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), 'scripts/check.sh;other'), 'echo other\n');
+  write(path.join(pluginDirOf(home), 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ hooks: [
+      { type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh;other"' },
+      { type: 'command', command: "sh '${CLAUDE_PLUGIN_ROOT}/scripts/check.sh'" },
+      { type: 'command', command: 'sh \\${CLAUDE_PLUGIN_ROOT}/scripts/check.sh' },
+      { type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"; echo done' },
+    ] }],
+  } }));
+  const report = importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1', 'claude:hook:helper-PreToolUse-2', 'claude:hook:helper-PreToolUse-3', 'claude:hook:helper-PreToolUse-4'], { root, mode: 'copy' });
+  // Only the last one names exactly one plugin file the shell will run.
+  assert.deepEqual(report.imported, ['claude:hook:helper-PreToolUse-4'], report.refused.join('\n'));
+  assert.equal(report.refused.filter(line => /cannot check/.test(line)).length, 3);
+});
+
+test('without a git program, plugin parts are refused rather than written unchecked', () => {
+  const { home, root } = fixture();
+  const found = scanAgents({ home, root });
+  const saved = process.env.PATH;
+  process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-no-git-'));
+  let report;
+  try {
+    report = importItems(found, ['claude:mcp:notes'], { root, mode: 'copy' });
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /Git could not say/);
+  assert.equal(fs.existsSync(path.join(root, '.acp/local/plugins.json')), false);
+});
+
+test('the staging name is random from a secure source, and a link planted at it is never followed', t => {
+  const { home, root } = fixture();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-outside-'));
+  write(path.join(outside, 'target'), 'theirs\n');
+  const original = fs.writeFileSync;
+  const staged: string[] = [];
+  t.mock.method(fs, 'writeFileSync', function (this: unknown, target: fs.PathOrFileDescriptor, ...args: unknown[]) {
+    const name = String(target);
+    if (/plugins\.json\..*\.tmp$/.test(name)) {
+      staged.push(name);
+      // Someone who could guess the name plants a link there first.
+      fs.symlinkSync(path.join(outside, 'target'), name);
+    }
+    return (original as (...a: unknown[]) => void).call(fs, target, ...args);
+  });
+  const report = importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  t.mock.restoreAll();
+  assert.equal(fs.readFileSync(path.join(outside, 'target'), 'utf8'), 'theirs\n');
+  assert.deepEqual(report.imported, []);
+  assert.match(staged[0], new RegExp(`plugins\\.json\\.${process.pid}\\.[0-9a-f]{32}\\.tmp$`));
+});
+
+test('a reimported subagent whose copy and record both fail to write can still be imported again', t => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:agent:reviewer'], { root, mode: 'copy' });
+  fs.appendFileSync(path.join(pluginDirOf(home), 'agents/reviewer.md'), 'A newer version.\n');
+  const original = fs.writeFileSync;
+  let recordWrites = 0;
+  t.mock.method(fs, 'writeFileSync', function (this: unknown, target: fs.PathOrFileDescriptor, ...args: unknown[]) {
+    const name = String(target);
+    if (/agents\/reviewer\.md\..*\.tmp$/.test(name)) throw new Error('disk full');
+    // The first record save goes through; putting it back afterwards fails too.
+    if (/plugins\.json\..*\.tmp$/.test(name) && ++recordWrites > 1) throw new Error('disk full');
+    return (original as (...a: unknown[]) => void).call(fs, target, ...args);
+  });
+  const failed = importItems(scanAgents({ home, root }), ['claude:agent:reviewer'], { root, mode: 'copy' });
+  t.mock.restoreAll();
+  assert.deepEqual(failed.imported, []);
+  assert.doesNotMatch(fs.readFileSync(path.join(root, '.claude/agents/reviewer.md'), 'utf8'), /newer/);
+  const retry = importItems(scanAgents({ home, root }), ['claude:agent:reviewer'], { root, mode: 'copy' });
+  assert.deepEqual(retry.imported, ['claude:agent:reviewer'], retry.refused.join('\n'));
+  assert.match(fs.readFileSync(path.join(root, '.claude/agents/reviewer.md'), 'utf8'), /newer/);
+  // An edit by the person is still never overwritten.
+  fs.appendFileSync(path.join(root, '.claude/agents/reviewer.md'), 'Mine.\n');
+  assert.match(importItems(scanAgents({ home, root }), ['claude:agent:reviewer'], { root, mode: 'copy' }).refused.join('\n'), /changed/);
+});
+
+test('a shared and a plugin MCP server with one name are refused in either order, and when both are picked at once', () => {
+  const { home, root } = fixture();
+  write(path.join(pluginDirOf(home), '.mcp.json'), JSON.stringify({ mcpServers: { zai: { command: 'node', args: ['x.js'] } } }));
+  let report = importItems(scanAgents({ home, root }), ['codex:mcp:zai'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['codex:mcp:zai'], report.refused.join('\n'));
+  report = importItems(scanAgents({ home, root }), ['claude:mcp:zai'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.equal(loadPluginRecord(root).servers.zai, undefined);
+
+  const other = fixture();
+  write(path.join(pluginDirOf(other.home), '.mcp.json'), JSON.stringify({ mcpServers: { zai: { command: 'node', args: ['x.js'] } } }));
+  report = importItems(scanAgents(other), ['codex:mcp:zai', 'claude:mcp:zai'], { root: other.root, mode: 'copy' });
+  assert.deepEqual(report.imported, ['codex:mcp:zai']);
+  assert.equal(Object.keys(loadAllMcp(other.root)).filter(name => name === 'zai').length, 1);
+  assert.equal(loadPluginRecord(other.root).servers.zai, undefined);
+});
+
+test('a hook is not turned off while an import holds the lock', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  write(path.join(root, '.acp/.import.lock'), `${process.pid}\n`);
+  const result = runImportCommand(['--disable-hook', 'helper-PreToolUse-1'], { home, root });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.output, /another import/);
+  assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, true);
 });

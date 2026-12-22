@@ -20,8 +20,9 @@ const git = (root: string, args: string[]) => execFileSync('git', args, { cwd: r
 
 /**
  * The repository's exclude file and where `root` sits in it, or null when
- * `root` is not in a repository. Any other failure is thrown: a Git that
- * cannot answer is not taken to mean there is nothing to keep files out of.
+ * Git says `root` is not in a repository. Any other failure is thrown, a
+ * missing `git` program included: a Git that cannot answer is not taken to
+ * mean there is nothing to keep files out of.
  */
 function repositoryOf(root: string): { exclude: string; prefix: string } | null {
   try {
@@ -29,7 +30,7 @@ function repositoryOf(root: string): { exclude: string; prefix: string } | null 
     return { exclude: path.resolve(root, exclude.trim()), prefix: (prefix ?? '').trim() };
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: unknown };
-    if (failure.code === 'ENOENT' || /not a git repository/i.test(String(failure.stderr ?? ''))) return null;
+    if (failure.code !== 'ENOENT' && /not a git repository/i.test(String(failure.stderr ?? ''))) return null;
     throw error;
   }
 }
