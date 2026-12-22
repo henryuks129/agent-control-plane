@@ -71,7 +71,7 @@ export function renderCheckpoint(checkpoint: SessionCheckpoint): string {
     `goal      ${shorten(checkpoint.goal, 200)}`,
     `last ask  ${shorten(checkpoint.lastRequest, 200)}`,
     `worktree  ${checkpoint.worktree} (branch ${checkpoint.branch})`,
-    `changed   ${checkpoint.gitInspection?.changed === false ? 'unavailable (Git inspection failed)' : changed}`,
+    `changed   ${checkpoint.gitInspection?.changed === false ? (checkpoint.changed.length ? `${changed} (incomplete: Git inspection failed)` : 'unavailable (Git inspection failed)') : changed}`,
     `commits   ${checkpoint.gitInspection?.commits === false ? 'unavailable (Git inspection failed)' : checkpoint.commits + ' on the branch'}`,
     `last said ${checkpoint.lastMessage || '(nothing)'}`,
     `next      ${checkpoint.next}`,

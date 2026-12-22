@@ -1006,11 +1006,26 @@ test('Git inspection preserves successful measurements and reports unavailable o
     if (args[0] === 'status') return ' M changed.ts\n';
     throw new Error('timed out');
   });
+  // The working tree's paths are kept, but without the diff from the base they are not the whole change.
   assert.deepEqual(state.changed, ['changed.ts']);
-  assert.deepEqual(state.gitInspection, { changed: true, commits: false });
+  assert.deepEqual(state.gitInspection, { changed: false, commits: false });
   const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
-  assert.match(text, /changed   changed.ts/);
+  assert.match(text, /changed   changed.ts \(incomplete: Git inspection failed\)/);
   assert.match(text, /commits   unavailable/);
+});
+
+test('a clean tree whose diff from the base failed never reads as changing nothing', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const state = await gitState(session, async args => {
+    if (args[0] === 'diff') throw new Error('maxBuffer length exceeded');
+    return args[0] === 'rev-list' ? '1\n' : '';
+  });
+  assert.deepEqual(state.gitInspection, { changed: false, commits: true });
+  const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
+  assert.match(text, /changed   unavailable/);
+  assert.match(text, /commits   1 on the branch/);
 });
 
 test('a long progress message never pushes the final answer out of the checkpoint', async () => {

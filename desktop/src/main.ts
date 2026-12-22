@@ -15,7 +15,7 @@ import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
 import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
-import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth } from './core/server.js';
+import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
@@ -115,6 +115,8 @@ async function startServer(project: string) {
   env.ACP_API_TOKEN = token;
   // In development Electron needs the app folder to start the worker mode again.
   if (!app.isPackaged) env.ACP_DESKTOP_APP = app.getAppPath();
+  // The server's own execPath is a helper on macOS; workers must run the app itself.
+  env.ACP_DESKTOP_EXEC = process.execPath;
   const log = serverLog();
   log.write(`\n--- ${new Date().toISOString()} starting acp in ${project} on ${origin}\n`);
   const child = utilityProcess.fork(path.join(here, 'server-bootstrap.cjs'), [], { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
@@ -123,7 +125,8 @@ async function startServer(project: string) {
   server = current;
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
-  child.on('exit', code => { current.exit = `exited with code ${code}`; log.write(`--- acp ${current.exit}\n`); });
+  const exited = new Promise<string>(resolve => child.on('exit', code => { current.exit = `exited with code ${code}`; resolve(current.exit); }));
+  void closeLogWhenDone(log, [child.stdout, child.stderr], exited);
   await waitForHealth(origin, { exited: () => current.exit, instance });
   return current;
 }
@@ -185,11 +188,12 @@ function guard(contents: WebContents) {
 
 let window: BrowserWindow | undefined;
 
-function openWindow() {
+/** `load` is false when the caller loads the page itself and needs to know whether it loaded. */
+function openWindow(load = true) {
   window = new BrowserWindow(windowOptions(process.platform, path.join(here, 'preload.cjs')));
   window.once('ready-to-show', () => { if (!SMOKE) window?.show(); });
   window.on('closed', () => { window = undefined; });
-  if (server) void window.loadURL(`${server.origin}/`);
+  if (server && load) void window.loadURL(`${server.origin}/`);
   if (server && process.platform === 'darwin') window.setRepresentedFilename(server.project);
   return window;
 }
@@ -207,11 +211,10 @@ async function openProjectNow(project: string) {
   for (;;) {
     try {
       const started = await startServer(project);
-      if (!window) openWindow();
-      else {
-        await window.loadURL(`${started.origin}/`);
-        if (process.platform === 'darwin') window.setRepresentedFilename(project);
-      }
+      // Awaited for a new window too: a page that fails to load goes to the retry dialog.
+      const shown = window ?? openWindow(false);
+      await shown.loadURL(`${started.origin}/`);
+      if (process.platform === 'darwin') shown.setRepresentedFilename(project);
       return;
     } catch (error) {
       await stopServer();

@@ -127,7 +127,8 @@ export async function gitState(session: Session, inspect: (args: string[]) => Pr
   return {
     changed,
     commits: Number.isFinite(commits) ? commits : 0,
-    gitInspection: { changed: status.status === 'fulfilled', commits: Number.isFinite(commits) },
+    // Without the diff from the base, the working tree's paths are only part of the change.
+    gitInspection: { changed: status.status === 'fulfilled' && committed.status === 'fulfilled', commits: Number.isFinite(commits) },
   };
 }
 

@@ -80,7 +80,9 @@ export function widenPath(env: Env, host: { platform: NodeJS.Platform; home: str
     added.push(folder);
   }
   if (!added.length) return given;
-  return given ? `${given}${separator}${added.join(separator)}` : added.join(separator);
+  // On Windows an empty Path adds no entry; elsewhere its one empty entry is
+  // the current folder, kept first as the person set it.
+  return given || platform !== 'win32' ? `${given}${separator}${added.join(separator)}` : added.join(separator);
 }
 
 /**

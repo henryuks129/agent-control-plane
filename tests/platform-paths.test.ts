@@ -93,8 +93,9 @@ test('a folder ending in a slash counts as already on PATH', () => {
 });
 
 // Set but empty, unlike an unset PATH, which means the system folders.
-test('an empty PATH gets the folders that exist', () => {
-  assert.equal(widenPath({ PATH: '' }, { platform: 'linux', home: '/home/dev', exists: onDisk('/usr/local/bin') }), '/usr/local/bin');
+// Its one empty entry means the current folder, which stays first.
+test('an empty PATH gets the folders that exist, after the current folder it already meant', () => {
+  assert.equal(widenPath({ PATH: '' }, { platform: 'linux', home: '/home/dev', exists: onDisk('/usr/local/bin') }), ':/usr/local/bin');
 });
 
 test('Windows uses ; and matches folders without regard to case, whatever the variable is called', () => {
@@ -131,6 +132,14 @@ test('in desktop development the worker names the app folder Electron should loa
   const launch = workerLaunch('s1', { execPath: '/repo/desktop/node_modules/electron/dist/Electron', execArgv: [], entry: '/repo/dist/src/cli/main.js', env: { PATH: '/usr/bin', ACP_DESKTOP_APP: '/repo/desktop' }, electron: true });
   assert.deepEqual(launch.args, ['/repo/desktop', '--acp-session-worker', 's1']);
   assert.equal('ACP_DESKTOP_APP' in launch.env, false, 'agents never see it');
+});
+
+test('on macOS the worker is the app the desktop names, not the helper the server runs in', () => {
+  // The server is a utility process, so its execPath is the helper app, which never loads acp's main script.
+  const launch = workerLaunch('s1', { execPath: '/Applications/acp.app/Contents/Frameworks/acp Helper.app/Contents/MacOS/acp Helper', execArgv: [], entry: '/x/main.js', env: { PATH: '/usr/bin', ACP_DESKTOP_EXEC: '/Applications/acp.app/Contents/MacOS/acp' }, electron: true });
+  assert.equal(launch.file, '/Applications/acp.app/Contents/MacOS/acp');
+  assert.deepEqual(launch.args, ['--acp-session-worker', 's1']);
+  assert.equal('ACP_DESKTOP_EXEC' in launch.env, false, 'agents never see it');
 });
 
 test('a loader such as tsx is kept for the worker', () => {

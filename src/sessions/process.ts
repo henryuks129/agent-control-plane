@@ -22,16 +22,20 @@ type Env = Record<string, string | undefined>;
  * cannot be used as a general Node; it is started in its worker mode
  * instead, which accepts only a session id and runs acp's own entry
  * (desktop/src/core/worker.ts). In development Electron also needs the
- * app's folder, which the desktop app passes as ACP_DESKTOP_APP.
+ * app's folder, which the desktop app passes as ACP_DESKTOP_APP, and the
+ * app's own binary as ACP_DESKTOP_EXEC.
  */
 export function workerLaunch(sessionId: string, host: { execPath: string; execArgv: string[]; entry: string; env: Env; electron: boolean }): { file: string; args: string[]; env: Env } {
   const env = { ...host.env };
   // Discovery is decided once by the launcher, before project configuration is loaded.
-  for (const key of Object.keys(env)) if (['ACP_DESKTOP_DISCOVERY', 'ACP_DESKTOP_APP'].includes(key.toUpperCase())) delete env[key];
+  for (const key of Object.keys(env)) if (['ACP_DESKTOP_DISCOVERY', 'ACP_DESKTOP_APP', 'ACP_DESKTOP_EXEC'].includes(key.toUpperCase())) delete env[key];
   if (!host.electron) return { file: host.execPath, args: [...host.execArgv, host.entry, 'sessions:work', sessionId], env };
   const appFolder = host.env.ACP_DESKTOP_APP;
+  // The server runs in a utility process, whose execPath on macOS is a helper
+  // app that never loads acp's main script; the desktop app names its own.
+  const app = host.env.ACP_DESKTOP_EXEC || host.execPath;
   delete env.ELECTRON_RUN_AS_NODE;
-  return { file: host.execPath, args: [...(appFolder ? [appFolder] : []), '--acp-session-worker', sessionId], env };
+  return { file: app, args: [...(appFolder ? [appFolder] : []), '--acp-session-worker', sessionId], env };
 }
 
 /** `spawnWorker` stands in for spawn in tests. */

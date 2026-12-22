@@ -115,8 +115,11 @@ now. Run it from the repository root after the install steps above:
 ```
 
 It asks for a project folder the first time, and uses the agents installed
-and signed in on your computer. [desktop/README.md](desktop/README.md)
-explains how to build and check the installers for each operating system.
+and signed in on your computer. On Ubuntu 24.04 and later it can exit at
+start-up, because Chromium's sandbox needs a permission Ubuntu restricts;
+[desktop/README.md](desktop/README.md#ubuntu-2404-and-later) gives the
+options. That file also explains how to build and check the installers for
+each operating system.
 
 ### The `acp` command
 

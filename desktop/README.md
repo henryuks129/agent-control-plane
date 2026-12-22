@@ -15,6 +15,24 @@ npm ci && npm run build
 The app asks for a project folder the first time. In development it runs
 acp from the repository's own `dist/` and `web/dist`.
 
+### Ubuntu 24.04 and later
+
+Ubuntu restricts unprivileged user namespaces, which Chromium's sandbox
+needs. Electron run from `desktop/node_modules` or from an unpacked build
+has no AppArmor profile that allows them, so the app can exit before it asks
+for a folder. Two ways to run it:
+
+- **An AppArmor profile for that Electron binary** (Ubuntu's recommended
+  route). It allows user namespaces for that one program and leaves the
+  restriction on for everything else.
+- **Turn the restriction off** until the next restart:
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. This
+  weakens a protection for every program on the computer, so use it only on
+  a machine you use for development. CI does this for its throwaway runner.
+
+Do not use `--no-sandbox`: it turns off the protection that keeps pages
+shown in the window away from your computer.
+
 ## Build the installers
 
 ```bash

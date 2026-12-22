@@ -8,7 +8,7 @@ import net from 'node:net';
 import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance } from '../desktop/src/core/policy.js';
 import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
 import { freePort, waitForHealth } from '../desktop/src/core/server.js';
-import { serverEnvironment, serverLaunch, serverBootstrap } from '../desktop/src/core/server.js';
+import { serverEnvironment, serverLaunch, serverBootstrap, closeLogWhenDone } from '../desktop/src/core/server.js';
 import { parseShellPath, shellPathCommand } from '../desktop/src/core/shell-path.js';
 import { menuTemplate, type MenuItem } from '../desktop/src/core/menu.js';
 import { rememberProject } from '../desktop/src/core/recent.js';
@@ -270,6 +270,27 @@ test('a page is shown only when the server that started for this launch answered
  assert.equal(answeredByInstance({'content-type':['text/html']},'ours'),false);
  assert.equal(answeredByInstance(undefined,'ours'),false);
  assert.equal(answeredByInstance({'x-acp-instance':['ours','ours']},'ours'),false,'one answer names one instance');
+});
+
+test('each server log is closed once the server has exited and its output has drained', async () => {
+  const { PassThrough } = await import('node:stream');
+  const log = new PassThrough();
+  let text = '';
+  log.on('data', chunk => { text += chunk; });
+  const out = new PassThrough();
+  const err = new PassThrough();
+  out.pipe(log, { end: false });
+  err.pipe(log, { end: false });
+  let exit!: (why: string) => void;
+  const done = closeLogWhenDone(log, [out, err], new Promise<string>(resolve => { exit = resolve; }));
+  exit('exited with code 0');
+  out.end('last words\n');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(log.writableEnded, false, 'stderr may still have output');
+  err.end();
+  await done;
+  assert.equal(log.writableEnded, true);
+  assert.match(text, /last words\n--- acp exited with code 0\n$/);
 });
 
 test('the utility bootstrap restores empty variables without carrying credential values',()=>{

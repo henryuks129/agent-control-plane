@@ -1310,12 +1310,29 @@ test('once its writer gives up, an approval is no longer being written, though t
   const store = new DecisionStore(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-dec-')));
   try {
     // Another acp ui, still running: its row reads as being written...
-    store.begin('s-1', { revision: 'r', note: null, applied: ['a.txt'], result: [], before: [], owner: process.ppid });
+    const generation = store.begin('s-1', { revision: 'r', note: null, applied: ['a.txt'], result: [], before: [], owner: process.ppid });
     assert.equal(store.beingWritten('s-1'), true);
     // ...until that server's attempt ends, whatever it left behind.
-    store.writerDone('s-1');
+    store.writerDone('s-1', generation);
     assert.equal(store.beingWritten('s-1'), false);
     assert.ok(store.pending('s-1'), 'the record stays, for recovery to settle');
+  } finally {
+    store.close();
+  }
+});
+
+test('an approval that lost the race to record itself never clears the winner as its writer', async () => {
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  const store = new DecisionStore(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-dec-')));
+  try {
+    const pending = { revision: 'r', note: null, applied: ['a.txt'], result: [], before: [], owner: process.ppid };
+    const winner = store.begin('s-1', pending);
+    assert.throws(() => store.begin('s-1', pending));
+    // The loser's clean-up names its own generation, or none, and leaves the winner's row alone.
+    store.writerDone('s-1', 'some-other-generation');
+    assert.equal(store.beingWritten('s-1'), true);
+    store.writerDone('s-1', winner);
+    assert.equal(store.beingWritten('s-1'), false);
   } finally {
     store.close();
   }

@@ -61,3 +61,16 @@ export async function waitForHealth(origin: string, { timeoutMs = 20_000, interv
 export function serverBootstrap(entry: string, args: string[], env: Env) {
  return {entry,args,emptyEnvironment:Object.keys(env).filter(name=>env[name]==='')};
 }
+
+/**
+ * Closes a server's log once the server has exited and everything it wrote
+ * has arrived. Each open starts a server with a log of its own; left open,
+ * each would hold a file until the app quits.
+ */
+export async function closeLogWhenDone(log: NodeJS.WritableStream, outputs: Array<NodeJS.ReadableStream | null | undefined>, exited: Promise<string>): Promise<void> {
+  const { finished } = await import('node:stream/promises');
+  const why = await exited;
+  // An output that errors has still stopped writing.
+  await Promise.all(outputs.filter(output => output).map(output => finished(output!).catch(() => undefined)));
+  log.end(`--- acp ${why}\n`);
+}

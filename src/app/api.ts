@@ -381,11 +381,12 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         if (current.evidence.blockedBy) throw new HttpError(409, current.evidence.blockedBy);
         const applied = current.changes.files.map(file => file.path);
         const release = markApplying(where.dataDir, id);
+        let generation: string | undefined;
         try {
           const project = (await showSession(where, ref, deps)).session.project;
           // Recorded before the files are written, with each path's state before and after, so a stop in between is settled later from this record alone.
           const before = await stateOf(project, current.result.map(item => item.path));
-          withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result: current.result, before }));
+          generation = withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result: current.result, before }));
           // From here follow-ups are refused; one that started before must not be running.
           const { session } = await showSession(where, ref, deps);
           const latest=await readChanges(session.worktree,session.base,session.branch);
@@ -408,7 +409,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           }
         } finally {
           // A row still applying here is a partial write: other servers may now settle it.
-          withDecisions(where.dataDir, store => store.writerDone(id));
+          // Only once this request recorded the approval, and only that record.
+          if (generation) { const mine = generation; withDecisions(where.dataDir, store => store.writerDone(id, mine)); }
           release();
         }
       } else {

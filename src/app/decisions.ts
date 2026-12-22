@@ -122,9 +122,11 @@ export class DecisionStore {
   }
 
   /** Records an approval before its files are written, owned by this process. Refused if the thread already has a decision. */
-  begin(sessionId: string, approval: { revision: string; note: string | null; applied: string[]; owner?: number } & Recovery) {
+  begin(sessionId: string, approval: { revision: string; note: string | null; applied: string[]; owner?: number } & Recovery): string {
+    const generation = randomUUID();
     this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state,result,before,owner,generation) VALUES(?,'approved',?,?,?,?,'applying',?,?,?,?)")
-      .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before), approval.owner ?? process.pid, randomUUID());
+      .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before), approval.owner ?? process.pid, generation);
+    return generation;
   }
 
   /**
@@ -132,8 +134,10 @@ export class DecisionStore {
    * recovery, but no longer names a live writer: another acp ui on this data
    * folder may settle it while the process that wrote it is still running.
    */
-  writerDone(sessionId: string) {
-    this.db.prepare("UPDATE thread_decisions SET owner=NULL WHERE session_id=? AND state='applying'").run(sessionId);
+  writerDone(sessionId: string, generation: string) {
+    // Only the row this writer recorded: one that lost the race to record
+    // itself must not clear the winner, which is still writing.
+    this.db.prepare("UPDATE thread_decisions SET owner=NULL WHERE session_id=? AND state='applying' AND generation=?").run(sessionId, generation);
   }
 
   pendingKey(sessionId: string): string | null { return this.row(sessionId)?.generation ?? null; }
