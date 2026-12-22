@@ -128,6 +128,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
           </Banner>
         )}
         {!decision && evidence.blockedBy && <Banner tone={failed.length ? 'bad' : 'warn'} icon="alert">{evidence.blockedBy}. Approval is off until that changes.</Banner>}
+        {review.queued > 0 && <Banner tone="warn" icon="alert">{`${review.queued} queued ${review.queued === 1 ? 'message' : 'messages'} ${decision ? `${review.queued === 1 ? 'was' : 'were'} not sent` : 'will not be sent if you approve or reject'}. The text stays in the thread.`}</Banner>}
         {actionError && <Banner tone="bad" icon="alert">{actionError}</Banner>}
         <div className="page-head">
           <div className="row"><AgentMark agent={thread.agent} name={thread.agentName} size="lg" /><div><h2>{thread.name}</h2>

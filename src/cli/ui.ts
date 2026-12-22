@@ -18,6 +18,8 @@ import { apiToken, createSessionsApi } from '../sessions/api.js';
 import { accessGate } from '../app/access.js';
 
 import { realSessionDeps } from '../sessions/process.js';
+import { watchQueues } from '../sessions/queue.js';
+import { SERVER_BUSY_MS } from '../sessions/service.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { allowedHostNames, hostRefusal, trustedOrigins, writeRefusal } from './guard.js';
@@ -67,6 +69,11 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
   });
-  server.listen(port, host, () => console.log(`acp: http://${host}:${port}`));
+  server.listen(port, host, () => {
+    console.log(`acp: http://${host}:${port}`);
+    // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
+    const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };
+    server.on('close', watchQueues(where, realSessionDeps(where), undefined, { restarted: true }));
+  });
   return server;
 }

@@ -4,7 +4,7 @@ import { accessHeaders } from './access';
 import type {
   Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
-  SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
+  EditQueuedRequest, SentMessage, SlashEntry, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary,
   ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
 } from '../../src/app/contracts';
 
@@ -61,7 +61,11 @@ export const api = {
   threads: () => call<{ threads: ThreadSummary[] }>('/threads'),
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),
   start: (request: NewThreadRequest) => post<ThreadSummary>('/threads', request),
-  send: (id: string, text: string, context?: MessageContext, agent?: string) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text, context, agent } satisfies FollowUpRequest),
+  send: (id: string, text: string, context?: MessageContext, agent?: string) => post<SentMessage>(`/threads/${enc(id)}/messages`, { text, context, agent, queue: true } satisfies FollowUpRequest),
+  editQueued: (id: string, message: string, edit: EditQueuedRequest) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/edit`, edit),
+  moveQueued: (id: string, message: string, direction: 'up' | 'down') => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/move`, { direction }),
+  removeQueued: (id: string, message: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/remove`),
+  resumeQueue: (id: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/resume`),
   stop: (id: string) => post<ThreadSummary>(`/threads/${enc(id)}/stop`),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),
   fullDiff: (id: string, revision: string) => call<FullDiff>(`/threads/${enc(id)}/diff?revision=${enc(revision)}`),

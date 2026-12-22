@@ -1,10 +1,11 @@
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type TurnContext } from '../api';
+import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
 import { Composer } from '../components/Composer';
+import { Queue } from '../components/Queue';
 import { Top } from '../components/Shell';
-import { AgentMark, AgentText, Banner, Empty, StateLabel, Symbol, timeAgo } from '../components/ui';
+import { AgentMark, AgentText, Banner, ContextChips, Empty, StateLabel, Symbol, timeAgo } from '../components/ui';
 import { Icon } from '../icons';
 import { Link, navigate } from '../router';
 import { useApp } from '../state';
@@ -24,16 +25,6 @@ function blocks(events: RunEvent[]): Block[] {
     }
   }
   return out;
-}
-
-function ContextChips({ context }: { context: TurnContext }) {
-  const items = [
-    ...context.attachments.map(file => ({ icon: (file.type.startsWith('image/') ? 'image' : 'file') as 'image' | 'file', label: file.name })),
-    ...context.folders.map(folder => ({ icon: 'folder' as const, label: folder })),
-    ...context.skills.map(name => ({ icon: 'library' as const, label: name })),
-    ...context.mcp.map(name => ({ icon: 'link' as const, label: name })),
-  ];
-  return <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>{items.map(item => <span className="chip" key={`${item.icon}${item.label}`}><Icon name={item.icon} />{item.label}</span>)}</div>;
 }
 
 function Turn({ n, request, context, events, agent, live, last, thread }: { n: number; request: string; context: TurnContext | null; events: RunEvent[]; agent: string | null; live: boolean; last: boolean; thread: ThreadDetail }) {
@@ -155,7 +146,7 @@ export function ThreadPage({ id }: { id: string }) {
         setEvents(current => (current.some(event => event.seq === message.event.seq) ? current : [...current, message.event]));
       } else {
         const key = `${message.thread.status}|${message.thread.turns}`;
-        setThread(current => (current ? { ...current, ...message.thread } : current));
+        setThread(current => (current ? { ...current, ...message.thread, queue: message.queue } : current));
         if (lastStatus && key !== lastStatus) { void load(); void reloadThreads(); }
         lastStatus = key;
       }
@@ -186,10 +177,17 @@ export function ThreadPage({ id }: { id: string }) {
   const agent = agents?.agents.find(candidate => candidate.id === thread.agent);
   const working = thread.status === 'working';
   const noEvents = events.length === 0 && !working;
+  const { queue } = thread;
+  // A message sent now waits behind the running turn, or behind messages about to start.
+  const waits = working || (queue.messages.length > 0 && !queue.paused);
+  // By the time it starts, the thread is with the agent of the message before it.
+  const target = nextAgent ?? (waits ? queue.messages.at(-1)?.agent : undefined) ?? thread.agent;
+  const targetName = agents?.agents.find(candidate => candidate.id === target)?.name ?? thread.agentName;
+  const setQueue = (next: ThreadQueue) => setThread(current => (current ? { ...current, queue: next } : current));
   const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
     try {
-      const next = await api.send(id, text, context, nextAgent && nextAgent !== thread.agent ? nextAgent : undefined);
+      const { queued: _queued, ...next } = await api.send(id, text, context, waits || target !== thread.agent ? target : undefined);
       setThread(current => (current ? { ...current, ...next } : current));
       setNextAgent(null);
       void reloadThreads();
@@ -229,7 +227,8 @@ export function ThreadPage({ id }: { id: string }) {
               {sendError && <Banner tone="bad" icon="alert">{sendError}</Banner>}
             </div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={nextAgent ?? thread.agent} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={`Follow up with ${agents?.agents.find(candidate => candidate.id === (nextAgent ?? thread.agent))?.name ?? thread.agentName}…`} />
+          <Queue key={thread.id} thread={thread} onQueue={setQueue} />
+          <Composer agents={agents?.agents ?? []} agent={target} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>

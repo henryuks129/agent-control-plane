@@ -217,3 +217,21 @@ If ACP exits after it records a turn but before it starts that turn's
 worker, the next `acp sessions`, `acp stop` or `acp send` finds the starting
 process gone and releases the turn as needing you. A worker records itself
 before it starts the agent, so a release and a late worker cannot both win.
+If that turn came from the queue, its message goes back there instead, and
+the queue is paused.
+
+### Queue messages while an agent works
+
+In the app, just send: the message waits above the message box, where you can
+edit, move or remove it. In the terminal:
+
+```bash
+acp send fix-login --queue "Now add a test for it"
+```
+
+The next message starts when the agent finishes well. If the turn fails, you
+stop it, or acp restarts, the queue pauses and says why. Press Resume, or:
+
+```bash
+acp send fix-login --resume
+```

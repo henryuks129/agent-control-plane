@@ -11,6 +11,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AgentId, RunMode } from '../providers/registry.js';
 import { nextStep, type SessionCheckpoint } from './checkpoint.js';
+import { NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -71,6 +72,8 @@ export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' 
 
 export class SessionStore {
   private db: DatabaseSync;
+  /** The messages waiting for their turn. */
+  readonly queue: SessionQueue;
 
   /**
    * `busyMs`: how long to wait for another process's write lock. Workers and
@@ -105,6 +108,7 @@ export class SessionStore {
       options.onOutdated?.();
       this.locked(() => { for (const step of this.missing()) step(); });
     }
+    this.queue = new SessionQueue(this.db, work => this.locked(work));
   }
 
   /** The schema changes made after sessions were first released that this file still lacks. */
@@ -118,6 +122,8 @@ export class SessionStore {
     if (!sessionColumns.includes('stopping')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'));
     if (!sessionColumns.includes('launcher')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN launcher INTEGER'));
     // A turn's result kept while its worker confirms the agent has exited.
+    // The turn came from the queue, so only one worker may take it (see adopt).
+    if (!columns('session_turns').includes('queued')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN queued INTEGER'));
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
     // Ownership is kept apart from status: an older worker can clear the old
     // PID column before its descendants have released the worktree. Workers
@@ -157,7 +163,7 @@ export class SessionStore {
   checkRoom(limit: number, except?: string) {
     const busy = this.working().filter(session => session.id !== except);
     if (busy.length >= limit) {
-      throw new Error(`${busy.length} session${busy.length === 1 ? ' is' : 's are'} already working: ${busy.map(session => session.name).join(', ')}. `
+      throw new NoRoom(`${busy.length} session${busy.length === 1 ? ' is' : 's are'} already working: ${busy.map(session => session.name).join(', ')}. `
         + 'Wait for one to finish, stop one with: acp stop <name>, or raise the limit with ACP_SESSION_LIMIT.');
     }
   }
@@ -184,22 +190,59 @@ export class SessionStore {
   /**
    * Records a follow-up and marks the session working. With `agent`, the
    * session moves to that agent, which starts a conversation of its own:
-   * the other agent's conversation ID means nothing to it.
+   * the other agent's conversation ID means nothing to it. With `queued`,
+   * the turn is for that waiting message, taken in the same transaction: two
+   * processes starting it at once cannot both succeed.
    */
-  openTurn(id: string, request: string, limit: number, change: { agent?: AgentId; model?: string } = {}, launcher: number = process.pid): Session {
+  openTurn(id: string, request: string, limit: number, change: { agent?: AgentId; model?: string } = {}, launcher: number = process.pid, queued?: QueuedRef): Session {
     const now = new Date().toISOString();
     return this.locked(() => {
       const session = this.get(id);
       if (!session) throw new Error(`No session "${id}".`);
-      if (session.status === 'working') throw new Error(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
+      // Read under the lock an approval is recorded with, so a turn and an
+      // approval can never both start.
+      const closed = this.closed(id);
+      if (closed) throw new NotNow(closed);
+      if (session.status === 'working') throw new NotNow(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
       this.checkRoom(limit, id);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent);
+      if (queued) this.queue.take(id, queued, session.turns + 1, session);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent,queued) VALUES(?,?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent, queued ? 1 : null);
       this.db.prepare("UPDATE sessions SET status='working',reason=NULL,pid=NULL,launcher=?,updated_at=? WHERE id=?").run(launcher, now, id);
       if (change.agent) this.db.prepare('UPDATE sessions SET agent=?,model=?,agent_session_id=NULL WHERE id=?').run(change.agent, change.model ?? null, id);
       // Another model of the same agent carries on the same conversation.
       else if (change.model) this.db.prepare('UPDATE sessions SET model=? WHERE id=?').run(change.model, id);
       return this.get(id)!;
     });
+  }
+
+  /** Why the thread takes no more messages: its change was decided, or is being applied. Undefined while it is open. */
+  closed(id: string): string | undefined {
+    // The table belongs to app/decisions.ts, which makes it on first use.
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_decisions'").get()) return undefined;
+    const row = this.db.prepare('SELECT verdict FROM thread_decisions WHERE session_id=?').get(id) as { verdict: string } | undefined;
+    return row && `This thread's change was ${row.verdict}, so the thread is closed. Start a new thread to carry on`;
+  }
+
+  /**
+   * Adds a message to the session's queue if it has to wait: the agent is
+   * working, or earlier messages are about to start. False when it can start
+   * now. Decided under the lock, so a turn that ends meanwhile either sees
+   * the message or lets it start.
+   */
+  enqueue(id: string, message: NewQueued): boolean {
+    return this.locked(() => {
+      const closed = this.closed(id);
+      if (closed) throw new NotNow(closed);
+      if (this.get(id)?.status !== 'working' && !this.queue.next(id)) return false;
+      this.queue.add(id, message);
+      return true;
+    });
+  }
+
+  /** The idle sessions whose next message may start, the one idle longest first. */
+  startable(): Session[] {
+    return this.queue.ready().map(id => this.get(id)).filter((session): session is Session => session !== undefined && session.status !== 'working' && !this.closed(session.id))
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   }
 
   /**
@@ -229,15 +272,26 @@ export class SessionStore {
   /**
    * Takes back a turn opened by `openTurn` that never started, leaving the
    * session as `before`. Does nothing once the turn was stopped or a later
-   * turn took over: that state belongs to someone else now.
+   * turn took over: that state belongs to someone else now. A message from
+   * the queue goes back there, paused with `reason`.
    */
-  cancelTurn(before: Session) {
+  cancelTurn(before: Session, reason: string) {
     this.locked(() => {
-      if (!this.ownsTurn(before.id, before.turns + 1)) return;
-      this.db.prepare('DELETE FROM session_turns WHERE session_id=? AND n=?').run(before.id, before.turns + 1);
-      this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,agent_session_id=?,updated_at=? WHERE id=?')
-        .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? null, before.updatedAt, before.id);
+      if (this.ownsTurn(before.id, before.turns + 1)) this.undoTurn(before, reason);
     });
+  }
+
+  /** Inside the lock: the turn after `before` never happened. */
+  private undoTurn(before: Session, reason: string | null) {
+    const n = before.turns + 1;
+    this.db.prepare('DELETE FROM session_turns WHERE session_id=? AND n=?').run(before.id, n);
+    this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(before.id);
+    this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,agent_session_id=?,updated_at=? WHERE id=?')
+      .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? null, before.updatedAt, before.id);
+    if (this.queue.starting(before.id, n)) {
+      this.queue.putBack(before.id, n);
+      this.queue.hold(before.id, 'not-started', reason);
+    }
   }
 
   get(id: string): Session | undefined {
@@ -307,10 +361,22 @@ export class SessionStore {
    * worker unless one is recorded already. False when the turn has ended
    * meanwhile, for example released because its launcher died: the agent
    * must then not start.
+   *
+   * A turn from the queue can have two workers: one whose launcher died
+   * before recording it, so the message went back and was started again as
+   * the same turn. The first to get here takes the message, and the other
+   * finds it gone.
    */
   adopt(id: string, n: number, pid: number): boolean {
     return this.locked(() => {
       if (!this.turnOpen(id, n)) return false;
+      const { queued } = this.db.prepare('SELECT queued FROM session_turns WHERE session_id=? AND n=?').get(id, n) as { queued: number | null };
+      if (queued) {
+        if (!this.queue.starting(id, n)) return false;
+        this.queue.delivered(id, n);
+        this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND status='working'").run(pid, id);
+        return true;
+      }
       this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND pid IS NULL AND status='working'").run(pid, id);
       return true;
     });
@@ -373,10 +439,23 @@ export class SessionStore {
         reason = null;
         if (checkpoint) checkpoint = { ...checkpoint, status: 'stopped', next: nextStep('stopped') };
       }
+      const turn = n ?? Number(current?.turns);
+      // No worker took this turn, so its message never reached the agent: it
+      // goes back to the queue rather than being shown as a failed turn. One
+      // the person stopped stays in the thread, as any stopped turn does.
+      const before = outcome === 'stopped' ? undefined : this.queue.starting<Session>(id, turn);
+      if (before && this.turnOpen(id, turn)) {
+        this.undoTurn(before, reason);
+        return undefined;
+      }
       const ended = n === undefined
         ? this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(now, exitCode, outcome, id)
         : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);
       if (Number(ended.changes) === 0) return undefined;
+      this.queue.delivered(id, turn);
+      // In the same transaction as the outcome, so nothing can start the next
+      // message in between.
+      if (outcome !== 'done') this.queue.hold(id, outcome === 'stopped' ? 'stopped' : 'failed', reason);
       // Every turn leaves a checkpoint (ADR-0009). A turn ended by a stop or a
       // lost worker was not measured: say so rather than leave the previous
       // turn's checkpoint looking current.

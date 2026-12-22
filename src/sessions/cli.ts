@@ -4,6 +4,7 @@
 
 import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
+import { readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
 import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
 import { runTurn } from './worker.js';
@@ -14,11 +15,21 @@ export const SESSIONS_USAGE = `Session commands:
   acp sessions [--all]            this project's sessions (--all: every project's)
   acp sessions <session>          one session: its turns and its checkpoint
   acp send <session> "<message>"  a follow-up, in the same agent conversation
+  acp send <session> --queue "<message>"
+                                  the same, but wait in the session's queue while the agent works
+  acp send <session> --resume     start a paused queue again
   acp follow <session>            print the session's output as the agent works
   acp stop <session>              stop the agent; the worktree and branch are kept`;
 
 type Result = { output: string; exitCode: number };
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+/** Why a queue is paused, as words after "Queue paused: ". */
+const PAUSED = {
+  failed: 'the last turn needs you',
+  stopped: 'you stopped the agent',
+  restarted: 'acp or this computer restarted',
+  'not-started': 'the next message could not start',
+};
 const agentName = (session: Session) => agentById(session.agent)?.name ?? session.agent;
 
 function table(sessions: Session[], showProject: boolean): string {
@@ -107,6 +118,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     const ref = args.find(arg => !arg.startsWith('--'));
     if (ref) {
       const { session, turns } = await showSession(where, ref, deps);
+      const queue = readQueue(where, session.id);
       return {
         output: [
           `${session.name} (${session.id}) · ${agentName(session)}${session.model ? ` · ${session.model}` : ''} · ${session.mode === 'edit' ? 'may edit' : 'read only'}`,
@@ -116,6 +128,8 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
           '',
           'Turns:',
           ...turns.map(turn => `  ${turn.n}. ${turn.request.split('\n')[0]}${turn.outcome ? `  (${turn.outcome})` : '  (working)'}`),
+          ...(queue.messages.length ? ['', 'Queued:', ...queue.messages.map((message, i) => `  ${i + 1}. ${message.text.split('\n')[0]}`)] : []),
+          ...(queue.paused ? [`Queue paused: ${PAUSED[queue.paused.why]}${queue.paused.detail ? ` (${queue.paused.detail})` : ''}. Carry on with: acp send ${session.name} --resume`] : []),
           ...(session.checkpoint ? ['', renderCheckpoint(session.checkpoint)] : []),
         ].join('\n'),
         exitCode: 0,
@@ -127,10 +141,22 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   }
 
   if (command === 'sessions:send') {
-    const [ref, ...words] = args;
+    // An option counts only before the message, so a message may contain the same words.
+    const option = ['--queue', '--resume'].find(candidate => args[0] === candidate || args[1] === candidate);
+    const [ref, ...words] = option ? args.filter((_, i) => i !== args.indexOf(option)) : args;
     const message = words.join(' ').trim();
-    if (!ref || !message) return { output: SESSIONS_USAGE, exitCode: 1 };
-    const session = await sendFollowUp(where, ref, message, deps);
+    if (!ref || Boolean(message) === (option === '--resume')) return { output: SESSIONS_USAGE, exitCode: 1 };
+    if (option === '--resume') {
+      const queue = await resumeQueue(where, ref, deps);
+      if (queue.paused) return { output: `${ref}'s queue is still paused: ${PAUSED[queue.paused.why]}${queue.paused.detail ? ` (${queue.paused.detail})` : ''}`, exitCode: 1 };
+      return { output: `${ref}'s queue goes on. ${plural(queue.messages.length, 'message')} still waiting. Follow it with: acp follow ${ref}`, exitCode: 0 };
+    }
+    const sent = option ? await sendOrQueue(where, ref, { text: message }, deps) : { session: await sendFollowUp(where, ref, message, deps), queued: false };
+    const { session } = sent;
+    if (sent.queued) {
+      const { messages, paused } = readQueue(where, session.id);
+      return { output: `Queued for ${session.name} (${plural(messages.length, 'message')} waiting).${paused ? ` The queue is paused: ${PAUSED[paused.why]}. Carry on with: acp send ${session.name} --resume` : ' It starts when the agent has finished what is before it.'}`, exitCode: 0 };
+    }
     if (session.status === 'needs you') return { output: notStarted(session), exitCode: 1 };
     const recovery = session.agent === 'claude' && !session.agentSessionId && session.turns > 1
       ? 'A new Claude conversation will start with the earlier requests and ACP memory; the earlier replies are not restored.\n' : '';
@@ -146,6 +172,8 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   if (command === 'sessions:stop') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await stopSession(where, args[0], deps);
+    // The stop freed a slot another thread's queue may be waiting for. The stop itself stands either way.
+    await startQueued(where, deps).catch(() => {});
     // While stop waited for the worker to end, a follow-up may have started
     // a newer turn in the same worktree: say so rather than "Stopped".
     if (session.stop.outcome !== 'stopped') return { output: `${session.name}'s turn ${session.stop.turn} ended as ${session.stop.outcome ?? 'working'} before its stop was confirmed.`, exitCode: 1 };
@@ -159,6 +187,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     const turn = args[1] === undefined ? undefined : Number(args[1]);
     if (turn !== undefined && (!Number.isInteger(turn) || turn < 1)) throw new Error('A worker turn must be a positive integer');
     await runTurn(where, args[0], deps, turn);
+    await startQueued(where, deps);
     return { output: '', exitCode: 0 };
   }
 

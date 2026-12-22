@@ -14,6 +14,7 @@ interface Props {
   mode?: ThreadMode;
   onMode?: (mode: ThreadMode) => void;
   onSend: (text: string, context?: MessageContext) => Promise<boolean>;
+  /** The agent is busy: a message sent now waits in the thread's queue. */
   working?: boolean;
   onStop?: () => void;
   /** Why sending is off right now, shown in place of the hint. */
@@ -113,7 +114,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
 
   const send = async () => {
     const message = text.trim();
-    if (!message || sending || blocked || working || uploading) return;
+    if (!message || sending || blocked || uploading) return;
     setSending(true);
     try {
       if (await onSend(message, context())) { setText(''); setFiles([]); setFolders([]); setSkills([]); setMcp([]); }
@@ -242,11 +243,11 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           <span className="spacer" />
           <button className="quiet icon-btn" disabled aria-label="Hold to talk (not built yet)" title="Voice is not built yet"><Icon name="mic" /></button>
           {working && onStop && <button className="quiet icon-btn" onClick={onStop} aria-label="Stop the agent" title="Stop the agent"><Icon name="stop" /></button>}
-          <button className="primary send" aria-label="Send" onClick={() => void send()} disabled={!text.trim() || sending || uploading > 0 || Boolean(blocked) || Boolean(working)}><Icon name="send" /></button>
+          <button className="primary send" aria-label={working ? 'Add to the queue' : 'Send'} title={working ? 'Add to the queue' : 'Send'} onClick={() => void send()} disabled={!text.trim() || sending || uploading > 0 || Boolean(blocked)}><Icon name="send" /></button>
         </div>
       </div>
       <div className="hint">
-        <span>{blocked ?? (working ? 'The agent is working. Follow-ups open when it finishes.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
+        <span>{blocked ?? (working ? 'The agent is working. Your message waits in the queue.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
         <span className="row" style={{ gap: 4 }}><Icon name="lock" className="xs" />Changes need your approval</span>
       </div>
     </div>
