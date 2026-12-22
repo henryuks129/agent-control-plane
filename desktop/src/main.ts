@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
-import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict } from './core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict, requestAllowed } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
 import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
@@ -109,6 +109,9 @@ function serverLog() {
 }
 
 async function startServer(project: string) {
+  // Cached pages and assets carry an earlier server's instance; one that
+  // used the same port would have them refused. They are local, so cheap to load again.
+  await session.defaultSession.clearCache();
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const launch = serverLaunch({ acpRoot: acpRoot(), project });
@@ -163,6 +166,8 @@ function lockDown() {
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((_contents, permission, callback) => callback(permissionAllowed(permission)));
   ses.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission));
+  // Nothing from a page left over from a stopped server reaches its port.
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !requestAllowed(details.url, server, retired) }));
   // The credential stays in the main process, including across page reloads.
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     // Once the server has exited, whatever answers on its port is not acp and gets no credential.

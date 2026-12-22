@@ -87,8 +87,10 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node scripts/smoke.mjs; else node scripts/smoke.mjs; fi
+      # Installers only when every check passed, so a build the
+      # release-exposure check rejected is never offered for download.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: success()
         with:
           name: acp-desktop-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: warn
@@ -99,4 +101,11 @@ jobs:
             desktop/release/*.exe
             desktop/release/*.AppImage
             desktop/release/*.deb
-            desktop/release/smoke-*.png
+      # The smoke screenshot, whatever happened, to see why a run failed.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: acp-desktop-smoke-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: desktop/release/smoke-*.png

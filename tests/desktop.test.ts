@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance, responseVerdict } from '../desktop/src/core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance, responseVerdict, requestAllowed } from '../desktop/src/core/policy.js';
 import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
 import { freePort, waitForHealth } from '../desktop/src/core/server.js';
 import { serverEnvironment, serverLaunch, serverBootstrap, closeLogWhenDone } from '../desktop/src/core/server.js';
@@ -310,6 +310,19 @@ test('while a server is replaced, nothing answering on an earlier server\'s port
   assert.equal(responseVerdict('https://example.test/', undefined, retired, {}), 'other');
 });
 
+test('a page left from a stopped server sends nothing to its port', () => {
+  const retired = new Set(['http://127.0.0.1:5001']);
+  const current = { origin: 'http://127.0.0.1:5002', instance: 'ours' };
+  // An upload or follow-up from the old page must not reach whatever took that port.
+  assert.equal(requestAllowed('http://127.0.0.1:5001/api/app/threads', undefined, retired), false);
+  assert.equal(requestAllowed('http://127.0.0.1:5001/api/app/threads', current, retired), false);
+  assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', { ...current, exit: 'exited with code 1' }, retired), false);
+  // The current, running server is reached as usual, and so is anything that is not acp's.
+  assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', current, retired), true);
+  assert.equal(requestAllowed('https://example.test/', undefined, retired), true);
+  assert.equal(requestAllowed('devtools://devtools/x', current, retired), true);
+});
+
 test('the utility bootstrap restores empty variables without carrying credential values',()=>{
  const message=serverBootstrap('/app/main.js',['ui'],{GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'user.name',GIT_CONFIG_VALUE_0:'',API_KEY:'synthetic-value',ABSENT:undefined});
  assert.deepEqual(message,{entry:'/app/main.js',args:['ui'],emptyEnvironment:['GIT_CONFIG_VALUE_0']});
@@ -402,10 +415,15 @@ test('a release must not carry source maps, sources, keys, env files, local stat
     { path: 'acp/.git/config', data: Buffer.from('') },
     { path: 'acp/dist/src/leak.js', data: Buffer.from(`const token = "${fake}";`) },
     { path: 'acp/dist/src/key.js', data: Buffer.from('-----BEGIN PRIVATE KEY-----') },
+    // Any text is read, whatever its name: a skill folder's LICENSE has no extension.
+    { path: 'acp/design-library/skills/forms/LICENSE', data: Buffer.from(`token ${fake}`) },
+    { path: 'acp/design-library/skills/forms/notes.rst', data: Buffer.from(`token ${fake}`) },
   ];
   const problems = exposureProblems(bad);
   assert.equal(problems.length, bad.length, problems.join('\n'));
   assert.equal(problems.join('\n').includes(fake), false, 'the report never repeats a secret');
+  // Binary files (images, fonts) are not read as text, so their bytes never give a false match.
+  assert.deepEqual(exposureProblems([{ path: 'acp/web/dist/logo.png', data: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0]), Buffer.from(fake)]) }]), []);
 });
 
 test('project opens run one after another, and a failed one does not block the next', async () => {

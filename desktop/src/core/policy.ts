@@ -53,3 +53,15 @@ export function responseVerdict(target: string, current: { origin: string; insta
   if (current && origin === current.origin) return !current.exit && answeredByInstance(headers, current.instance) ? 'acp' : 'cancel';
   return retired.has(origin) ? 'cancel' : 'other';
 }
+
+/**
+ * Whether a request may leave the app. A page left from a stopped or exited
+ * server must not reach its port: another program may hold it now, and
+ * refusing its answer later cannot take back an upload or a prompt.
+ */
+export function requestAllowed(target: string, current: { origin: string; exit?: string } | undefined, retired: ReadonlySet<string>): boolean {
+  let origin: string;
+  try { origin = new URL(target).origin; } catch { return true; }
+  if (current && origin === current.origin) return !current.exit;
+  return !retired.has(origin);
+}

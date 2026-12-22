@@ -121,8 +121,10 @@ export function exposureProblems(entries: Entry[]): string[] {
   for (const entry of entries) {
     const named = FORBIDDEN.find(([pattern]) => pattern.test(entry.path));
     if (named) { problems.push(`${entry.path}: ${named[1]} must not ship`); continue; }
-    // Text only: images and fonts would only give false matches.
-    if (!/\.(js|cjs|mjs|json|html|css|md|txt|svg|yml|yaml)$/i.test(entry.path)) continue;
+    // Every text file, whatever its name (a skill's LICENSE has no
+    // extension). A file with a NUL byte is binary, such as an image or a
+    // font, whose bytes would only give false matches.
+    if (entry.data.includes(0)) continue;
     const text = entry.data.toString('utf8');
     const secret = SECRETS.find(([pattern]) => pattern.test(text));
     if (secret) problems.push(`${entry.path}: contains ${secret[1]}`);

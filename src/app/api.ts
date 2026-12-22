@@ -496,6 +496,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     let seq = after;
     const readNewEvents=createEventReader(eventsFile(where.dataDir,first.id));
     let waiting: SessionEvent[]=[];
+    let next = 0;
     let last = '';
     let closed = false;
     // A slow reader: nothing more is written until it has taken what it was sent.
@@ -520,13 +521,14 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const send = (message: StreamMessage, id?: number) => write(`${id !== undefined ? `id: ${id}\n` : ''}data: ${JSON.stringify(message)}\n\n`);
     const tick = async () => {
       if (closed || full) return;
-      if (!waiting.length) waiting=await readNewEvents(seq);
-      while (waiting.length) {
-        const event=waiting[0];
+      if (next >= waiting.length) { waiting = await readNewEvents(seq); next = 0; }
+      // An index, not shift(): shifting moves the rest of a long replay after every event.
+      while (next < waiting.length) {
+        const event=waiting[next];
         // Unsent events wait for the next tick; a reconnect resumes from the last id with Last-Event-ID.
         if (!send({ type: 'event', event: toEvent(event) }, event.seq)) return;
         seq = event.seq;
-        waiting.shift();
+        next++;
       }
       try {
         const session = (await showSession(where, ref, deps)).session;
