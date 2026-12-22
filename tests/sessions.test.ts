@@ -803,6 +803,10 @@ test('two ACPs opening an older sessions database at the same moment both succee
   new SessionStore(dataDir).close();
   const file = path.join(dataDir, 'acp.sqlite');
   const old = new DatabaseSync(file);
+  // Its COMMIT needs the readers gone, and an opener retrying for the write
+  // lock holds a read lock for a moment each time. Without a wait that commit
+  // fails on a slow machine before either ACP has been tested.
+  old.exec('PRAGMA busy_timeout = 10000');
   // Back to the first released schema, without the stop marker.
   old.exec('ALTER TABLE sessions DROP COLUMN stopping');
   // Holding the write lock lets both ACPs read the old schema, then makes
