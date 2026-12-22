@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
-import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance } from './core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
 import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
@@ -85,6 +85,10 @@ function writeSettings(settings: Settings) {
 /** acp inside the app, or the repository itself while developing. */
 function acpRoot() { return app.isPackaged ? path.join(process.resourcesPath, 'acp') : path.resolve(here, '..', '..'); }
 
+// Origins of servers this app started that are stopped or gone. The window
+// may still show a page from one while the next starts; nothing answering
+// there now is acp, so its responses are refused.
+const retired = new Set<string>();
 let server: { process: UtilityProcess; origin: string; project: string; token: string; instance: string; exit?: string } | undefined;
 let shellPath: Promise<string | undefined> | undefined;
 
@@ -122,10 +126,12 @@ async function startServer(project: string) {
   const child = utilityProcess.fork(path.join(here, 'server-bootstrap.cjs'), [], { cwd: launch.cwd, env: env as NodeJS.ProcessEnv, stdio: 'pipe', serviceName: 'acp server' });
   child.postMessage(serverBootstrap(launch.entry, launch.args, env));
   const current: NonNullable<typeof server> = { process: child, origin, project, token, instance };
+  // A new server may get a port an earlier one used; its answers are checked by instance.
+  retired.delete(origin);
   server = current;
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
-  const exited = new Promise<string>(resolve => child.on('exit', code => { current.exit = `exited with code ${code}`; resolve(current.exit); }));
+  const exited = new Promise<string>(resolve => child.on('exit', code => { current.exit = `exited with code ${code}`; retired.add(origin); resolve(current.exit); }));
   void closeLogWhenDone(log, [child.stdout, child.stderr], exited);
   await waitForHealth(origin, { exited: () => current.exit, instance });
   return current;
@@ -135,6 +141,7 @@ async function startServer(project: string) {
 async function stopServer() {
   const current = server;
   server = undefined;
+  if (current) retired.add(current.origin);
   if (!current || current.exit) return;
   await new Promise<void>(resolve => {
     const force = setTimeout(() => { if (current.process.pid) try { process.kill(current.process.pid, 'SIGKILL'); } catch { /* gone */ } resolve(); }, 5000);
@@ -166,8 +173,9 @@ function lockDown() {
   });
   ses.webRequest.onHeadersReceived((details, callback) => {
     // Only acp's own answers get the policy; the window shows nothing else.
-    if (!server || !details.url.startsWith(`${server.origin}/`)) return callback({});
-    if (server.exit || !answeredByInstance(details.responseHeaders, server.instance)) return callback({ cancel: true });
+    const verdict = responseVerdict(details.url, server, retired, details.responseHeaders);
+    if (verdict === 'other') return callback({});
+    if (verdict === 'cancel') return callback({ cancel: true });
     const headers = { ...details.responseHeaders };
     for (const name of Object.keys(headers)) if (name.toLowerCase() === 'content-security-policy') delete headers[name];
     callback({ responseHeaders: { ...headers, 'Content-Security-Policy': [policy] } });

@@ -39,3 +39,17 @@ export function answeredByInstance(headers: Record<string, string[] | string> | 
   const found = Object.entries(headers ?? {}).filter(([name]) => name.toLowerCase() === 'x-acp-instance').flatMap(([, value]) => Array.isArray(value) ? value : [value]);
   return found.length === 1 && found[0] === instance;
 }
+
+/**
+ * What to do with a response before it reaches the window. `acp`: the
+ * current server answered it, so it gets the app's policy. `cancel`: it came
+ * from a port acp used, but not from the server that is current and running
+ * now (one stopped or being replaced, or another program that took the port).
+ * `other`: none of acp's origins.
+ */
+export function responseVerdict(target: string, current: { origin: string; instance: string; exit?: string } | undefined, retired: ReadonlySet<string>, headers: Record<string, string[] | string> | undefined): 'acp' | 'cancel' | 'other' {
+  let origin: string;
+  try { origin = new URL(target).origin; } catch { return 'other'; }
+  if (current && origin === current.origin) return !current.exit && answeredByInstance(headers, current.instance) ? 'acp' : 'cancel';
+  return retired.has(origin) ? 'cancel' : 'other';
+}

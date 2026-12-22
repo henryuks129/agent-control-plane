@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance } from '../desktop/src/core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance, responseVerdict } from '../desktop/src/core/policy.js';
 import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
 import { freePort, waitForHealth } from '../desktop/src/core/server.js';
 import { serverEnvironment, serverLaunch, serverBootstrap, closeLogWhenDone } from '../desktop/src/core/server.js';
@@ -291,6 +291,23 @@ test('each server log is closed once the server has exited and its output has dr
   await done;
   assert.equal(log.writableEnded, true);
   assert.match(text, /last words\n--- acp exited with code 0\n$/);
+});
+
+test('while a server is replaced, nothing answering on an earlier server\'s port reaches the window', () => {
+  const ours = { 'x-acp-instance': ['ours'] };
+  const retired = new Set(['http://127.0.0.1:5001']);
+  // Between stopping one server and verifying the next there is no current server.
+  assert.equal(responseVerdict('http://127.0.0.1:5001/', undefined, retired, ours), 'cancel');
+  assert.equal(responseVerdict('http://127.0.0.1:5001/', { origin: 'http://127.0.0.1:5002', instance: 'ours' }, retired, ours), 'cancel');
+  // The current server's own answers get the policy; an impostor on its port is refused.
+  assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours' }, retired, ours), 'acp');
+  assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours' }, retired, { 'x-acp-instance': ['theirs'] }), 'cancel');
+  // A server that has exited is no longer acp, even with the right marker.
+  assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours', exit: 'exited with code 0' }, retired, ours), 'cancel');
+  // A port reused by the next server is acp's again once that server is current.
+  assert.equal(responseVerdict('http://127.0.0.1:5001/', { origin: 'http://127.0.0.1:5001', instance: 'ours' }, retired, ours), 'acp');
+  // Anything else (an external page opened in the browser) is not this hook's business.
+  assert.equal(responseVerdict('https://example.test/', undefined, retired, {}), 'other');
 });
 
 test('the utility bootstrap restores empty variables without carrying credential values',()=>{
