@@ -392,6 +392,9 @@ function checked(found: { key?: string; extra: Record<string, string>; keyName: 
 
 export const mask = (key: string) => (key.length >= 20 ? `••••${key.slice(-4)}` : '••••');
 
+/** The cross-process key lock cannot be held here (a read-only home, say). */
+export class NoKeyLock extends Error {}
+
 export class KeyStore {
   readonly backends: SecretBackend[];
   private readonly env: Record<string, string | undefined>;
@@ -441,7 +444,33 @@ export class KeyStore {
    * different saves would send a request under the wrong account.
    */
   async credentials(provider: ApiProvider): Promise<{ key?: string; extra: Record<string, string> }> {
-    return checked(await this.serial(() => this.gather(provider)));
+    try { return checked(await this.serial(() => this.gather(provider))); }
+    catch (error) {
+      if (!(error instanceof NoKeyLock)) throw error;
+      return checked(await this.withoutLock(provider, error));
+    }
+  }
+
+  /**
+   * A read where the lock cannot be held. One value is read whole, so a lone
+   * key is safe. A key with settings is not: another acp could save a new
+   * pair between the two reads. So a saved pair is refused, and only the
+   * shell's, which no acp changes, is used.
+   */
+  private async withoutLock(provider: ApiProvider, why: NoKeyLock): Promise<{ key?: string; extra: Record<string, string>; keyName: string }> {
+    const settings = (provider.extra ?? []).map(setting => setting.env);
+    if (!settings.length) return this.gather(provider);
+    for (const backend of this.backends) {
+      for (const name of [provider.keyEnv, ...settings]) {
+        if (await (backend.lookup ?? backend.get).call(backend, name)) {
+          throw new Error(`${why.message} A saved ${provider.name} key and its settings are read only together, under that lock. Set them in your shell instead, or let acp write to that folder.`);
+        }
+      }
+    }
+    const extra: Record<string, string> = {};
+    for (const name of settings) { const value = this.env[name]; if (value) extra[name] = value; }
+    const key = this.env[provider.keyEnv];
+    return { ...(key ? { key } : {}), extra, keyName: provider.keyEnv };
   }
 
   /**
@@ -450,13 +479,14 @@ export class KeyStore {
    * kept for a key removed or replaced since it was fetched.
    */
   async whileSaved(provider: ApiProvider, credentials: { key?: string; extra?: Record<string, string> }, work: () => void): Promise<boolean> {
+    // Without the lock nothing can be kept safely; the list is just fetched again.
     return this.serial(async () => {
       let now: { key?: string; extra: Record<string, string> };
       try { now = checked(await this.gather(provider)); } catch { return false; }
       if (credentialTag(now) !== credentialTag(credentials)) return false;
       work();
       return true;
-    });
+    }).catch(error => { if (error instanceof NoKeyLock) return false; throw error; });
   }
 
   /** Where the key is, and the settings read from that same place. Settings and requests both use it. */
@@ -636,10 +666,11 @@ export function defaultKeyStore(root: string, env: NodeJS.ProcessEnv = process.e
       try { fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 }); fs.accessSync(stateDir, fs.constants.W_OK); }
       catch (error) {
         // A read-only home (a container) has nowhere to hold the lock. A
-        // read goes ahead without it, but a save or removal does not: the
-        // project's .env or the keychain may still be writable, and two
-        // unlocked saves could mix one key with the other's account ID.
-        if (!change && ['EROFS', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return work();
+        // save or removal is refused: the project's .env or the keychain may
+        // still be writable, and two unlocked saves could mix one key with
+        // the other's account ID. A read is told, and reads only what cannot
+        // be mixed (see KeyStore.withoutLock).
+        if (!change && ['EROFS', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new NoKeyLock(`acp could not hold the key lock in ${stateDir}.`);
         throw new Error(`acp could not hold the key lock in ${stateDir}, so it changed no key: ${(error as Error).message}`);
       }
       return withFileLockAsync(path.join(stateDir, 'keys'), work);

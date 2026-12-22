@@ -467,3 +467,19 @@ test('a lock is never seen empty: it appears only by linking a finished file int
   await withFileLockAsync(file, async () => {});
   assert.ok(Date.now() - started < 1000);
 });
+
+test('without the lock, a saved key and account are not read as a pair, but one key or the shell\'s pair still is', { skip: !unix || process.getuid?.() === 0 }, async () => {
+  const locked = temp();
+  fs.chmodSync(locked, 0o500);
+  try {
+    const stateDir = path.join(locked, 'state');
+    const cloudflare = apiProviderById('cloudflare')!;
+    // Another acp, which can hold the lock, saves a new pair while this one reads.
+    const saved = memoryBackend('keychain', { CLOUDFLARE_API_TOKEN: 'old-token-11111111', CLOUDFLARE_ACCOUNT_ID: 'old-account-1111', XAI_API_KEY: KEY });
+    const store = defaultKeyStore(temp(), {}, { keychain: saved.backend, stateDir });
+    await assert.rejects(store.credentials(cloudflare), /lock/);
+    assert.equal((await store.credentials(apiProviderById('xai')!)).key, KEY, 'a single key is read whole');
+    const fromShell = defaultKeyStore(temp(), { CLOUDFLARE_API_TOKEN: 'shell-token-11111', CLOUDFLARE_ACCOUNT_ID: 'shell-account-111' }, { keychain: memoryBackend('keychain').backend, stateDir });
+    assert.deepEqual(await fromShell.credentials(cloudflare), { key: 'shell-token-11111', extra: { CLOUDFLARE_ACCOUNT_ID: 'shell-account-111' } });
+  } finally { fs.chmodSync(locked, 0o700); }
+});
