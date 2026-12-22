@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -362,7 +361,7 @@ test('the server gives the same report at /api/usage, from stored readings', asy
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
   await runUsageCommand('usage:show', ['--statusline'], { dataDir }, { rpc: fakeAppServer(new Error('unused')).rpc, now: () => new Date(), stdin: async () => JSON.stringify(CLAUDE_STATUS_LINE) });
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   await listening(server);
   try {
     const { port } = server.address() as { port: number };
@@ -434,7 +433,7 @@ test('the usage ledger waits for a lock held by another connection instead of fa
 test('the refresh route sits behind the same write guard as every other POST', async () => {
   const { startUi } = await import('../src/cli/ui.js');
   const dataDir = tempDir();
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   await listening(server);
   try {
     const { port } = server.address() as { port: number };
@@ -461,7 +460,7 @@ test('GET /api/usage?refresh=1 neither asks Codex nor saves a reading', async ()
   const saved = { CODEX_HOME: process.env.CODEX_HOME, PATH: process.env.PATH };
   process.env.CODEX_HOME = codexHome;
   process.env.PATH = tempDir();
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', {ACP_API_TOKEN:'usage-test-instance-token'});
   try {
     await listening(server);
     const { port } = server.address() as { port: number };
@@ -507,27 +506,6 @@ test('a read-only ledger gives up on a held lock quickly instead of holding up t
   assert.equal(reader.latest('codex').length, 1);
   assert.throws(() => db.exec('DELETE FROM agent_usage'), /readonly|read-only/i);
   reader.close();
-});
-
-test('the task store, which serves UI requests on one thread, gives up on a held lock quickly', async () => {
-  const { DatabaseSync } = await import('node:sqlite');
-  const { Store } = await import('../src/storage/db.js');
-  const dataDir = tempDir();
-  const store = new Store(dataDir);
-  const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
-  holder.exec('BEGIN EXCLUSIVE');
-  try {
-    const started = Date.now();
-    assert.throws(() => store.modelHealth(), /locked|busy/i);
-    const waited = Date.now() - started;
-    // It waits a little (100 ms) for the lock, then fails: never seconds on
-    // the request thread. The margin allows for a busy test machine.
-    assert.ok(waited < 1000, `waited ${waited} ms`);
-  } finally {
-    holder.exec('ROLLBACK');
-    holder.close();
-    store.close();
-  }
 });
 
 test('a refresh run from the UI server gives up on a held lock quickly', async () => {
@@ -653,29 +631,6 @@ test('the Codex usage probe does not hand ACP_API_TOKEN to Codex', async () => {
   }
 });
 
-test('the task store waits out a lock that clears within a moment', async () => {
-  const { Store } = await import('../src/storage/db.js');
-  const dataDir = tempDir();
-  const store = new Store(dataDir);
-  // The wait itself, checked directly: the brief contention below can pass
-  // without it when this process is slow to reach its write.
-  const timeout = (store as unknown as { db: { prepare(sql: string): { get(): unknown } } }).db.prepare('PRAGMA busy_timeout').get() as Record<string, number>;
-  assert.equal(Object.values(timeout)[0], 100);
-  // Another process holds the write lock for 10 ms, as a usage refresh's
-  // brief write does. Short, so a busy test machine still fits in the 100 ms wait.
-  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
-    import { DatabaseSync } from 'node:sqlite';
-    const db = new DatabaseSync(${JSON.stringify(path.join(dataDir, 'acp.sqlite'))});
-    db.exec('BEGIN IMMEDIATE'); console.log('locked');
-    const end = Date.now() + 10; while (Date.now() < end) {}
-    db.exec('COMMIT');`], { stdio: ['ignore', 'pipe', 'inherit'] });
-  await new Promise<void>(resolve => holder.stdout.once('data', () => resolve()));
-  store.upsertTask({ id: 'T-brief-lock' } as never);
-  assert.equal(store.getTask('T-brief-lock')?.task.id, 'T-brief-lock');
-  await new Promise(resolve => holder.on('close', resolve));
-  store.close();
-});
-
 test('POST /api/usage/refresh gives up on a held lock within the UI budget', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const { startUi } = await import('../src/cli/ui.js');
@@ -691,7 +646,7 @@ test('POST /api/usage/refresh gives up on a held lock within the UI budget', asy
   process.env.PATH = tempDir();
   const holder = new DatabaseSync(path.join(dataDir, 'acp.sqlite'));
   holder.exec('BEGIN EXCLUSIVE');
-  const server = startUi({ config: { dataDir }, store: {} } as never, 0, '127.0.0.1', { ACP_API_TOKEN: 'usage-test-instance-token' });
+  const server = startUi({ dataDir, worktreeDir: path.join(dataDir, 'worktrees') }, 0, '127.0.0.1', { ACP_API_TOKEN: 'usage-test-instance-token' });
   try {
     await listening(server);
     const { port } = server.address() as { port: number };

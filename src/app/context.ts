@@ -14,7 +14,9 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { attachSkills, availableSkills, type DesignSkill } from '../design/skills.js';
+import { addIgnoreLine } from '../skills/files.js';
+import { lockGitRepository, LockBusy } from '../skills/import.js';
+import { attachSkills, availableSkills, CHOSEN_SCOPE, SkillNotAttached, skillFoldersOf, type DesignSkill } from '../design/skills.js';
 import { loadMcp } from '../skills/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
 
@@ -107,7 +109,43 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
 }
 
 /** Copies the files and skills into the worktree, hidden from Git there. */
-export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext): Promise<void> {
+/** The skills chosen for this turn, and only those, are in the worktree. */
+export async function syncChosenSkills(worktree: string, skills: DesignSkill[], agent?: string): Promise<void> {
+  // A chosen skill that cannot be copied refuses the turn, by name, before
+  // anything changes: the agent must never be told to read a skill that is
+  // not there.
+  try {
+    await attachSkills(worktree, skills, undefined, { scope: CHOSEN_SCOPE, strict: true, readBy: agent ? skillFoldersOf(agent) : undefined });
+  } catch (error) {
+    if (error instanceof SkillNotAttached) throw new ContextError(400, error.message);
+    throw error;
+  }
+}
+
+// An import holds the lock for well under a second; one left behind by a
+// stopped import is never taken over, so the turn is refused after a wait.
+const LOCK_WAIT_MS = 5000;
+
+async function repositoryLock(worktree: string): Promise<(() => void) | null> {
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { return lockGitRepository(worktree); } catch (error) {
+      if (!(error instanceof LockBusy)) throw error;
+      if (Date.now() > until) throw new ContextError(409, `${error.message} acp did not add the attachments.`);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
+
+/** Who reads the files, and whether the turn was stopped meanwhile. */
+export interface PlaceOptions {
+  /** The agent that runs the turn, so a chosen skill is checked where it reads skills. */
+  agent?: string;
+  /** True once the turn was stopped; checked after any wait and before anything is written. */
+  stopped?: () => boolean;
+}
+
+export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext, options: PlaceOptions = {}): Promise<void> {
   // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
   const placed: string[] = [];
   for (const folder of context.folders) {
@@ -115,18 +153,24 @@ export async function placeContext(worktree: string, dataDir: string, context: R
     if (!target.startsWith(path.resolve(worktree) + path.sep) || !insideReally(worktree,target) || !fs.statSync(target).isDirectory()) throw new ContextError(400, folder + ' is not available in this thread checkout');
   }
   try {
+    const stopped = () => new ContextError(409, 'The turn was stopped before its files and skills were put in place.');
     if (context.attachments.length) {
-      const target = realFolderIn(worktree, ATTACHMENTS_IN_WORKTREE);
       // Excluded before anything is copied, so no attachment is ever visible to Git.
       // `info/exclude` is never committed, so the person's repository is unchanged.
       const { stdout } = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: worktree });
       const exclude = path.resolve(worktree, stdout.trim());
-      const line = `/${ATTACHMENTS_IN_WORKTREE}/`;
-      const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-      if (!existing.split('\n').includes(line)) {
-        fs.mkdirSync(path.dirname(exclude), { recursive: true });
-        fs.writeFileSync(exclude, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
-      }
+      // `acp import` writes the same file under the repository lock, so this
+      // waits for that lock: a list read before an import changed it would
+      // otherwise replace the import's lines.
+      const release = await repositoryLock(worktree);
+      try {
+        // A stop asked for during the wait is honoured before anything is written.
+        if (options.stopped?.()) throw stopped();
+        addIgnoreLine(exclude, `/${ATTACHMENTS_IN_WORKTREE}/`);
+      } finally { release?.(); }
+      // Checked after the wait, right before copying: a folder on the way
+      // replaced with a link meanwhile is refused.
+      const target = realFolderIn(worktree, ATTACHMENTS_IN_WORKTREE);
       for (const file of context.attachments) {
         const destination = path.join(target, `${file.id}-${file.name}`);
         const there = fs.lstatSync(destination, { throwIfNoEntry: false });
@@ -140,7 +184,11 @@ export async function placeContext(worktree: string, dataDir: string, context: R
         fs.copyFileSync(payload(dataDir, file.id), destination);
       }
     }
-    if (context.skills.length) await attachSkills(worktree, context.skills);
+    // Every turn sets the chosen skills, none included, so a skill chosen for
+    // an earlier turn does not stay. Its own scope keeps the worker's
+    // automatic design skills from withdrawing these.
+    if (options.stopped?.()) throw stopped();
+    await syncChosenSkills(worktree, context.skills, options.agent);
   } catch (error) {
     for (const file of placed) fs.rmSync(file, { force: true });
     throw error;
@@ -199,8 +247,8 @@ export function readTurnContext(dataDir: string, sessionId: string, turn: number
 
 
 /** Save the display record before placing inputs: a failed record write leaves the worktree untouched. */
-export async function prepareTurnContext(worktree: string, dataDir: string, sessionId: string, turn: number, context: ResolvedContext, words: string): Promise<void> {
+export async function prepareTurnContext(worktree: string, dataDir: string, sessionId: string, turn: number, context: ResolvedContext, words: string, options: PlaceOptions = {}): Promise<void> {
   saveTurnContext(dataDir,sessionId,turn,{context:toTurnContext(context),words});
-  try {await placeContext(worktree,dataDir,context);}
+  try {await placeContext(worktree,dataDir,context,options);}
   catch(error) {fs.rmSync(contextFile(dataDir,sessionId,turn),{force:true});throw error;}
 }

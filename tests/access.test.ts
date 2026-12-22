@@ -29,7 +29,7 @@ test('all API reads and writes need the instance token, including event streams'
 test('the production server gates data routes before handlers run', async () => {
  const fs=await import('node:fs');const os=await import('node:os');const path=await import('node:path');const {startUi}=await import('../src/cli/ui.js');
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'acp-production-access-'));
- const server=startUi({config:{dataDir:dir,worktreeDir:path.join(dir,'worktrees')}} as any,0,'127.0.0.1',{ACP_API_TOKEN:'production-test-access-token',ACP_DESKTOP_INSTANCE:'synthetic-instance'});
+ const server=startUi({dataDir:dir,worktreeDir:path.join(dir,'worktrees')},0,'127.0.0.1',{ACP_API_TOKEN:'production-test-access-token',ACP_DESKTOP_INSTANCE:'synthetic-instance'});
  await new Promise<void>(resolve=>server.once('listening',resolve));const base='http://127.0.0.1:'+(server.address() as {port:number}).port;
  try {
  for(const route of ['/api/app/projects','/api/app/folders','/api/sessions','/api/usage','/api/app/threads/a/events'])assert.equal((await fetch(base+route)).status,401,route);

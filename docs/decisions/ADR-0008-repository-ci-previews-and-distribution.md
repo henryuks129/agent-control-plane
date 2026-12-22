@@ -416,7 +416,8 @@ high-end front-end skills on its own.
   design. The orchestrator may also mark a task as design work.
 - **Attaching:** ACP places the skills in the task's own worktree, in the
   folders each agent already reads (`.claude/skills`, `.agents/skills`), and
-  lists them in `.git/info/exclude` so they are never committed. The user's
+  gives each copy its own `.gitignore` holding `*`, so it is never committed
+  and no Git setting or shared ignore list changes. The user's
   repository is not touched. Agents that do not read skill folders get the
   skill's short instructions in the task context instead.
 - **Only when needed:** skills attach to design tasks only, so other tasks

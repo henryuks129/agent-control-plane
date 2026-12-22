@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentFolders, widenPath, prepareEnvironment } from '../src/core/search-path.js';
+import { agentFolders, widenPath, prepareEnvironment } from '../src/process/search-path.js';
 import { workerLaunch } from '../src/sessions/process.js';
 
 // These describe each operating system to the functions, so every case runs
