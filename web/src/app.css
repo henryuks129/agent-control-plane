@@ -155,7 +155,16 @@ button.item:hover{background:var(--panel)}
 .composer .bar button{font-size:var(--text-xs);min-height:30px}
 .composer .send{min-width:34px;padding:6px}
 .hint{max-width:760px;margin:7px auto 0;font-size:11px;color:var(--muted);display:flex;justify-content:space-between;gap:12px}
-.voice-live{display:flex;align-items:center;gap:10px;font-size:var(--text-sm)}
+.voice-live{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;font-size:var(--text-sm);min-height:32px;margin-bottom:8px}
+.voice-live button,.voice-note button{font-size:var(--text-xs);min-height:30px}
+.voice-live .acts{display:flex;gap:6px;margin-left:auto}
+.voice-live .rec{width:8px;height:8px;border-radius:50%;background:var(--danger);flex-shrink:0}
+.voice-note{display:flex;align-items:flex-start;gap:8px;font-size:var(--text-xs);line-height:1.5;margin-bottom:8px;color:var(--warning)}
+.voice-note.bad{color:var(--danger)}
+.voice-note .grow{min-width:0;overflow-wrap:anywhere;padding-top:5px}
+.voice-note>.icon{margin-top:6px;width:15px;height:15px;flex-shrink:0}
+.voice-note ol{margin:4px 0 0;padding-left:18px;color:var(--secondary)}
+.voice-note li{margin-top:4px}
 .wave{display:flex;gap:2px;align-items:center;height:18px}
 .wave i{width:3px;background:var(--accent);border-radius:2px;display:block}
 .popover{position:absolute;bottom:100%;left:0;margin-bottom:6px;background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:5px;width:300px;box-shadow:0 10px 30px #0003;z-index:20}

@@ -1,0 +1,307 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import { createAppApi } from '../src/app/api.js';
+import type { VoiceStatus } from '../src/app/contracts.js';
+import { VoiceError } from '../src/voice/engine.js';
+import { hintWords } from '../src/voice/hints.js';
+import { MAX_RECORDING_SECONDS, wavSeconds } from '../src/voice/recording.js';
+import { cleanTranscript, whisperEngine } from '../src/voice/whisper.js';
+
+// The stand-in for the speech program is a script started by its first line, which Windows cannot do.
+const posix = { skip: process.platform === 'win32' };
+
+/** A 16 kHz, 16-bit mono WAV of silence. */
+function wav(seconds: number, change: (header: Buffer) => void = () => {}): Buffer {
+  const data = Math.round(seconds * 16000) * 2;
+  const out = Buffer.alloc(44 + data);
+  out.write('RIFF', 0); out.writeUInt32LE(36 + data, 4); out.write('WAVEfmt ', 8);
+  out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(1, 22);
+  out.writeUInt32LE(16000, 24); out.writeUInt32LE(32000, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34);
+  out.write('data', 36); out.writeUInt32LE(data, 40);
+  change(out);
+  return out;
+}
+
+/** Notes its process id and never ends. A shell script, so it is running well before any limit in these tests. */
+const HANG = 'hang';
+
+/** A home folder with a speech program that runs `script`, and a model unless told otherwise. */
+function computer(script: string, options: { model?: string | null } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-voice-'));
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  const program = path.join(bin, 'whisper-cli');
+  fs.writeFileSync(program, `#!${process.execPath}\nconst fs = require('node:fs');\nconst note = value => fs.writeFileSync(${JSON.stringify(path.join(home, 'seen.json'))}, JSON.stringify(value));\n${script}\n`, { mode: 0o755 });
+  if (script === HANG) fs.writeFileSync(program, `#!/bin/sh\necho "{\\"pid\\":$$}" > '${path.join(home, 'seen.json')}'\nexec /bin/sleep 60\n`);
+  const models = path.join(home, '.acp', 'models');
+  fs.mkdirSync(models, { recursive: true });
+  const model = options.model === undefined ? 'ggml-small.en.bin' : options.model;
+  if (model) fs.writeFileSync(path.join(models, model), 'model');
+  return {
+    home, program, models,
+    env: { PATH: bin, HOME: home, ACP_API_TOKEN: 'must-not-reach-the-program', OPENAI_API_KEY: 'nor-this' } as NodeJS.ProcessEnv,
+    seen: () => JSON.parse(fs.readFileSync(path.join(home, 'seen.json'), 'utf8')),
+    remove: () => fs.rmSync(home, { recursive: true, force: true }),
+  };
+}
+
+const SPEAK = `const audio = fs.readFileSync(0); note({ args: process.argv.slice(2), bytes: audio.length, env: Object.keys(process.env) }); console.log('\\n Hello from acp.\\n');`;
+const failure = (status: number, message: RegExp) => (error: unknown) => {
+  assert.ok(error instanceof VoiceError, String(error));
+  assert.equal(error.status, status);
+  assert.match(error.message, message);
+  return true;
+};
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function until(check: () => boolean) {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(check(), 'timed out waiting');
+}
+
+// ---- What is installed ----
+
+test('voice is ready when the speech program and a model are found', posix, () => {
+  const pc = computer(SPEAK);
+  try {
+    assert.deepEqual(whisperEngine({ env: pc.env, home: pc.home }).status(), { state: 'ready', model: 'small.en', setup: [] });
+  } finally { pc.remove(); }
+});
+
+test('with no speech program, the setup steps say how to install it and where a model goes', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-voice-none-'));
+  try {
+    const mac = whisperEngine({ env: { PATH: home }, home, platform: 'darwin' }).status();
+    assert.equal(mac.state, 'no-engine');
+    assert.equal(mac.setup[0].command, 'brew install whisper-cpp');
+    assert.match(mac.setup[1].text, /\.acp[\\/]models/);
+    const linux = whisperEngine({ env: { PATH: home }, home, platform: 'linux' }).status();
+    assert.equal(linux.setup[0].command, undefined);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('with the program but no model, only the model step is left', posix, () => {
+  const pc = computer(SPEAK, { model: null });
+  try {
+    const status = whisperEngine({ env: pc.env, home: pc.home }).status();
+    assert.equal(status.state, 'no-model');
+    assert.equal(status.setup.length, 1);
+  } finally { pc.remove(); }
+});
+
+test('settings choose the program and the model, and a wrong path is not replaced by another', posix, () => {
+  const pc = computer(SPEAK);
+  try {
+    const chosen = path.join(pc.home, 'mine.bin');
+    fs.writeFileSync(chosen, 'model');
+    assert.equal(whisperEngine({ env: { ACP_WHISPER_BIN: pc.program, ACP_WHISPER_MODEL: chosen }, home: pc.home }).status().model, 'mine');
+    assert.equal(whisperEngine({ env: { ...pc.env, ACP_WHISPER_MODEL: path.join(pc.home, 'gone.bin') }, home: pc.home }).status().state, 'no-model');
+    assert.equal(whisperEngine({ env: { ...pc.env, ACP_WHISPER_BIN: path.join(pc.home, 'gone') }, home: pc.home }).status().state, 'no-engine');
+  } finally { pc.remove(); }
+});
+
+test('of several models, the one added last is used', posix, () => {
+  const pc = computer(SPEAK);
+  try {
+    const later = path.join(pc.models, 'ggml-base.bin');
+    fs.writeFileSync(later, 'model');
+    fs.utimesSync(later, new Date(), new Date(Date.now() + 60_000));
+    assert.equal(whisperEngine({ env: pc.env, home: pc.home }).status().model, 'base');
+  } finally { pc.remove(); }
+});
+
+// ---- Running it ----
+
+test('the recording goes in on standard input and the words come back', posix, async () => {
+  const pc = computer(SPEAK);
+  try {
+    const audio = wav(1);
+    const text = await whisperEngine({ env: pc.env, home: pc.home }).transcribe(audio, { hints: ['CodeRabbit', '$(touch oops); "x"'] });
+    assert.equal(text, 'Hello from acp.');
+    const seen = pc.seen();
+    assert.equal(seen.bytes, audio.length);
+    assert.equal(seen.args[seen.args.indexOf('-f') + 1], '-');
+    assert.equal(seen.args[seen.args.indexOf('-l') + 1], 'en');
+    // Handed over as one argument, never read by a shell.
+    assert.equal(seen.args[seen.args.indexOf('--prompt') + 1], 'Words used here: CodeRabbit, $(touch oops); "x".');
+    assert.ok(!seen.env.includes('ACP_API_TOKEN') && !seen.env.includes('OPENAI_API_KEY'), seen.env.join());
+  } finally { pc.remove(); }
+});
+
+test('a model for every language finds the language itself', posix, async () => {
+  const pc = computer(SPEAK, { model: 'ggml-small.bin' });
+  try {
+    await whisperEngine({ env: pc.env, home: pc.home }).transcribe(wav(1), { hints: [] });
+    const { args } = pc.seen();
+    assert.equal(args[args.indexOf('-l') + 1], 'auto');
+    assert.ok(!args.includes('--prompt'));
+  } finally { pc.remove(); }
+});
+
+test('nothing is written to disk, even when the program fails', posix, async () => {
+  const pc = computer(`fs.readFileSync(0); process.stderr.write('secret words'); process.exit(3);`);
+  const temp = path.join(pc.home, 'tmp');
+  fs.mkdirSync(temp);
+  try {
+    const before = fs.readdirSync(pc.home).sort();
+    await assert.rejects(whisperEngine({ env: { ...pc.env, TMPDIR: temp }, home: pc.home }).transcribe(wav(1), { hints: [] }), (error: unknown) => {
+      failure(500, /could not open the model/)(error);
+      // The program's own output can hold what was said.
+      assert.doesNotMatch((error as Error).message, /secret words/);
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(temp), []);
+    assert.deepEqual(fs.readdirSync(pc.home).sort(), before);
+  } finally { pc.remove(); }
+});
+
+test('a program that exits without reading the recording is an error, not a crash', posix, async () => {
+  const pc = computer('process.exit(1);');
+  try {
+    await assert.rejects(whisperEngine({ env: pc.env, home: pc.home }).transcribe(wav(200), { hints: [] }), failure(500, /stopped with an error/));
+  } finally { pc.remove(); }
+});
+
+// The answer comes only once the program has ended, so getting one at all shows it was.
+test('a program that takes too long is ended', posix, async () => {
+  const pc = computer(HANG);
+  try {
+    await assert.rejects(whisperEngine({ env: pc.env, home: pc.home, timeoutMs: () => 200 }).transcribe(wav(1), { hints: [] }), failure(500, /took too long/));
+  } finally { pc.remove(); }
+});
+
+test('cancelling ends the program', posix, async () => {
+  const pc = computer(HANG);
+  try {
+    const cancel = new AbortController();
+    const running = whisperEngine({ env: pc.env, home: pc.home }).transcribe(wav(1), { hints: [], signal: cancel.signal });
+    const refused = assert.rejects(running, failure(499, /cancelled/i));
+    await until(() => fs.existsSync(path.join(pc.home, 'seen.json')));
+    cancel.abort();
+    await refused;
+    await until(() => !alive(pc.seen().pid));
+  } finally { pc.remove(); }
+});
+
+test('one recording at a time, and the next is taken once it ends', posix, async () => {
+  const pc = computer(`fs.readFileSync(0); setTimeout(() => console.log('done'), 400);`);
+  try {
+    const engine = whisperEngine({ env: pc.env, home: pc.home });
+    const first = engine.transcribe(wav(1), { hints: [] });
+    await assert.rejects(engine.transcribe(wav(1), { hints: [] }), failure(429, /another recording/));
+    assert.equal(await first, 'done');
+    assert.equal(await engine.transcribe(wav(1), { hints: [] }), 'done');
+  } finally { pc.remove(); }
+});
+
+test('marks for noise and silence are not words', () => {
+  assert.equal(cleanTranscript(' [BLANK_AUDIO]\n'), '');
+  assert.equal(cleanTranscript('\n Fix the login\n page. [ Silence ]\n (keyboard clicking)\n'), 'Fix the login page.');
+  // Brackets a person could have dictated stay.
+  assert.equal(cleanTranscript('Call run (twice) please.'), 'Call run (twice) please.');
+});
+
+// ---- The recording ----
+
+test('only the one audio format acp records is taken, up to the limit', () => {
+  assert.equal(wavSeconds(wav(2)), 2);
+  assert.throws(() => wavSeconds(Buffer.from('not audio')), failure(400, /not a recording/));
+  assert.throws(() => wavSeconds(wav(1, header => header.writeUInt32LE(44100, 24))), failure(400, /not a recording/));
+  // A length that claims more than was sent.
+  assert.throws(() => wavSeconds(wav(1, header => header.writeUInt32LE(9_000_000, 40))), failure(400, /not a recording/));
+  assert.throws(() => wavSeconds(wav(MAX_RECORDING_SECONDS + 2)), failure(413, /up to 5 minutes/));
+});
+
+// ---- Project words ----
+
+test('hints are the unusual words in project memory', () => {
+  const words = hintWords('site-home', '# Rules\n\nRead every CodeRabbit comment. Use `acp sync` and WebGL. The plan is in ADR-0008. OpenCode runs too. Then stop.');
+  assert.deepEqual(words, ['site-home', 'CodeRabbit', 'acp sync', 'WebGL', 'ADR-0008', 'OpenCode']);
+});
+
+test('a name in the middle of a sentence is a hint; the first word of one is not', () => {
+  assert.deepEqual(hintWords('demo', 'Always ask Codex first, then Tailscale. Never push.'), ['demo', 'Codex', 'Tailscale']);
+});
+
+test('hints never hold secrets, addresses or paths', () => {
+  const words = hintWords('demo', [
+    'Deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789 on GitHub.',
+    'The password is HunterTwo.',
+    'API_KEY=Zx81Qw92Er73Ty64Ui55',
+    'Ask OpsTeam@example.com or see https://Internal.Example.com/PathName and `src/app/api.ts`.',
+    'Session Ab12Cd34Ef56Gh78 is old.',
+  ].join('\n'));
+  assert.deepEqual(words, ['demo', 'GitHub']);
+});
+
+test('the hint list stays short', () => {
+  const words = hintWords('demo', Array.from({ length: 400 }, (_, i) => `Word${String.fromCharCode(65 + i % 26)}${'abcdefghij'[i % 10]}x${String.fromCharCode(97 + Math.floor(i / 26))}`).join(' '));
+  assert.ok(words.join(', ').length <= 400, String(words.join(', ').length));
+});
+
+// ---- Through the app's API ----
+
+async function withApp(pc: ReturnType<typeof computer>, use: (base: string, root: string) => Promise<void>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-voice-app-'));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  fs.mkdirSync(path.join(root, '.acp'));
+  fs.writeFileSync(path.join(root, '.acp', 'knowledge.md'), 'Merge into LaunchPad first.\n');
+  const missing = async () => ({ code: null, stdout: '', stderr: '', missing: true });
+  const deps = { run: missing, startWorker: () => 1, stopProcess: () => {}, isAlive: () => false };
+  const api = createAppApi({ root, worktreeDir: path.join(root, 'w'), dataDir: path.join(root, '.data'), version: '0' }, deps, new Set(), undefined, whisperEngine({ env: pc.env, home: pc.home }));
+  const server = http.createServer(async (request, response) => {
+    if (!(await api(request, response, new URL(request.url ?? '/', 'http://localhost')))) { response.writeHead(404); response.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try { await use(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/app/voice`, root); }
+  finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+    pc.remove();
+  }
+}
+const send = (url: string, audio: unknown, signal?: AbortSignal) => fetch(url, { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ audio }) });
+
+test('the app reads the voice status and gets text for a recording, with project words as hints', posix, async () => {
+  const pc = computer(SPEAK);
+  await withApp(pc, async base => {
+    const status = await (await fetch(base)).json() as VoiceStatus;
+    assert.deepEqual(status, { state: 'ready', model: 'small.en', setup: [], maxSeconds: 300 });
+    const reply = await send(`${base}/transcribe`, wav(1).toString('base64'));
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), { text: 'Hello from acp.' });
+    assert.match(pc.seen().args.join(' '), /LaunchPad/);
+  });
+});
+
+test('the app refuses audio it cannot use, and says when voice is not set up', posix, async () => {
+  const pc = computer(SPEAK, { model: null });
+  await withApp(pc, async base => {
+    assert.equal((await send(`${base}/transcribe`, 7)).status, 400);
+    assert.equal((await send(`${base}/transcribe`, 'aGVsbG8=')).status, 400);
+    const long = await send(`${base}/transcribe`, 'A'.repeat(17 * 1024 * 1024));
+    assert.equal(long.status, 413);
+    assert.match(((await long.json()) as { error: string }).error, /up to 5 minutes/);
+    const unready = await send(`${base}/transcribe`, wav(1).toString('base64'));
+    assert.equal(unready.status, 409);
+    assert.match(((await unready.json()) as { error: string }).error, /model/);
+  });
+});
+
+test('closing the page ends the speech program', posix, async () => {
+  const pc = computer(HANG);
+  await withApp(pc, async base => {
+    const leave = new AbortController();
+    const waiting = assert.rejects(send(`${base}/transcribe`, wav(1).toString('base64'), leave.signal));
+    await until(() => fs.existsSync(path.join(pc.home, 'seen.json')));
+    leave.abort();
+    await waiting;
+    await until(() => !alive(pc.seen().pid));
+  });
+});

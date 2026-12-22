@@ -369,3 +369,16 @@ export interface ImportChatsResponse {
   /** Chats that could not be read; the others were imported. */
   failed: Array<{ id: string; title: string; error: string }>;
 }
+
+// ---- Voice (src/voice/) ----
+
+export interface VoiceStatus {
+  state: 'ready' | 'no-engine' | 'no-model';
+  model: string | null;
+  /** What is left to do before voice works, in order. */
+  setup: Array<{ text: string; command?: string }>;
+  maxSeconds: number;
+}
+/** `audio` is a 16 kHz, 16-bit, mono WAV, base64 encoded. It is never saved. */
+export interface TranscribeRequest { audio: string }
+export interface TranscribeResponse { text: string }
