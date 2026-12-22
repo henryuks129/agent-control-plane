@@ -190,10 +190,19 @@ function importAgent(item: FoundItem, root: string, record: PluginRecord, report
   const dest = path.join(root, relative);
   const problem = cannotWrite(root, relative);
   if (problem) { report.refused.push(`${item.id}: ${problem}.`); return false; }
-  // A subagent the project keeps itself is never replaced; only ACP's own copy is.
-  if (fs.existsSync(dest) && !record.agents[item.name]) {
-    report.refused.push(`${item.id}: ${relative} already exists and was not imported by ACP. It was left as it is.`);
-    return false;
+  // A subagent the project keeps itself is never replaced; only ACP's own
+  // copy of this same item is, and only while it is as ACP wrote it.
+  if (fs.existsSync(dest)) {
+    const own = Object.hasOwn(record.agents, item.name) ? record.agents[item.name] : undefined;
+    if (!own || own.id !== item.id) {
+      report.refused.push(`${item.id}: ${relative} already exists and was not imported by ACP from here. It was left as it is.`);
+      return false;
+    }
+    const now = readFile(dest, MAX_AGENT_BYTES);
+    if (!now.bytes || sha256(now.bytes) !== own.sha256) {
+      report.refused.push(`${item.id}: ${relative} changed since ACP copied it. It was left as it is; move your changes elsewhere to import it again.`);
+      return false;
+    }
   }
   const read = readFile(item.path!, MAX_AGENT_BYTES);
   if (!read.bytes) { report.refused.push(`${item.id}: the file ${read.problem}.`); return false; }
@@ -266,6 +275,16 @@ function readSettings(root: string): { settings?: Record<string, unknown>; probl
   }
 }
 
+/** Whether the plugin's own hooks.json still has this event, matcher and command. */
+function pluginStillHas(hook: HookRecord): boolean {
+  let data: unknown;
+  try { data = JSON.parse(fs.readFileSync(path.join(hook.pluginRoot, 'hooks/hooks.json'), 'utf8')); } catch { return false; }
+  const events = isObject(data) && isObject(data.hooks) ? data.hooks : {};
+  const groups = Object.hasOwn(events, hook.event) && Array.isArray(events[hook.event]) ? events[hook.event] as unknown[] : [];
+  return groups.some(group => isObject(group) && ((typeof group.matcher === 'string' && group.matcher) || undefined) === hook.matcher
+    && Array.isArray(group.hooks) && group.hooks.some(entry => isObject(entry) && entry.type === 'command' && entry.command === hook.command));
+}
+
 const shellQuote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
 export function enableHook(root: string, pick: string): HookResult {
@@ -284,6 +303,9 @@ export function enableHook(root: string, pick: string): HookResult {
   const present = groups.some(group => isObject(group) && (group.matcher || undefined) === hook.matcher && Array.isArray(group.hooks)
     && group.hooks.some(entry => isObject(entry) && entry.command === command));
   if (hook.enabled && present) return { ok: true, message: `${name} is already on.` };
+  // The record is a file in the project; the installed plugin is the source.
+  // The hook must still be there, exactly as recorded, before it can run.
+  if (!pluginStillHas(hook)) return { ok: false, message: `${name} was not turned on: the plugin ${hook.plugin} no longer has this hook as it was imported (${where(hook)}). Import it again to review it.` };
   // The scripts must be the ones that were checked: a plugin update could
   // have changed what the hook runs after the person looked at it.
   const now = checkScripts(hook.pluginRoot, hook.scripts.map(script => script.path));

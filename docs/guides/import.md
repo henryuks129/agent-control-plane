@@ -39,7 +39,7 @@ computer: `.acp/local/plugins.json`, the copied subagents and
 `.acp/knowledge.md`. Import them again on each computer that has the plugin.
 
 ACP never replaces a subagent in `.claude/agents/` that it did not put
-there, and refuses one whose text looks like it holds a secret. It never
+there or that changed since it was copied, and refuses one whose text looks like it holds a secret. It never
 writes these files through a linked folder, nor into one Git already
 tracks: an exclude rule does not hide a tracked file, so ACP asks you to
 take it out of Git first (`git rm --cached <file>`). A name that one MCP
@@ -55,7 +55,9 @@ is written until `--yes`, and even then the hook is off.
 `acp import --enable-hook <name>` turns one on. ACP first checks that the
 plugin files it runs are byte for byte the ones checked on import; if the
 plugin was updated since, it refuses and asks you to import the hook again so
-you see the new version. It then adds the hook to
+you see the new version. The installed plugin must also still have that hook,
+with the same event, matcher and command, so a record changed after import
+cannot turn on a different command. It then adds the hook to
 `.claude/settings.local.json`, keeping everything else in that file, and
 prints the command Claude Code will run. Because Claude Code sets
 `CLAUDE_PLUGIN_ROOT` only for a plugin's own hooks, the command sets it to the
