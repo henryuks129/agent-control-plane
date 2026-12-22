@@ -2,8 +2,8 @@
 // they commit: `info/exclude` is never committed.
 
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
+import { addIgnoreLine } from './files.js';
 
 const git = (root: string, args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 
@@ -21,11 +21,11 @@ export function excludeFromGit(root: string, line: string) {
   } catch {
     return; // Not a Git repository: there is nothing to keep it out of.
   }
-  const rule = `/${prefix}${line.replace(/^\//, '')}`;
-  const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (existing.split('\n').includes(rule)) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${rule}\n`);
+  // The rule is a Git pattern, so a folder called `app[1]` must be written
+  // `app\[1\]` to match itself. Written as one step, and checked again if
+  // another write replaced it.
+  const literal = `${prefix}${line.replace(/^\//, '')}`.replace(/[\\*?[\]]/g, '\\$&');
+  addIgnoreLine(file, `/${literal}`);
 }
 
 /**

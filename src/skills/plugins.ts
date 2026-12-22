@@ -124,7 +124,9 @@ function readFile(file: string, limit: number): { bytes?: Buffer; problem?: stri
 // The plugin folder followed by a path: `${CLAUDE_PLUGIN_ROOT}/x`,
 // `$CLAUDE_PLUGIN_ROOT/x`, and with the folder quoted on its own, `"${CLAUDE_PLUGIN_ROOT}"/x`.
 const SCRIPT_REFERENCE = /(["']?)\$(\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)\1\/([^\s"'`;|&<>()$]+)/g;
-const ANY_REFERENCE = /\$(?:\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT\b)/g;
+// Every mention counts, in any form (`${CLAUDE_PLUGIN_ROOT:-x}` included), so
+// one the reference above cannot read makes the command unreadable.
+const ANY_REFERENCE = /CLAUDE_PLUGIN_ROOT/g;
 
 /**
  * The plugin files a hook command names through `${CLAUDE_PLUGIN_ROOT}`.
@@ -161,11 +163,16 @@ function checkScripts(dir: string, scripts: string[]): { scripts?: HookRecord['s
 const where = (hook: Pick<HookRecord, 'event' | 'matcher'>) => `${hook.event}${hook.matcher ? ` (${hook.matcher})` : ''}`;
 
 function importServer(item: FoundItem, record: PluginRecord, shared: { [name: string]: CleanServer }, report: ImportReport): boolean {
-  if (shared[item.name]) {
+  // These names would change the object that holds the servers, not add one.
+  if (['__proto__', 'constructor', 'prototype'].includes(item.name)) {
+    report.refused.push(`${item.id}: ${item.name} cannot be used as a server name.`);
+    return false;
+  }
+  if (Object.hasOwn(shared, item.name)) {
     report.refused.push(`${item.id}: .acp/mcp.json already has a server called ${item.name}. Remove it there first to bring this one in.`);
     return false;
   }
-  const existing = record.servers[item.name];
+  const existing = Object.hasOwn(record.servers, item.name) ? record.servers[item.name] : undefined;
   if (existing && existing.from !== item.from) {
     report.refused.push(`${item.id}: a server called ${item.name} was already imported from ${existing.from}.`);
     return false;
@@ -266,14 +273,6 @@ export function enableHook(root: string, pick: string): HookResult {
   const found = findHook(record, pick);
   if (!found) return { ok: false, message: `${pick} was not imported. Import it first: acp import ${pick} --yes` };
   const [name, hook] = found;
-  if (hook.enabled) return { ok: true, message: `${name} is already on.` };
-  // The scripts must be the ones that were checked: a plugin update could
-  // have changed what the hook runs after the person looked at it.
-  const now = checkScripts(hook.pluginRoot, hook.scripts.map(script => script.path));
-  if (!now.scripts) return { ok: false, message: `${name} was not turned on: ${now.problem}.` };
-  const changed = hook.scripts.filter((script, i) => now.scripts![i].sha256 !== script.sha256).map(script => script.path);
-  if (changed.length) return { ok: false, message: `${name} was not turned on: ${changed.join(', ')} changed since it was imported. Import it again to review the new version.` };
-
   const { settings, problem } = readSettings(root);
   if (!settings) return { ok: false, message: `${name} was not turned on: ${problem}.` };
   // Outside its plugin, Claude Code does not set CLAUDE_PLUGIN_ROOT, so the
@@ -281,16 +280,42 @@ export function enableHook(root: string, pick: string): HookResult {
   const command = `CLAUDE_PLUGIN_ROOT=${shellQuote(hook.pluginRoot)}; export CLAUDE_PLUGIN_ROOT; ${hook.command}`;
   const hooks = isObject(settings.hooks) ? settings.hooks : {};
   const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
-  const entry: Record<string, unknown> = { type: 'command', command };
-  if (hook.timeout !== undefined) entry.timeout = hook.timeout;
-  groups.push({ ...(hook.matcher ? { matcher: hook.matcher } : {}), hooks: [entry] });
-  hooks[hook.event] = groups;
-  settings.hooks = hooks;
-  // Claude Code keeps this file on this computer; ACP makes sure Git does too.
-  excludeFromGit(root, `/${SETTINGS}`);
-  writeWhole(path.join(root, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
-  record.hooks[name] = { ...hook, enabled: true, enabledCommand: command };
-  savePluginRecord(root, record);
+  // A retry after a failed step finds the entry already there and does not add it twice.
+  const present = groups.some(group => isObject(group) && (group.matcher || undefined) === hook.matcher && Array.isArray(group.hooks)
+    && group.hooks.some(entry => isObject(entry) && entry.command === command));
+  if (hook.enabled && present) return { ok: true, message: `${name} is already on.` };
+  // The scripts must be the ones that were checked: a plugin update could
+  // have changed what the hook runs after the person looked at it.
+  const now = checkScripts(hook.pluginRoot, hook.scripts.map(script => script.path));
+  if (!now.scripts) return { ok: false, message: `${name} was not turned on: ${now.problem}.` };
+  const changed = hook.scripts.filter((script, i) => now.scripts![i].sha256 !== script.sha256).map(script => script.path);
+  if (changed.length) return { ok: false, message: `${name} was not turned on: ${changed.join(', ')} changed since it was imported. Import it again to review the new version.` };
+
+  // The record is saved first, so a hook in the settings is always one the
+  // record knows is on and --disable-hook can find. If the settings write
+  // then fails, the record is put back.
+  try {
+    record.hooks[name] = { ...hook, enabled: true, enabledCommand: command };
+    savePluginRecord(root, record);
+  } catch (error) {
+    return { ok: false, message: `${name} was not turned on: its record could not be saved (${error instanceof Error ? error.message : error}).` };
+  }
+  if (!present) {
+    const entry: Record<string, unknown> = { type: 'command', command };
+    if (hook.timeout !== undefined) entry.timeout = hook.timeout;
+    groups.push({ ...(hook.matcher ? { matcher: hook.matcher } : {}), hooks: [entry] });
+    hooks[hook.event] = groups;
+    settings.hooks = hooks;
+    try {
+      // Claude Code keeps this file on this computer; ACP makes sure Git does too.
+      excludeFromGit(root, `/${SETTINGS}`);
+      writeWhole(path.join(root, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
+    } catch (error) {
+      record.hooks[name] = hook;
+      try { savePluginRecord(root, record); } catch { /* the record still says on; --disable-hook clears it */ }
+      return { ok: false, message: `${name} was not turned on: ${SETTINGS} could not be written (${error instanceof Error ? error.message : error}).` };
+    }
+  }
   return {
     ok: true,
     message: [

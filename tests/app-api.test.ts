@@ -10,7 +10,7 @@ import { createAppApi } from '../src/app/api.js';
 import type { AgentsResponse, Attachment, Capabilities, Changes, FolderListing, MemoryResponse, Overview, ProjectEntry, ResolvedMemory, Review, RunEvent, SlashEntry, ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
 import { readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
-import type { SessionDeps } from '../src/sessions/service.js';
+import { sendFollowUp, type SessionDeps } from '../src/sessions/service.js';
 import { readEvents, runTurn } from '../src/sessions/worker.js';
 import { UsageLedger } from '../src/usage/ledger.js';
 
@@ -816,6 +816,43 @@ test('a message carries attached files, folders, skills and MCP servers to the a
     assert.equal(turns[0].request, 'Match the screenshot', 'the person\'s words stay as written');
     assert.deepEqual(turns[0].context?.attachments.map(item => item.name), [attachment.name]);
     assert.deepEqual(turns[0].context?.folders, ['src']);
+  });
+});
+
+test('a skill chosen for one turn is withdrawn when a follow-up chooses none', async () => {
+  const project = tempProject();
+  const { loadCatalog } = await import('../src/design/skills.js');
+  const shipped = loadCatalog()[0].name;
+  const deps = fakeDeps(fakeAgents());
+  await withApp(project, deps, async url => {
+    const created = await post(url, '/api/app/threads', { agent: 'codex', request: 'Fix the typo', mode: 'edit', context: { skills: [shipped] } });
+    assert.equal(created.status, 201);
+    const thread = await created.json() as ThreadSummary;
+    const detail = await get<ThreadDetail>(url, `/api/app/threads/${thread.id}`);
+    // Codex reads .agents/skills; both folders get the copy, so both are checked.
+    const copies = ['.claude', '.agents'].map(folder => path.join(detail.worktree, folder, 'skills', shipped));
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run: fakeAgents() });
+    for (const copy of copies) assert.ok(fs.existsSync(copy), `the worker keeps the skill chosen for the turn in ${copy}`);
+    assert.equal((await post(url, `/api/app/threads/${thread.id}/messages`, { text: 'Now the heading' })).status, 200);
+    for (const copy of copies) assert.equal(fs.existsSync(copy), false, `the next turn chose no skills, so ${copy} is gone`);
+  });
+});
+
+test('a follow-up sent without the app (CLI or sessions route) also withdraws the skill chosen earlier', async () => {
+  const project = tempProject();
+  const { loadCatalog } = await import('../src/design/skills.js');
+  const shipped = loadCatalog()[0].name;
+  const deps = fakeDeps(fakeAgents());
+  await withApp(project, deps, async url => {
+    const created = await post(url, '/api/app/threads', { agent: 'codex', request: 'Fix the typo', mode: 'edit', context: { skills: [shipped] } });
+    const thread = await created.json() as ThreadSummary;
+    const detail = await get<ThreadDetail>(url, `/api/app/threads/${thread.id}`);
+    const copies = ['.claude', '.agents'].map(folder => path.join(detail.worktree, folder, 'skills', shipped));
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run: fakeAgents() });
+    for (const copy of copies) assert.ok(fs.existsSync(copy));
+    // `acp send` and POST /api/sessions/<id>/messages call sendFollowUp with no prepare step.
+    await sendFollowUp({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir }, thread.id, 'Now the heading', deps);
+    for (const copy of copies) assert.equal(fs.existsSync(copy), false, `${copy} was chosen only for the first turn`);
   });
 });
 
