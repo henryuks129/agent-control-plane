@@ -37,17 +37,17 @@ function memoryBackend(name: SecretBackend['name'], values: Record<string, strin
 
 // ---- Locks ----
 
-test('a stale lock replaced by another acp in the meantime is not removed', async () => {
+test('a dead lock taken over by another acp in the meantime is waited for, not removed', async () => {
   const file = path.join(temp(), 'keys');
-  const lock = `${file}.lock`;
-  fs.writeFileSync(lock, '999999999:dead');
+  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
   let entered = false;
-  // Between seeing the dead owner and removing its lock, another acp takes it over.
-  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeTakeover: () => fs.writeFileSync(lock, `${process.pid}:other`) });
+  // Between seeing the dead holder and taking over, another acp takes over first.
+  let once = false;
+  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeTakeover: () => { if (!once) { once = true; fs.writeFileSync(`${file}.lock.2`, `${process.pid}:other`); } } });
   await sleep(150);
   assert.equal(entered, false, 'the live lock of the other acp is waited for');
-  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid}:other`);
-  fs.rmSync(lock);
+  assert.equal(fs.readFileSync(`${file}.lock.2`, 'utf8'), `${process.pid}:other`);
+  fs.rmSync(`${file}.lock.2`);
   await held;
   assert.equal(entered, true);
 });
@@ -242,31 +242,48 @@ test('a user memory file that is a link is not sent to a model', { skip: !unix }
 
 // ---- Second round ----
 
-test('a takeover that finds a different lock yields to other work before trying again', async () => {
+test('a takeover that loses to another acp yields to other work before trying again', async () => {
   const file = path.join(temp(), 'keys');
-  const lock = `${file}.lock`;
-  fs.writeFileSync(lock, '999999999:dead-0');
+  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
   let tries = 0;
   let triesWhenTimerRan = -1;
   setTimeout(() => { triesWhenTimerRan = tries; }, 0);
-  // Each time, another dead lock has taken its place, up to 200 times.
-  await withFileLockAsync(file, async () => {}, { beforeTakeover: () => { if (tries < 200) fs.writeFileSync(lock, `999999999:dead-${++tries}`); } });
+  // Each time, another acp has just taken the next lock and died, up to 200 times.
+  await withFileLockAsync(file, async () => {}, { beforeTakeover: () => { if (tries < 200) { tries++; fs.writeFileSync(`${file}.lock.${tries + 1}`, '999999999:dead'); } } });
   assert.ok(triesWhenTimerRan >= 0 && triesWhenTimerRan < 50, `other work waited for ${triesWhenTimerRan} tries`);
 });
 
-test('a live lock moved aside during a takeover is put back as it was, with nothing left behind', async () => {
+test('a lock that cannot be read is waited for, not taken over in a loop', { skip: !unix || process.getuid?.() === 0 }, async () => {
+  const file = path.join(temp(), 'keys');
+  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
+  fs.chmodSync(`${file}.lock.1`, 0);
+  let entered = false;
+  let timerRan = false;
+  setTimeout(() => { timerRan = true; }, 0);
+  const held = withFileLockAsync(file, async () => { entered = true; });
+  await sleep(100);
+  assert.equal(timerRan, true);
+  assert.equal(entered, false, 'a holder acp cannot check is treated as running');
+  fs.rmSync(`${file}.lock.1`, { force: true });
+  await held;
+});
+
+test('two acps that find the same dead lock never hold it at once', { skip: !unix }, async () => {
   const dir = temp();
   const file = path.join(dir, 'keys');
-  const lock = `${file}.lock`;
-  fs.writeFileSync(lock, '999999999:dead');
-  let entered = false;
-  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeTakeover: () => fs.writeFileSync(lock, `${process.pid}:live`) });
-  await sleep(100);
-  assert.equal(entered, false);
-  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid}:live`);
-  assert.deepEqual(fs.readdirSync(dir), ['keys.lock']);
-  fs.rmSync(lock);
-  await held;
+  const log = path.join(dir, 'log');
+  fs.writeFileSync(`${file}.lock.1`, '999999999:dead');
+  const store = new URL('../src/keys/store.js', import.meta.url).href;
+  const one = (name: string) => new Promise<void>((resolve, reject) => {
+    const script = `const { withFileLockAsync } = await import(${JSON.stringify(store)}); const fs = await import('node:fs');
+      for (let i = 0; i < 5; i++) await withFileLockAsync(${JSON.stringify(file)}, async () => { fs.appendFileSync(${JSON.stringify(log)}, '${name}<'); await new Promise(r => setTimeout(r, 15)); fs.appendFileSync(${JSON.stringify(log)}, '>'); });`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'inherit' });
+    child.on('exit', code => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
+  });
+  await Promise.all([one('a'), one('b'), one('c')]);
+  const text = fs.readFileSync(log, 'utf8');
+  assert.match(text, /^(?:[abc]<>){15}$/, `holders overlapped: ${text}`);
+  assert.deepEqual(fs.readdirSync(dir).filter(name => name.startsWith('keys.lock')), [], 'every lock released');
 });
 
 test('a data folder inside the project that is a link is not read for user memory', { skip: !unix }, async () => {
@@ -331,17 +348,69 @@ test('a removal that stops part way leaves the rest unused until it is finished'
   assert.equal((await new KeyStore({ backends: [keychain.backend, env.backend], marks }).credentials(apiProviderById('xai')!)).key, undefined);
 });
 
-test('the model cache waits for another acp writing it', async () => {
+test('the model cache waits for another acp writing it, however long it takes', async () => {
   const dataDir = temp();
   fs.mkdirSync(dataDir, { recursive: true });
-  const lock = path.join(dataDir, 'api-models.json.lock');
-  const child = spawn(process.execPath, ['-e', `const fs=require('fs');fs.writeFileSync(${JSON.stringify(lock)},'');setTimeout(()=>fs.rmSync(${JSON.stringify(lock)}),400)`]);
+  const lock = path.join(dataDir, 'api-models.json.lock.1');
+  // A live writer whose lock is old: taking it for being old would undo its write.
+  const child = spawn(process.execPath, ['-e', `const fs=require('fs');fs.writeFileSync(${JSON.stringify(lock)},String(process.pid));const old=new Date(Date.now()-60000);fs.utimesSync(${JSON.stringify(lock)},old,old);setTimeout(()=>fs.rmSync(${JSON.stringify(lock)}),400)`]);
   const exited = new Promise(resolve => child.on('exit', resolve));
-  while (!fs.existsSync(lock)) await sleep(5);
+  while (!fs.existsSync(lock) || Date.now() - fs.statSync(lock).mtimeMs < 30_000) await sleep(5);
   const started = Date.now();
   saveModels(dataDir, 'xai', ['grok']);
   assert.ok(Date.now() - started >= 200, 'it waited for the other writer');
   forgetModels(dataDir, 'xai');
   await exited;
   assert.equal(cachedModels(dataDir, 'xai', new Date(), Infinity), undefined);
+});
+
+test('a data folder named ..data inside the project is checked like any other', { skip: !unix }, async () => {
+  const root = temp();
+  const elsewhere = temp();
+  fs.mkdirSync(path.join(elsewhere, 'memory'));
+  fs.writeFileSync(path.join(elsewhere, 'memory', 'user.md'), 'SENTINEL-not-for-models');
+  fs.symlinkSync(elsewhere, path.join(root, '..data'));
+  const sent: string[] = [];
+  const fetch: FetchLike = async (_url, init) => { sent.push(String(init?.body)); return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] })); };
+  const store = new KeyStore({ backends: [memoryBackend('keychain', { MOONSHOT_API_KEY: KEY }).backend] });
+  await assert.rejects(answerQuestion({ root, dataDir: path.join(root, '..data'), model: 'moonshot/kimi-k3', request: 'q', files: [] }, { store, fetch }), /link/);
+  assert.ok(!sent.some(body => body.includes('SENTINEL')));
+});
+
+test('a keychain that locks part way through a save keeps the set marked until it can be checked', async () => {
+  const marks = fileMarks(temp());
+  const saved = new Map(Object.entries({ CLOUDFLARE_API_TOKEN: 'old-token-123', CLOUDFLARE_ACCOUNT_ID: 'old-account' }));
+  let locked = false;
+  const keychain: SecretBackend = {
+    name: 'keychain',
+    async get(name) { return locked ? undefined : saved.get(name); },
+    async lookup(name) { if (locked) throw new Error('The keychain is locked'); return saved.get(name); },
+    // The first write goes in, then the keychain locks.
+    async set(name, value) { if (locked) throw new Error('The keychain is locked'); saved.set(name, value); locked = true; },
+    async remove(name) { if (locked) throw new Error('The keychain is locked'); return saved.delete(name); },
+  };
+  const store = new KeyStore({ backends: [keychain], marks });
+  await assert.rejects(store.save(cloudflare, 'new-token-456', { CLOUDFLARE_ACCOUNT_ID: 'new-account' }));
+  locked = false;
+  await assert.rejects(store.credentials(cloudflare), /partly saved/, 'the new token with the old account is not used');
+});
+
+test('a removed key is reported as removed even when its model list cannot be cleared', { skip: !unix || process.getuid?.() === 0 }, async () => {
+  const { runKeysCommand } = await import('../src/keys/cli.js');
+  const { keysApi } = await import('../src/keys/api.js');
+  for (const withList of [false, true]) {
+    const dataDir = temp();
+    if (withList) saveModels(dataDir, 'xai', ['grok']);
+    fs.chmodSync(dataDir, 0o500);
+    try {
+      const store = new KeyStore({ backends: [memoryBackend('keychain', { XAI_API_KEY: KEY }).backend] });
+      const result = await runKeysCommand('keys:remove', ['xai'], { dataDir }, { store, readSecret: async () => '' });
+      assert.equal(result.exitCode, 0, result.output);
+      assert.match(result.output, /Removed the xAI Grok key/);
+      if (withList) assert.match(result.output, /model list/);
+      const apiStore = new KeyStore({ backends: [memoryBackend('keychain', { XAI_API_KEY: KEY }).backend] });
+      const answer = await keysApi('POST', ['keys', 'xai', 'remove'], {}, new URLSearchParams(), dataDir, { store: apiStore }) as { removed: string[] };
+      assert.deepEqual(answer.removed, ['keychain']);
+    } finally { fs.chmodSync(dataDir, 0o700); }
+  }
 });

@@ -5,7 +5,7 @@
 // argument: arguments stay in the shell's history and show in the process
 // list.
 
-import { forgetModels, saveModels } from './cache.js';
+import { forgetModelsAfterRemoval, saveModels } from './cache.js';
 import { testProvider, type FetchLike } from './client.js';
 import { providerModels } from './models.js';
 import { API_PROVIDERS, apiProviderById, type ApiProvider } from './providers.js';
@@ -120,7 +120,7 @@ export async function runKeysCommand(command: string, args: string[], where: { d
     const provider = named ? apiProviderById(named) : undefined;
     if (!provider) return unknown(named);
     const result = await deps.store.remove(provider);
-    forgetModels(where.dataDir, provider.id);
+    const cacheNote = forgetModelsAfterRemoval(where.dataDir, provider.id);
     const where_ = (source: string) => (source === 'keychain' ? 'the system keychain' : `the ${source} file`);
     const lines: string[] = [];
     if (result.removed.length) lines.push(`Removed the ${provider.name} key from ${result.removed.map(where_).join(' and ')}.`);
@@ -128,6 +128,7 @@ export async function runKeysCommand(command: string, args: string[], where: { d
     // A key in the shell's own environment is not acp's to remove.
     if (result.environment) lines.push(`${provider.keyEnv} is still set in your shell, so acp will keep using it until you unset it.`);
     if (!lines.length) lines.push(`No ${provider.name} key was saved.`);
+    if (cacheNote) lines.push(cacheNote);
     return { output: lines.join('\n'), exitCode: result.failed.length ? 1 : 0 };
   }
   if (command === 'keys:test') {

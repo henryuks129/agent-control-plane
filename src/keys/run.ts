@@ -132,7 +132,9 @@ export function loadCheckedUserMemory(dataDir: string, root?: string): string {
   // person's own setting and is taken as it is.
   if (root) {
     const inside = path.relative(path.resolve(root), path.resolve(dataDir));
-    if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
+    // Outside means the first step is `..` itself; `..data` is a folder inside.
+    const parent = inside === '..' || inside.startsWith(`..${path.sep}`);
+    if (inside && !parent && !path.isAbsolute(inside)) {
       let step = path.resolve(root);
       for (const part of [...inside.split(path.sep), 'memory', 'user.md']) {
         step = path.join(step, part);

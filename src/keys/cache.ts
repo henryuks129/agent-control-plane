@@ -40,8 +40,16 @@ export function saveModels(dataDir: string, provider: string, models: string[], 
   change(dataDir, all => { all[provider] = { models, at: now.toISOString(), ...(tag ? { tag } : {}) }; return true; });
 }
 
+/** Drops a service's list. With nothing to drop it takes no lock, so a read-only data folder is no failure. */
 export function forgetModels(dataDir: string, provider: string): void {
+  if (!(provider in readAll(dataDir))) return;
   change(dataDir, all => (provider in all ? (delete all[provider], true) : false));
+}
+
+/** `forgetModels`, for after a key is removed: the removal stands whatever happens here, so a failure is a note, not an error. */
+export function forgetModelsAfterRemoval(dataDir: string, provider: string): string | undefined {
+  try { forgetModels(dataDir, provider); return undefined; }
+  catch (error) { return `The saved model list could not be cleared: ${error instanceof Error ? error.message : String(error)}`; }
 }
 
 function saveAll(dataDir: string, all: Record<string, Entry>): void {

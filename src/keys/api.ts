@@ -11,7 +11,7 @@
 // in and is never sent back out: answers carry where it is kept and at
 // most its last four characters.
 
-import { cachedModels, forgetModels, saveModels } from './cache.js';
+import { cachedModels, forgetModelsAfterRemoval, saveModels } from './cache.js';
 import { testProvider, type FetchLike } from './client.js';
 import { providerModels } from './models.js';
 import { opencodeModel } from './opencode.js';
@@ -112,7 +112,8 @@ export async function keysApi(method: string, parts: string[], input: Record<str
   if (action === 'test') return test(provider, dataDir, deps);
   if (action === 'remove') {
     const result = await deps.store.remove(provider);
-    forgetModels(dataDir, provider.id);
+    // The list goes with the key; a list that cannot be cleared does not undo the removal.
+    forgetModelsAfterRemoval(dataDir, provider.id);
     if (result.failed.length) throw new KeysApiError(500, `Could not remove the ${provider.name} key from ${result.failed.map(failure => failure.source).join(' and ')}: ${result.failed.map(failure => failure.error).join('; ')}`);
     return { provider: await one(provider, dataDir, deps), removed: result.removed, environment: result.environment };
   }
