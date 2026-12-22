@@ -12,7 +12,7 @@ import type { AgentsResponse, Attachment, Capabilities, Changes, FolderListing, 
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
 import { readAgentEvents, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { sendFollowUp, type SessionDeps } from '../src/sessions/service.js';
-import { readEvents, runTurn } from '../src/sessions/worker.js';
+import { eventsFile, outputFile, readEvents, runTurn } from '../src/sessions/worker.js';
 import { UsageLedger } from '../src/usage/ledger.js';
 
 // ---- A project and agents that stand in for the real tools ----
@@ -116,6 +116,32 @@ test('each turn writes an ordered event log: the request, actions, messages and 
     ]);
     assert.equal(events[3].status, 'done');
     assert.deepEqual(readEvents(project.dataDir, thread.id, 2).map(event => event.seq), [3, 4], 'reading resumes after the last seen event');
+  });
+});
+
+test('a secret in a command an agent runs reaches neither the session output nor its event log', async () => {
+  const project = tempProject();
+  const secret = 'ghp_' + 'S'.repeat(36);
+  const base = fakeAgents();
+  const run: CommandRunner = async (binary, args, opts = {}) => {
+    if (binary !== 'codex' || args[0] !== 'exec') return base(binary, args, opts);
+    const all = [
+      JSON.stringify({ type: 'thread.started', thread_id: 'thread-secret' }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: `bash -lc 'GITHUB_TOKEN=${secret} gh api user'` } }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: `curl -H "Authorization: Bearer ${secret}" https://x.example` } }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Checked.' } }),
+    ].join('\n') + '\n';
+    opts.onStdout?.(all);
+    return ok(all);
+  };
+  await withApp(project, fakeDeps(run), async api => {
+    const thread = await (await post(api, '/api/app/threads', { agent: 'codex', request: 'Check the token' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    const output = fs.readFileSync(outputFile(project.dataDir, thread.id), 'utf8');
+    const events = fs.readFileSync(eventsFile(project.dataDir, thread.id), 'utf8');
+    assert.match(output, /Checked\./, 'the turn ran and wrote its output');
+    assert.ok(!output.includes(secret), output);
+    assert.ok(!events.includes(secret), events);
   });
 });
 
