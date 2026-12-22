@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { withFileLock } from './store.js';
 
 // Services add models every few weeks, not every hour; a day keeps lists
 // current without asking on each view. `acp models --refresh` asks now.
@@ -24,17 +25,23 @@ function readAll(dataDir: string): Record<string, Entry> {
   }
 }
 
+// Every change reads the whole file and writes it back, so changes from two
+// acps are made one at a time: otherwise one could write back an old copy
+// and bring back a list another had just removed with its key.
+function change(dataDir: string, edit: (all: Record<string, Entry>) => boolean): void {
+  fs.mkdirSync(dataDir, { recursive: true });
+  withFileLock(fileOf(dataDir), () => {
+    const all = readAll(dataDir);
+    if (edit(all)) saveAll(dataDir, all);
+  });
+}
+
 export function saveModels(dataDir: string, provider: string, models: string[], now: Date = new Date(), tag?: string): void {
-  const all = readAll(dataDir);
-  all[provider] = { models, at: now.toISOString(), ...(tag ? { tag } : {}) };
-  saveAll(dataDir, all);
+  change(dataDir, all => { all[provider] = { models, at: now.toISOString(), ...(tag ? { tag } : {}) }; return true; });
 }
 
 export function forgetModels(dataDir: string, provider: string): void {
-  const all = readAll(dataDir);
-  if (!(provider in all)) return;
-  delete all[provider];
-  saveAll(dataDir, all);
+  change(dataDir, all => (provider in all ? (delete all[provider], true) : false));
 }
 
 function saveAll(dataDir: string, all: Record<string, Entry>): void {

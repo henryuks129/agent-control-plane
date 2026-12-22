@@ -135,7 +135,7 @@ export const gitIgnores = async (file: string, env: NodeJS.ProcessEnv = process.
 };
 
 /** Holds a lock file while `work` runs, so an `acp keys` and the app never rewrite `.env` over each other. */
-function withFileLock<T>(file: string, work: () => T): T {
+export function withFileLock<T>(file: string, work: () => T): T {
   const lock = `${file}.lock`;
   const started = Date.now();
   for (;;) {
@@ -166,28 +166,27 @@ function ownerAlive(lock: string): boolean {
 }
 
 /**
- * Removes a dead holder's lock. Two acps can find the same dead lock; the
- * first may already have put its own in place by the time the second
- * removes "the dead one". So a takeover is itself exclusive, and the lock
- * is checked again inside it: only the very lock that was found dead goes.
- * The guard is held for a moment only, so one left behind by a crash is old.
+ * Removes a dead holder's lock, and says whether it did. Two acps can find
+ * the same dead lock, and the first may have put its own in place by the
+ * time the second acts. So the lock is moved aside in one step (a rename,
+ * which only one can do to a given file) and looked at there: only the very
+ * lock that was found dead is removed. Anything else is put back as it was.
+ * Nothing here expires with time, so a holder that pauses keeps its lock.
  */
-function takeOver(lock: string, hooks: { beforeTakeover?: () => void }): void {
-  const guard = `${lock}.takeover`;
+function takeOver(lock: string, hooks: { beforeTakeover?: () => void }): boolean {
   let seen: string;
-  try { seen = fs.readFileSync(lock, 'utf8'); } catch { return; }
-  try { fs.closeSync(fs.openSync(guard, 'wx', 0o600)); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    try { if (Date.now() - fs.statSync(guard).mtimeMs > 10_000) fs.rmSync(guard, { force: true }); } catch { /* gone */ }
-    return;
-  }
-  try {
-    hooks.beforeTakeover?.();
-    let now: string | undefined;
-    try { now = fs.readFileSync(lock, 'utf8'); } catch { now = undefined; }
-    if (now === seen && !ownerAlive(lock)) fs.rmSync(lock, { force: true });
-  } finally { fs.rmSync(guard, { force: true }); }
+  try { seen = fs.readFileSync(lock, 'utf8'); } catch { return true; } // gone: try again at once
+  hooks.beforeTakeover?.();
+  const aside = `${lock}.${process.pid}.${Math.random().toString(36).slice(2)}.stale`;
+  try { fs.renameSync(lock, aside); } catch { return true; } // someone else moved it first
+  let moved: string | undefined;
+  try { moved = fs.readFileSync(aside, 'utf8'); } catch { moved = undefined; }
+  if (moved === seen && !ownerAlive(aside)) { fs.rmSync(aside, { force: true }); return true; }
+  // A different lock was moved: put it back under its name. A link fails if
+  // the name was taken in that instant, which only another takeover could do.
+  try { fs.linkSync(aside, lock); } catch { /* taken meanwhile */ }
+  fs.rmSync(aside, { force: true });
+  return false;
 }
 
 /**
@@ -208,7 +207,9 @@ export async function withFileLockAsync<T>(file: string, work: () => Promise<T>,
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (!ownerAlive(lock)) { takeOver(lock, hooks); continue; }
+      // A takeover that worked is tried again at once; one that found a
+      // different lock waits like any other, so other work is not held up.
+      if (!ownerAlive(lock) && takeOver(lock, hooks)) continue;
       if (Date.now() - started > 60_000) throw new Error('Keys are being changed by another acp; try again.');
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -224,6 +225,11 @@ export interface Marks { has(id: string): boolean; add(id: string): void; delete
 /** The mark for one service in one store. The keychain is one for every project; each .env is its own. */
 export function markId(backend: SecretBackend, provider: ApiProvider): string {
   return `${backend.name}${backend.where ? `@${backend.where}` : ''}:${provider.id}`;
+}
+
+/** Set on a store above one that took a newer set: its own copy is older and is not used. */
+function olderId(backend: SecretBackend, provider: ApiProvider): string {
+  return `${markId(backend, provider)}:older`;
 }
 
 /** A short, one-way tag for a set of credentials, so a model list is matched to the key that fetched it without keeping the key. */
@@ -265,15 +271,8 @@ export function envFileBackend(file: string, ignored: (file: string) => Promise<
   // One name for the copy, so it can be checked with Git before a key is
   // written to it; the file lock keeps two writers off it.
   const temp = `${file}.acp-tmp`;
-  const write = (lines: string[], staged: boolean) => {
+  const write = (lines: string[]) => {
     const text = lines.join('\n').replace(/\n*$/, '\n');
-    if (!staged) {
-      // Git would see the copy (only `.env` itself is ignored), and a copy
-      // left by a crash could be committed: the file is rewritten in place.
-      fs.writeFileSync(file, text, { mode: 0o600 });
-      fs.chmodSync(file, 0o600);
-      return;
-    }
     // Written beside it and then moved into place, so a failed write leaves
     // the old file whole.
     fs.rmSync(temp, { force: true });
@@ -291,7 +290,15 @@ export function envFileBackend(file: string, ignored: (file: string) => Promise<
     return withFileLock(file, () => {
       const next = change(read());
       if (!next) return false;
-      write(next, staged);
+      // A link would have the change land in whatever file it points to.
+      let linked = false;
+      try { linked = fs.lstatSync(file).isSymbolicLink(); } catch { /* not there yet */ }
+      if (linked) throw new Error(`${file} is a link, so acp will not write keys through it. Make it a plain file.`);
+      // The copy is written first so the old file stays whole if acp stops;
+      // rewriting in place could lose every other line. A copy Git can see
+      // could be committed if acp stopped, so nothing is changed instead.
+      if (!staged) throw new Error(`Git does not ignore ${path.basename(temp)}, the copy acp writes before replacing ${path.basename(file)}, so nothing was changed. Add .env* (or ${path.basename(temp)}) to .gitignore.`);
+      write(next);
       return true;
     });
   };
@@ -424,13 +431,16 @@ export class KeyStore {
       return extra;
     };
     for (const backend of this.backends) {
+      // A newer set was saved below this store while its own could not be
+      // checked or removed (its tool was missing, say): its copy is older.
+      if (this.marks.has(olderId(backend, provider))) continue;
       // A store that cannot be asked stops the request: falling through to
       // an older key further down would send it under the wrong account.
       const key = await (backend.lookup ?? backend.get).call(backend, provider.keyEnv);
       if (key) {
         // A save that failed and could not be put back may have left a new
         // key with an old account ID; it is not used until saved again.
-        if (this.marks.has(markId(backend, provider))) throw new Error(`The ${provider.name} key in the ${backend.name === 'keychain' ? 'system keychain' : backend.name} was only partly saved. Save it again with: acp keys add ${provider.id}, or remove it.`);
+        if (this.marks.has(markId(backend, provider))) throw new Error(`The ${provider.name} key in the ${backend.name === 'keychain' ? 'system keychain' : backend.name} was only partly saved or removed. Save it again with: acp keys add ${provider.id}, or remove it with: acp keys remove ${provider.id}.`);
         return { key, extra: await readAll(name => backend.get(name)), keyName: provider.keyEnv, source: backend.name };
       }
     }
@@ -496,12 +506,19 @@ export class KeyStore {
           continue;
         }
         for (const name of names) this.changed(name);
-        for (const each of this.backends) this.marks.delete(markId(each, provider));
+        this.marks.delete(id);
+        this.marks.delete(olderId(backend, provider));
+        // Every store above holds, at most, an older set: so marked before
+        // any is cleared, and kept, since one that could not be read now may
+        // be read again later.
+        const index = this.backends.indexOf(backend);
+        for (const higher of this.backends.slice(0, index)) this.marks.add(olderId(higher, provider));
         // An older set further down would be used if this store could not
         // be read later, so it goes once the new one is in place.
         for (const lower of this.backends.slice(this.backends.indexOf(backend) + 1)) {
           try {
             for (const name of names) if (await lower.get(name) !== undefined) await lower.remove(name);
+            this.marks.delete(markId(lower, provider));
           } catch {
             throw new Error(`The ${provider.name} key was saved in the ${where(backend)}, but an older one in the ${where(lower)} could not be removed. Remove it there.`);
           }
@@ -509,6 +526,8 @@ export class KeyStore {
         for (const higher of above) {
           try {
             for (const name of names) if (await higher.get(name) !== undefined) await higher.remove(name);
+            // Its partial mark goes only once its older set is gone.
+            this.marks.delete(markId(higher, provider));
           } catch {
             throw new Error(`The ${provider.name} key was saved in ${where(backend)}, but the older one in the ${where(higher)} could not be removed and is still the one used. Remove it there.`);
           }
@@ -532,12 +551,16 @@ export class KeyStore {
     const removed: KeySource[] = [];
     const failed: Array<{ source: KeySource; error: string }> = [];
     const names = [provider.keyEnv, ...(provider.extra ?? []).map(setting => setting.env)];
+    // Marked first in every store, so a removal that stops part way leaves
+    // what is left unused; each mark goes once that store is cleared.
+    for (const backend of this.backends) this.marks.add(markId(backend, provider));
     for (const backend of this.backends) {
       try {
         let any = false;
         for (const name of names) if (await backend.remove(name)) any = true;
         if (any) removed.push(backend.name);
         this.marks.delete(markId(backend, provider));
+        this.marks.delete(olderId(backend, provider));
       } catch (error) {
         failed.push({ source: backend.name, error: error instanceof Error ? error.message : String(error) });
       }

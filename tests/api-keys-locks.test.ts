@@ -10,7 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { apiProviderById } from '../src/keys/providers.js';
 import { chat, listModels, type FetchLike } from '../src/keys/client.js';
-import { cachedModels, saveModels } from '../src/keys/cache.js';
+import { cachedModels, forgetModels, saveModels } from '../src/keys/cache.js';
+import { spawn } from 'node:child_process';
 import { providerModels } from '../src/keys/models.js';
 import { credentialTag, defaultKeyStore, envFileBackend, fileMarks, KeyStore, markId, withFileLockAsync, type SecretBackend } from '../src/keys/store.js';
 import { answerQuestion } from '../src/keys/run.js';
@@ -105,16 +106,26 @@ test('a keychain that cannot be read is not passed over for .env on a save', asy
   assert.equal(fs.existsSync(path.join(root, '.env')), false, 'requests would stop at the keychain and never read it');
 });
 
-test('a .env replacement is never staged where Git would see it', async () => {
+test('a .env change is refused, and the file left whole, when Git would see the copy', async () => {
   const root = temp();
   const file = path.join(root, '.env');
-  const moved: string[] = [];
+  fs.writeFileSync(file, 'OTHER_SETTING=keep-me\n');
   // Only .env itself is ignored, as with a `/.env` line.
-  const backend = envFileBackend(file, async target => target === file, { rename: (from, to) => { moved.push(from); fs.renameSync(from, to); } });
-  await backend.set('XAI_API_KEY', KEY);
-  assert.deepEqual(moved, [], 'no file beside it that Git does not ignore');
-  assert.equal(await backend.get('XAI_API_KEY'), KEY);
+  const backend = envFileBackend(file, async target => target === file);
+  await assert.rejects(backend.set('XAI_API_KEY', KEY), /\.env\.acp-tmp/);
+  await assert.rejects(backend.remove('OTHER_SETTING'), /\.env\.acp-tmp/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'OTHER_SETTING=keep-me\n');
   assert.deepEqual(fs.readdirSync(root), ['.env']);
+});
+
+test('a .env that is a link is not written through', { skip: !unix }, async () => {
+  const root = temp();
+  const target = path.join(temp(), 'elsewhere.txt');
+  fs.writeFileSync(target, 'NOT_ACPS=1\n');
+  fs.symlinkSync(target, path.join(root, '.env'));
+  const backend = envFileBackend(path.join(root, '.env'), async () => true);
+  await assert.rejects(backend.set('XAI_API_KEY', KEY), /link/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'NOT_ACPS=1\n');
 });
 
 // ---- Model lists ----
@@ -227,4 +238,110 @@ test('a user memory file that is a link is not sent to a model', { skip: !unix }
   fs.writeFileSync(path.join(dataDir, 'memory', 'user.md'), 'Prefer short answers.');
   await answerQuestion({ root, dataDir, model: 'moonshot/kimi-k3', request: 'q', files: [] }, { store, fetch });
   assert.match(sent.at(-1)!, /Prefer short answers/);
+});
+
+// ---- Second round ----
+
+test('a takeover that finds a different lock yields to other work before trying again', async () => {
+  const file = path.join(temp(), 'keys');
+  const lock = `${file}.lock`;
+  fs.writeFileSync(lock, '999999999:dead-0');
+  let tries = 0;
+  let triesWhenTimerRan = -1;
+  setTimeout(() => { triesWhenTimerRan = tries; }, 0);
+  // Each time, another dead lock has taken its place, up to 200 times.
+  await withFileLockAsync(file, async () => {}, { beforeTakeover: () => { if (tries < 200) fs.writeFileSync(lock, `999999999:dead-${++tries}`); } });
+  assert.ok(triesWhenTimerRan >= 0 && triesWhenTimerRan < 50, `other work waited for ${triesWhenTimerRan} tries`);
+});
+
+test('a live lock moved aside during a takeover is put back as it was, with nothing left behind', async () => {
+  const dir = temp();
+  const file = path.join(dir, 'keys');
+  const lock = `${file}.lock`;
+  fs.writeFileSync(lock, '999999999:dead');
+  let entered = false;
+  const held = withFileLockAsync(file, async () => { entered = true; }, { beforeTakeover: () => fs.writeFileSync(lock, `${process.pid}:live`) });
+  await sleep(100);
+  assert.equal(entered, false);
+  assert.equal(fs.readFileSync(lock, 'utf8'), `${process.pid}:live`);
+  assert.deepEqual(fs.readdirSync(dir), ['keys.lock']);
+  fs.rmSync(lock);
+  await held;
+});
+
+test('a data folder inside the project that is a link is not read for user memory', { skip: !unix }, async () => {
+  const root = temp();
+  const elsewhere = temp();
+  fs.mkdirSync(path.join(elsewhere, 'memory'));
+  fs.writeFileSync(path.join(elsewhere, 'memory', 'user.md'), 'SENTINEL-not-for-models');
+  fs.symlinkSync(elsewhere, path.join(root, '.data'));
+  const sent: string[] = [];
+  const fetch: FetchLike = async (_url, init) => { sent.push(String(init?.body)); return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] })); };
+  const store = new KeyStore({ backends: [memoryBackend('keychain', { MOONSHOT_API_KEY: KEY }).backend] });
+  await assert.rejects(answerQuestion({ root, dataDir: path.join(root, '.data'), model: 'moonshot/kimi-k3', request: 'q', files: [] }, { store, fetch }), /link/);
+  assert.ok(!sent.some(body => body.includes('SENTINEL')));
+});
+
+test('a Gemini page whose list is not a list fails, last page or not', async () => {
+  let page = 0;
+  const fetch: FetchLike = async () => new Response(page++ === 0 ? '{"models":[],"nextPageToken":"t"}' : '{"models":"invalid"}');
+  await assert.rejects(listModels(apiProviderById('gemini')!, { key: KEY }, fetch), /no model list/);
+});
+
+test('a store\'s partial mark stays until its older set is gone', async () => {
+  const marks = fileMarks(temp());
+  const keychain = memoryBackend('keychain', { CLOUDFLARE_API_TOKEN: 'old-token-123', CLOUDFLARE_ACCOUNT_ID: 'old-account' });
+  const stuck: SecretBackend = { ...keychain.backend, async set() { throw new Error('refused'); }, async remove() { throw new Error('refused'); } };
+  marks.add(markId(stuck, cloudflare));
+  const root = temp();
+  const store = new KeyStore({ backends: [stuck, envFileBackend(path.join(root, '.env'), async () => true)], marks });
+  await assert.rejects(store.save(cloudflare, 'new-token-456', { CLOUDFLARE_ACCOUNT_ID: 'new-account' }), /could not be removed/);
+  assert.equal(marks.has(markId(stuck, cloudflare)), true, 'the half-written keychain set is still not used');
+});
+
+test('an older keychain copy that could not be checked does not win once the keychain is back', async () => {
+  const marks = fileMarks(temp());
+  const old = new Map([['XAI_API_KEY', `${KEY}-old`]]);
+  let reachable = false;
+  // secret-tool gone for now: nothing can be read or written there.
+  const keychain: SecretBackend = {
+    name: 'keychain',
+    async get(name) { return reachable ? old.get(name) : undefined; },
+    async set() { if (!reachable) throw new Error('secret-tool is not installed.'); },
+    async remove(name) { return reachable ? old.delete(name) : false; },
+  };
+  const root = temp();
+  const store = new KeyStore({ backends: [keychain, envFileBackend(path.join(root, '.env'), async () => true)], marks });
+  assert.equal(await store.save(apiProviderById('xai')!, KEY), '.env');
+  reachable = true;
+  assert.equal((await store.credentials(apiProviderById('xai')!)).key, KEY, 'the newer key is used, not the old one');
+});
+
+test('a removal that stops part way leaves the rest unused until it is finished', async () => {
+  const marks = fileMarks(temp());
+  const keychain = memoryBackend('keychain', { XAI_API_KEY: `${KEY}-a` });
+  const env = memoryBackend('.env', { XAI_API_KEY: `${KEY}-b` });
+  const stuck: SecretBackend = { ...env.backend, async remove() { throw new Error('stopped'); } };
+  const store = new KeyStore({ backends: [keychain.backend, stuck], marks });
+  const result = await store.remove(apiProviderById('xai')!);
+  assert.equal(result.failed.length, 1);
+  await assert.rejects(store.credentials(apiProviderById('xai')!), /remove/);
+  // Finishing the removal clears it.
+  await new KeyStore({ backends: [keychain.backend, env.backend], marks }).remove(apiProviderById('xai')!);
+  assert.equal((await new KeyStore({ backends: [keychain.backend, env.backend], marks }).credentials(apiProviderById('xai')!)).key, undefined);
+});
+
+test('the model cache waits for another acp writing it', async () => {
+  const dataDir = temp();
+  fs.mkdirSync(dataDir, { recursive: true });
+  const lock = path.join(dataDir, 'api-models.json.lock');
+  const child = spawn(process.execPath, ['-e', `const fs=require('fs');fs.writeFileSync(${JSON.stringify(lock)},'');setTimeout(()=>fs.rmSync(${JSON.stringify(lock)}),400)`]);
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  while (!fs.existsSync(lock)) await sleep(5);
+  const started = Date.now();
+  saveModels(dataDir, 'xai', ['grok']);
+  assert.ok(Date.now() - started >= 200, 'it waited for the other writer');
+  forgetModels(dataDir, 'xai');
+  await exited;
+  assert.equal(cachedModels(dataDir, 'xai', new Date(), Infinity), undefined);
 });

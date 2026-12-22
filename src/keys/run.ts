@@ -125,10 +125,25 @@ export function loadCheckedMemory(root: string, dataDir: string, hooks: { afterO
  * must be the plain file at that very path, with one name, and is read from
  * the descriptor that was checked.
  */
-export function loadCheckedUserMemory(dataDir: string): string {
+export function loadCheckedUserMemory(dataDir: string, root?: string): string {
+  const linked = () => new Error(`memory/user.md in acp's data folder is a link or has another name, so it is not sent to a model. Replace it with a plain file.`);
+  // A data folder inside the project is the project's to arrange: no step
+  // from the project to the file may be a link. One outside it is the
+  // person's own setting and is taken as it is.
+  if (root) {
+    const inside = path.relative(path.resolve(root), path.resolve(dataDir));
+    if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) {
+      let step = path.resolve(root);
+      for (const part of [...inside.split(path.sep), 'memory', 'user.md']) {
+        step = path.join(step, part);
+        let stat: fs.Stats;
+        try { stat = fs.lstatSync(step); } catch { return ''; } // no user memory yet
+        if (stat.isSymbolicLink()) throw linked();
+      }
+    }
+  }
   const file = path.join(realOr(dataDir), 'memory', 'user.md');
   try { fs.lstatSync(file); } catch { return ''; } // no user memory yet
-  const linked = () => new Error(`memory/user.md in acp's data folder is a link or has another name, so it is not sent to a model. Replace it with a plain file.`);
   let real: string;
   try { real = fs.realpathSync(file); } catch { throw linked(); }
   if (real !== file) throw linked();
@@ -179,7 +194,7 @@ export async function answerQuestion(input: QuestionInput, deps: { store: KeySto
   const files = readFiles(input.root, input.dataDir, input.files);
   const memory = renderBundle(resolveMemory({
     project: loadCheckedMemory(input.root, input.dataDir),
-    user: loadCheckedUserMemory(input.dataDir),
+    user: loadCheckedUserMemory(input.dataDir, input.root),
     // The names as resolved, so `docs/../src/a.ts` gets the rules for `src/a.ts`.
     files: files.names,
     request: input.request,

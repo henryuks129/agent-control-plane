@@ -138,7 +138,8 @@ async function fetchModels(provider: ApiProvider, credentials: Credentials, fetc
       const body = await call(provider, credentials, url, init, fetch, LIST_TIMEOUT_MS) as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>; nextPageToken?: string };
       // A page with no list at all is not a service with no models; an
       // empty list is. Gemini leaves out an empty list on a last page only.
-      if (!Array.isArray(body.models) && !(page > 0 && !body.nextPageToken)) throw noList(provider, credentials);
+      if (body.models !== undefined && !Array.isArray(body.models)) throw noList(provider, credentials);
+      if (body.models === undefined && !(page > 0 && !body.nextPageToken)) throw noList(provider, credentials);
       for (const model of body.models ?? []) {
         if (typeof model.name === 'string' && model.supportedGenerationMethods?.includes('generateContent')) found.push(model.name.replace(/^models\//, ''));
       }
