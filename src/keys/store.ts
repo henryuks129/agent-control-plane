@@ -576,6 +576,12 @@ export class KeyStore {
           continue;
         }
         for (const name of names) this.changed(name);
+        // Every store below is marked as holding an older set before the new
+        // one can be read, so a process that stops before clearing them never
+        // lets a read fall back to that older set (if this store later reads
+        // as empty, say). Each mark goes once that store's set is gone.
+        const below = this.backends.slice(this.backends.indexOf(backend) + 1);
+        for (const lower of below) this.marks.add(olderId(lower, provider));
         this.marks.delete(id);
         this.marks.delete(olderId(backend, provider));
         // Every store above holds, at most, an older set: so marked before
@@ -585,10 +591,11 @@ export class KeyStore {
         for (const higher of this.backends.slice(0, index)) this.marks.add(olderId(higher, provider));
         // An older set further down would be used if this store could not
         // be read later, so it goes once the new one is in place.
-        for (const lower of this.backends.slice(this.backends.indexOf(backend) + 1)) {
+        for (const lower of below) {
           try {
             for (const name of names) if (await strict(lower, name) !== undefined) await lower.remove(name);
             this.marks.delete(markId(lower, provider));
+            this.marks.delete(olderId(lower, provider));
           } catch {
             throw new Error(`The ${provider.name} key was saved in the ${where(backend)}, but an older one in the ${where(lower)} could not be removed. Remove it there.`);
           }

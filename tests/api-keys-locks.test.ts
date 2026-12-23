@@ -483,3 +483,19 @@ test('without the lock, a saved key and account are not read as a pair, but one 
     assert.deepEqual(await fromShell.credentials(cloudflare), { key: 'shell-token-11111', extra: { CLOUDFLARE_ACCOUNT_ID: 'shell-account-111' } });
   } finally { fs.chmodSync(locked, 0o700); }
 });
+
+test('an older set below the new one is never used again, even if removing it stops part way', async () => {
+  const cloudflare = apiProviderById('cloudflare')!;
+  const keychain = memoryBackend('keychain');
+  const env = memoryBackend('.env', { CLOUDFLARE_API_TOKEN: 'old-token-11111111', CLOUDFLARE_ACCOUNT_ID: 'old-account-1111' });
+  // The old .env set cannot be removed: acp stops there, as if it had died.
+  env.backend.remove = async () => { throw new Error('stopped'); };
+  const marks = fileMarks(temp());
+  const store = new KeyStore({ backends: [keychain.backend, env.backend], marks });
+  await assert.rejects(store.save(cloudflare, 'new-token-22222222', { CLOUDFLARE_ACCOUNT_ID: 'new-account-2222' }));
+  // Later the keychain answers as if empty (its helper gone, say).
+  keychain.saved.clear();
+  const later = new KeyStore({ backends: [keychain.backend, env.backend], marks });
+  const found = await later.credentials(cloudflare).catch(() => undefined);
+  assert.notEqual(found?.key, 'old-token-11111111', 'the old .env set is not used');
+});
