@@ -111,11 +111,11 @@ export async function keysApi(method: string, parts: string[], input: Record<str
   }
   if (action === 'test') return test(provider, dataDir, deps);
   if (action === 'remove') {
-    const result = await deps.store.remove(provider);
-    // The list goes with the key; a list that cannot be cleared does not undo the removal.
-    forgetModelsAfterRemoval(dataDir, provider.id);
+    let note: string | undefined;
+    const result = await deps.store.remove(provider, () => { note = forgetModelsAfterRemoval(dataDir, provider.id); });
     if (result.failed.length) throw new KeysApiError(500, `Could not remove the ${provider.name} key from ${result.failed.map(failure => failure.source).join(' and ')}: ${result.failed.map(failure => failure.error).join('; ')}`);
-    return { provider: await one(provider, dataDir, deps), removed: result.removed, environment: result.environment };
+    // The list goes with the key; one that cannot be cleared does not undo the removal, but Settings is told.
+    return { provider: await one(provider, dataDir, deps), removed: result.removed, environment: result.environment, ...(note ? { note } : {}) };
   }
   return undefined;
 }

@@ -499,3 +499,82 @@ test('an older set below the new one is never used again, even if removing it st
   const found = await later.credentials(cloudflare).catch(() => undefined);
   assert.notEqual(found?.key, 'old-token-11111111', 'the old .env set is not used');
 });
+
+// ---- Review of ce509b7 ----
+
+function failingOn(match: (id: string) => boolean) {
+  const marks = fileMarks(temp());
+  return { has: (id: string) => marks.has(id), add: (id: string) => { if (match(id)) throw new Error('stopped'); marks.add(id); }, delete: (id: string) => marks.delete(id) };
+}
+
+test('a save that falls back to .env is not read before the keychain copy is marked older', async () => {
+  const cloudflare = apiProviderById('cloudflare')!;
+  const keychain = memoryBackend('keychain', { CLOUDFLARE_API_TOKEN: 'old-token-11111111', CLOUDFLARE_ACCOUNT_ID: 'old-account-1111' });
+  keychain.backend.set = async () => { throw new Error('keychain locked'); };
+  const env = memoryBackend('.env');
+  // acp stops just as it would mark the keychain copy as older.
+  const marks = failingOn(id => id.startsWith('keychain') && id.includes(':older'));
+  const store = new KeyStore({ backends: [keychain.backend, env.backend], marks });
+  await assert.rejects(store.save(cloudflare, 'new-token-22222222', { CLOUDFLARE_ACCOUNT_ID: 'new-account-2222' }));
+  // With the keychain answering as empty, the new .env set must not be used,
+  // or requests would switch back to the old account once it answers again.
+  const absent = memoryBackend('keychain');
+  const later = new KeyStore({ backends: [absent.backend, env.backend], marks });
+  const found = await later.credentials(cloudflare).catch(() => undefined);
+  assert.notEqual(found?.key, 'new-token-22222222');
+});
+
+test('a fallback save in one project leaves the shared keychain copy in use by another', async () => {
+  const xai = apiProviderById('xai')!;
+  const keychain = memoryBackend('keychain', { XAI_API_KEY: KEY });
+  const fail = keychain.backend.set;
+  keychain.backend.set = async () => { throw new Error('keychain locked'); };
+  const marks = fileMarks(temp());
+  const envA = { ...memoryBackend('.env').backend, where: '/projects/a/.env' };
+  const envB = { ...memoryBackend('.env').backend, where: '/projects/b/.env' };
+  await new KeyStore({ backends: [keychain.backend, envA], marks }).save(xai, 'xai-new-key-for-a-only');
+  keychain.backend.set = fail;
+  assert.equal((await new KeyStore({ backends: [keychain.backend, envB], marks }).credentials(xai)).key, KEY, 'project b still uses the keychain key');
+  assert.equal((await new KeyStore({ backends: [keychain.backend, envA], marks }).credentials(xai)).key, 'xai-new-key-for-a-only');
+});
+
+test('a removal clears the model list inside the key lock, and Settings is told when it could not', { skip: !unix || process.getuid?.() === 0 }, async () => {
+  const order: string[] = [];
+  const store = new KeyStore({ backends: [memoryBackend('keychain', { XAI_API_KEY: KEY }).backend], lock: async (work) => { order.push('lock'); try { return await work(); } finally { order.push('unlock'); } } });
+  await store.remove(apiProviderById('xai')!, () => { order.push('forget'); });
+  assert.deepEqual(order, ['lock', 'forget', 'unlock']);
+  const { keysApi } = await import('../src/keys/api.js');
+  const dataDir = temp();
+  saveModels(dataDir, 'xai', ['grok']);
+  fs.chmodSync(dataDir, 0o500);
+  try {
+    const apiStore = new KeyStore({ backends: [memoryBackend('keychain', { XAI_API_KEY: KEY }).backend] });
+    const answer = await keysApi('POST', ['keys', 'xai', 'remove'], {}, new URLSearchParams(), dataDir, { store: apiStore }) as { removed: string[]; note?: string };
+    assert.deepEqual(answer.removed, ['keychain']);
+    assert.match(answer.note ?? '', /model list/);
+  } finally { fs.chmodSync(dataDir, 0o700); }
+});
+
+test('a data folder swapped for a link after it was walked is not read for user memory', { skip: !unix }, async () => {
+  const { loadCheckedUserMemory } = await import('../src/keys/run.js');
+  const root = temp();
+  const data = path.join(root, '.data');
+  fs.mkdirSync(path.join(data, 'memory'), { recursive: true });
+  fs.writeFileSync(path.join(data, 'memory', 'user.md'), 'inside');
+  const outside = temp();
+  fs.mkdirSync(path.join(outside, 'memory'));
+  fs.writeFileSync(path.join(outside, 'memory', 'user.md'), 'private notes from outside');
+  let text = '';
+  try {
+    text = loadCheckedUserMemory(data, root, { afterWalk: () => { fs.rmSync(data, { recursive: true }); fs.symlinkSync(outside, data); } });
+  } catch { /* refused */ }
+  assert.ok(!text.includes('outside'), text);
+});
+
+test('a home where locks cannot be linked is treated like a read-only one', async t => {
+  const link = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => { if (String(to).endsWith('keys.lock')) throw Object.assign(new Error('not permitted'), { code: 'EPERM' }); return link(from, to); });
+  const store = defaultKeyStore(temp(), { NVIDIA_API_KEY: KEY }, { keychain: null, stateDir: temp() });
+  assert.equal((await store.credentials(apiProviderById('nvidia')!)).key, KEY, 'a key from the shell is still read');
+  await assert.rejects(store.save(apiProviderById('nvidia')!, KEY), /lock/);
+});

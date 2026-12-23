@@ -120,7 +120,7 @@ test('a save that fails part way leaves one whole set, never old and new mixed',
   const cloudflare = apiProviderById('cloudflare')!;
   assert.equal(await store.save(cloudflare, 'new-token-456', { CLOUDFLARE_ACCOUNT_ID: 'new-account' }), '.env');
   assert.deepEqual(await store.credentials(cloudflare), { key: 'new-token-456', extra: { CLOUDFLARE_ACCOUNT_ID: 'new-account' } });
-  assert.equal(keychain.saved.size, 0, 'the keychain no longer shadows the new set');
+  assert.deepEqual(Object.fromEntries(keychain.saved), { CLOUDFLARE_API_TOKEN: 'old-token-123', CLOUDFLARE_ACCOUNT_ID: 'old-account' }, 'the old set was put back whole for other projects, and does not shadow the new one here');
 });
 
 test('removing says when a store could not remove the key, and a shell key stays', async () => {

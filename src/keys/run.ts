@@ -125,26 +125,31 @@ export function loadCheckedMemory(root: string, dataDir: string, hooks: { afterO
  * must be the plain file at that very path, with one name, and is read from
  * the descriptor that was checked.
  */
-export function loadCheckedUserMemory(dataDir: string, root?: string): string {
+export function loadCheckedUserMemory(dataDir: string, root?: string, hooks: { afterWalk?: () => void } = {}): string {
   const linked = () => new Error(`memory/user.md in acp's data folder is a link or has another name, so it is not sent to a model. Replace it with a plain file.`);
   // A data folder inside the project is the project's to arrange: no step
   // from the project to the file may be a link. One outside it is the
   // person's own setting and is taken as it is.
+  // The walked path itself is what is read, so a folder swapped for a link
+  // after the walk is caught by the checks below, not resolved anew.
+  let walked: string | undefined;
   if (root) {
     const inside = path.relative(path.resolve(root), path.resolve(dataDir));
     // Outside means the first step is `..` itself; `..data` is a folder inside.
     const parent = inside === '..' || inside.startsWith(`..${path.sep}`);
     if (inside && !parent && !path.isAbsolute(inside)) {
-      let step = path.resolve(root);
+      let step = realOr(root);
       for (const part of [...inside.split(path.sep), 'memory', 'user.md']) {
         step = path.join(step, part);
         let stat: fs.Stats;
         try { stat = fs.lstatSync(step); } catch { return ''; } // no user memory yet
         if (stat.isSymbolicLink()) throw linked();
       }
+      walked = step;
     }
   }
-  const file = path.join(realOr(dataDir), 'memory', 'user.md');
+  hooks.afterWalk?.();
+  const file = walked ?? path.join(realOr(dataDir), 'memory', 'user.md');
   try { fs.lstatSync(file); } catch { return ''; } // no user memory yet
   let real: string;
   try { real = fs.realpathSync(file); } catch { throw linked(); }

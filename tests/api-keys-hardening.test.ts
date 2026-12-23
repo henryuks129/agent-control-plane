@@ -205,13 +205,14 @@ test('a replacement that is refused keeps the working key', async () => {
   assert.equal((await store.credentials(apiProviderById('xai')!)).key, KEY);
 });
 
-test('a replacement saved further down clears the older set above only once it is in place', async () => {
+test('a replacement saved further down is used here, and the shared keychain copy is left for other projects', async () => {
   const keychain = memoryBackend('keychain', { XAI_API_KEY: KEY }, { failSet: true });
   const dotenv = memoryBackend('.env');
   const store = new KeyStore({ backends: [keychain.backend, dotenv.backend] });
   assert.equal(await store.save(apiProviderById('xai')!, 'replacement-key-1'), '.env');
   assert.equal((await store.credentials(apiProviderById('xai')!)).key, 'replacement-key-1');
-  assert.equal(keychain.saved.size, 0);
+  // The keychain is every project's: its whole older key stays for them, marked older for this one.
+  assert.equal(keychain.saved.get('XAI_API_KEY'), KEY);
 });
 
 test('Settings shows a setting as set only where requests read it', async () => {

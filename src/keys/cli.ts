@@ -119,8 +119,8 @@ export async function runKeysCommand(command: string, args: string[], where: { d
   if (command === 'keys:remove') {
     const provider = named ? apiProviderById(named) : undefined;
     if (!provider) return unknown(named);
-    const result = await deps.store.remove(provider);
-    const cacheNote = forgetModelsAfterRemoval(where.dataDir, provider.id);
+    let cacheNote: string | undefined;
+    const result = await deps.store.remove(provider, () => { cacheNote = forgetModelsAfterRemoval(where.dataDir, provider.id); });
     const where_ = (source: string) => (source === 'keychain' ? 'the system keychain' : `the ${source} file`);
     const lines: string[] = [];
     if (result.removed.length) lines.push(`Removed the ${provider.name} key from ${result.removed.map(where_).join(' and ')}.`);

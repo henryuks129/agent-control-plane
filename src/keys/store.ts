@@ -174,7 +174,14 @@ function createWhole(file: string, text: string): boolean {
   const draft = `${file}.${Math.random().toString(36).slice(2)}.draft`;
   fs.writeFileSync(draft, text, { mode: 0o600, flag: 'wx' });
   try { fs.linkSync(draft, file); return true; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return false;
+    // A file system without hard links cannot hold the lock at all: the same
+    // as a read-only home, so reads fall back and changes are refused.
+    if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') throw new NoKeyLock(`acp could not hold the key lock in ${path.dirname(file)}: this file system does not allow it.`);
+    throw error;
+  }
   finally { fs.rmSync(draft, { force: true }); }
 }
 
@@ -267,9 +274,14 @@ export function markId(backend: SecretBackend, provider: ApiProvider): string {
   return `${backend.name}${backend.where ? `@${backend.where}` : ''}:${provider.id}`;
 }
 
-/** Set on a store above one that took a newer set: its own copy is older and is not used. */
-function olderId(backend: SecretBackend, provider: ApiProvider): string {
-  return `${markId(backend, provider)}:older`;
+/**
+ * Set on a store whose copy is older than the set saved in `newer`, so it is
+ * not used. It names `newer`, so it counts only where `newer` is one of the
+ * stores read: a set saved in one project's .env retires the shared keychain
+ * copy for that project alone, not for every other project.
+ */
+function olderId(backend: SecretBackend, provider: ApiProvider, newer: SecretBackend): string {
+  return `${markId(backend, provider)}:older-than:${markId(newer, provider)}`;
 }
 
 /** A short, one-way tag for a set of credentials, so a model list is matched to the key that fetched it without keeping the key. */
@@ -503,7 +515,7 @@ export class KeyStore {
     for (const backend of this.backends) {
       // A newer set was saved below this store while its own could not be
       // checked or removed (its tool was missing, say): its copy is older.
-      if (this.marks.has(olderId(backend, provider))) continue;
+      if (this.backends.some(newer => newer !== backend && this.marks.has(olderId(backend, provider, newer)))) continue;
       // A store that cannot be asked stops the request: falling through to
       // an older key further down would send it under the wrong account.
       const key = await (backend.lookup ?? backend.get).call(backend, provider.keyEnv);
@@ -533,8 +545,9 @@ export class KeyStore {
       // The first store that takes the whole set keeps it. A store that
       // refuses is put back as it was, so a working key is never lost to a
       // failed replacement. An older set left above the store that took the
-      // new one is cleared only once the new set is in place, since it
-      // would otherwise be the one requests read.
+      // new one is marked older for this project (see olderId). It is removed
+      // only if it is this project's own, or half-written: a whole set in the
+      // shared keychain may still be the key other projects use.
       const above: SecretBackend[] = [];
       let last: unknown;
       for (const backend of this.backends) {
@@ -576,31 +589,30 @@ export class KeyStore {
           continue;
         }
         for (const name of names) this.changed(name);
-        // Every store below is marked as holding an older set before the new
-        // one can be read, so a process that stops before clearing them never
-        // lets a read fall back to that older set (if this store later reads
-        // as empty, say). Each mark goes once that store's set is gone.
-        const below = this.backends.slice(this.backends.indexOf(backend) + 1);
-        for (const lower of below) this.marks.add(olderId(lower, provider));
-        this.marks.delete(id);
-        this.marks.delete(olderId(backend, provider));
-        // Every store above holds, at most, an older set: so marked before
-        // any is cleared, and kept, since one that could not be read now may
-        // be read again later.
+        // Every other store holds, at most, an older set. All are marked so
+        // before the new set can be read (its own mark goes last), so a
+        // process that stops here never lets a read switch between the new
+        // set and an old one as stores come and go. A mark below goes once
+        // that store's set is gone; one above is kept, since a store that
+        // could not be read now may be read again later.
         const index = this.backends.indexOf(backend);
-        for (const higher of this.backends.slice(0, index)) this.marks.add(olderId(higher, provider));
+        const below = this.backends.slice(index + 1);
+        for (const other of this.backends) if (other !== backend) this.marks.add(olderId(other, provider, backend));
+        for (const other of this.backends) if (other !== backend) this.marks.delete(olderId(backend, provider, other));
+        this.marks.delete(id);
         // An older set further down would be used if this store could not
         // be read later, so it goes once the new one is in place.
         for (const lower of below) {
           try {
             for (const name of names) if (await strict(lower, name) !== undefined) await lower.remove(name);
             this.marks.delete(markId(lower, provider));
-            this.marks.delete(olderId(lower, provider));
+            this.marks.delete(olderId(lower, provider, backend));
           } catch {
             throw new Error(`The ${provider.name} key was saved in the ${where(backend)}, but an older one in the ${where(lower)} could not be removed. Remove it there.`);
           }
         }
         for (const higher of above) {
+          if (!higher.where && !this.marks.has(markId(higher, provider))) continue;
           try {
             for (const name of names) if (await strict(higher, name) !== undefined) await higher.remove(name);
             // Its partial mark goes only once its older set is gone.
@@ -620,8 +632,10 @@ export class KeyStore {
    * which stores held it, which could not remove it, and whether the shell
    * still sets it (acp cannot change that).
    */
-  async remove(provider: ApiProvider): Promise<{ removed: KeySource[]; failed: Array<{ source: KeySource; error: string }>; environment: boolean }> {
-    return this.serial(() => this.removeAll(provider), true);
+  async remove(provider: ApiProvider, afterwards?: () => void): Promise<{ removed: KeySource[]; failed: Array<{ source: KeySource; error: string }>; environment: boolean }> {
+    // `afterwards` (dropping the model list, say) runs inside the same lock,
+    // so it can never undo the work of a save that comes after this removal.
+    return this.serial(async () => { const result = await this.removeAll(provider); afterwards?.(); return result; }, true);
   }
 
   private async removeAll(provider: ApiProvider): Promise<{ removed: KeySource[]; failed: Array<{ source: KeySource; error: string }>; environment: boolean }> {
@@ -637,7 +651,7 @@ export class KeyStore {
         for (const name of names) if (await backend.remove(name)) any = true;
         if (any) removed.push(backend.name);
         this.marks.delete(markId(backend, provider));
-        this.marks.delete(olderId(backend, provider));
+        for (const other of this.backends) if (other !== backend) this.marks.delete(olderId(backend, provider, other));
       } catch (error) {
         failed.push({ source: backend.name, error: error instanceof Error ? error.message : String(error) });
       }
