@@ -10,7 +10,7 @@ import { addIgnoreLine } from './files.js';
 // about the wrong repository.
 const LOCATION = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX'];
 
-function gitEnv(): NodeJS.ProcessEnv {
+export function gitEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const name of LOCATION) delete env[name];
   return env;
@@ -53,6 +53,10 @@ export function keepOutOfGit(root: string, relative: string): string | undefined
     // `app\[1\]` to match itself.
     const literal = `${repository.prefix}${relative}`.replace(/[\\*?[\]]/g, '\\$&');
     addIgnoreLine(repository.exclude, `/${literal}`);
+    // The file is written beside itself first, under `<name>.<pid>.<random>.tmp`.
+    // A process killed between the two steps leaves that copy, whole, so it
+    // is kept out of Git too.
+    addIgnoreLine(repository.exclude, `/${literal}.*.tmp`);
     try {
       git(root, ['check-ignore', '-q', '--', relative]);
       return undefined;

@@ -61,6 +61,21 @@ interface ImportReport { imported: string[]; refused: string[]; notes: string[] 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
+/**
+ * Whether a parsed record has every part ACP writes, each in the shape ACP
+ * writes it. A record that lost its hooks would leave the hooks it turned on
+ * in Claude Code's settings with nothing to turn them off by, so a damaged
+ * one is never read as empty and written over.
+ */
+function wellFormed(data: unknown): boolean {
+  if (!isObject(data) || !isObject(data.servers) || !isObject(data.agents) || !isObject(data.hooks)) return false;
+  const all = (part: Record<string, unknown>, ok: (entry: Record<string, unknown>) => boolean) => Object.values(part).every(entry => isObject(entry) && ok(entry));
+  return all(data.servers, entry => typeof entry.from === 'string')
+    && all(data.agents, entry => typeof entry.id === 'string' && typeof entry.sha256 === 'string')
+    && all(data.hooks, entry => typeof entry.id === 'string' && typeof entry.event === 'string' && typeof entry.command === 'string'
+      && typeof entry.pluginRoot === 'string' && typeof entry.enabled === 'boolean' && Array.isArray(entry.scripts));
+}
+
 const recordFrom = (data: unknown): PluginRecord => {
   const part = (key: string) => (isObject(data) && isObject(data[key]) ? data[key] : {});
   return { servers: part('servers'), agents: part('agents'), hooks: part('hooks') } as PluginRecord;
@@ -87,7 +102,7 @@ export function readPluginRecord(root: string): { record?: PluginRecord; problem
   }
   try {
     const data = JSON.parse(text);
-    if (isObject(data)) return { record: recordFrom(data) };
+    if (wellFormed(data)) return { record: recordFrom(data) };
   } catch { /* reported below */ }
   return { problem: `${RECORD} could not be read as ACP's record. It was left as it is; fix or remove it, then try again` };
 }
@@ -96,7 +111,17 @@ export function readPluginRecord(root: string): { record?: PluginRecord; problem
  * Writes a file as one step under a name no one can guess, created afresh,
  * so neither a failed write nor a link planted beside it can touch anything else.
  */
-const writeWhole = replaceFile;
+function writeWhole(file: string, text: string) {
+  // A copy left by a write that was killed partway holds the whole file; it
+  // is cleared before the next write.
+  const base = path.basename(file);
+  let names: string[] = [];
+  try { names = fs.readdirSync(path.dirname(file)); } catch { /* no folder yet */ }
+  for (const name of names) {
+    if (name.startsWith(`${base}.`) && /^\.\d+\.[0-9a-f]{32}\.tmp$/.test(name.slice(base.length))) fs.rmSync(path.join(path.dirname(file), name), { force: true });
+  }
+  replaceFile(file, text);
+}
 
 export function savePluginRecord(root: string, record: PluginRecord) {
   // A project need not ignore `.acp/local/` itself, so the record is kept
@@ -315,12 +340,28 @@ export function importPluginPart(item: FoundItem, root: string, record: PluginRe
   // Checked before anything is written, so a refused record leaves nothing behind.
   const problem = cannotWrite(root, RECORD);
   if (problem) { report.refused.push(`${item.id}: ${problem}.`); return false; }
+  const section = item.kind === 'mcp' ? record.servers : item.kind === 'hook' ? record.hooks : undefined;
+  const before = section && Object.hasOwn(section, item.name) ? section[item.name] : undefined;
   const done = item.kind === 'mcp' ? importServer(item, record, shared, report)
     : item.kind === 'agent' ? importAgent(item, root, record, report)
       : item.kind === 'hook' ? importHook(item, record, report)
         : false;
-  if (done) report.imported.push(item.id);
-  return done;
+  if (!done) return false;
+  // Each part is saved as it comes in, so what the report calls imported is
+  // exactly what is on disk, whatever happens to a later part.
+  try {
+    savePluginRecord(root, record);
+  } catch (error) {
+    // A subagent's record was already saved with its copy; only dropping the
+    // digest of the copy it replaced is lost, which does no harm.
+    if (section) {
+      if (before === undefined) delete section[item.name]; else (section as Record<string, unknown>)[item.name] = before;
+      report.refused.push(`${item.id}: the plugin record could not be saved (${error instanceof Error ? error.message : error}). Not imported.`);
+      return false;
+    }
+  }
+  report.imported.push(item.id);
+  return true;
 }
 
 // ---- Turning a hook on and off ----
@@ -430,28 +471,43 @@ export function disableHook(root: string, pick: string): HookResult {
   const found = findHook(record, pick);
   if (!found) return { ok: false, message: `${pick} was not imported, so there is nothing to turn off.` };
   const [name, hook] = found;
-  if (!hook.enabled) return { ok: true, message: `${name} is already off.` };
   const { settings, problem } = readSettings(root);
-  if (!settings) return { ok: false, message: `${name} was not turned off: ${problem}. Remove it from ${SETTINGS} by hand.` };
+  if (!settings) return { ok: false, message: `${name} was not turned off: ${problem}. Remove its entry (it starts with ": acp-hook ${name};") from ${SETTINGS} by hand.` };
   const hooks = isObject(settings.hooks) ? settings.hooks : {};
   const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
   // Only the one entry ACP wrote for this hook goes: the same command can be
-  // on for another matcher, and anything the person added stays.
+  // on for another matcher, and anything the person added stays. Its marker
+  // finds it even when an earlier failed step left the record saying off.
+  const ours = (entry: unknown) => isObject(entry) && typeof entry.command === 'string'
+    && (entry.command === hook.enabledCommand || entry.command.startsWith(`: acp-hook ${name}; `));
   let removed = false;
   const kept = groups.map(group => {
     if (removed || !isObject(group) || !Array.isArray(group.hooks) || (group.matcher || undefined) !== hook.matcher) return group;
-    const at = group.hooks.findIndex(entry => isObject(entry) && entry.command === hook.enabledCommand);
+    const at = group.hooks.findIndex(ours);
     if (at < 0) return group;
     removed = true;
     return { ...group, hooks: group.hooks.filter((_entry, i) => i !== at) };
   }).filter(group => !isObject(group) || !Array.isArray(group.hooks) || group.hooks.length > 0);
+  if (!hook.enabled && !removed) return { ok: true, message: `${name} is already off.` };
   if (kept.length) hooks[hook.event] = kept;
   else delete hooks[hook.event];
   if (Object.keys(hooks).length) settings.hooks = hooks;
   else delete settings.hooks;
-  writeWhole(path.join(root, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
+  // The record is saved first, as when turning a hook on; if the settings
+  // then cannot be written, it is put back, so the two agree on either path.
   const { enabledCommand: _dropped, ...off } = hook;
   record.hooks[name] = { ...off, enabled: false };
-  savePluginRecord(root, record);
+  try {
+    savePluginRecord(root, record);
+  } catch (error) {
+    return { ok: false, message: `${name} was not turned off: its record could not be saved (${error instanceof Error ? error.message : error}). Nothing was changed.` };
+  }
+  try {
+    writeWhole(path.join(root, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
+  } catch (error) {
+    record.hooks[name] = hook;
+    try { savePluginRecord(root, record); } catch { /* the entry keeps its marker, so --disable-hook still finds it */ }
+    return { ok: false, message: `${name} was not turned off: ${SETTINGS} could not be written (${error instanceof Error ? error.message : error}).` };
+  }
   return { ok: true, message: `Turned off ${name}. It stays recorded; turn it on again with acp import --enable-hook ${name}` };
 }

@@ -46,8 +46,18 @@ writes these files through a linked folder, nor into one Git already
 tracks, nor where a rule in the project (a `!` line in `.gitignore`) would
 still bring it into Git: ACP asks Git whether each file is really ignored
 before writing it, and asks you to take a tracked file out of Git first
-(`git rm --cached <file>`). A record ACP cannot read is left as it is, and
-nothing from a plugin is imported until it is fixed or removed. A name that one MCP
+(`git rm --cached <file>`). A record ACP cannot read, or one that has lost
+part of what ACP writes in it, is left as it is. Until it is fixed, no plugin
+MCP server, subagent or hook is imported and no hook is turned on or off; a
+plugin's skills and commands still import as usual. The record is the only
+note of which hooks ACP turned on, so before you remove it, first take ACP's
+entries out of `.claude/settings.local.json`: each one's command starts with
+`: acp-hook <name>;`. If the record is already gone, import those hooks
+again and run `acp import --disable-hook <name>` for each: ACP finds its
+entry by that marker and takes it out. A staging
+copy left by a write that was stopped partway
+(`<file>.<number>.<random>.tmp`) is kept out of Git too, and the next write
+clears it. A name that one MCP
 server already has, shared or from a plugin, is refused for the other.
 
 ## Plugin hooks are off until you turn them on

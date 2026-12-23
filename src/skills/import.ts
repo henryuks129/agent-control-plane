@@ -16,7 +16,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
 import { serverForImport, type CleanServer } from './mcp.js';
-import { importPluginPart, loadPluginRecord, readPluginRecord, savePluginRecord } from './plugins.js';
+import { gitEnv } from './git.js';
+import { importPluginPart, loadPluginRecord, readPluginRecord } from './plugins.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
 import { addIgnoreLine, CREDENTIAL_FILE, IMPORT_RECORD, removeIgnoreLines } from './files.js';
 
@@ -205,7 +206,7 @@ interface GitDirs { own: string; common: string; exclude: string }
 function gitDirs(root: string): GitDirs | null {
   let out: string;
   try {
-    out = execFileSync('git', ['rev-parse', '--git-dir', '--git-common-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    out = execFileSync('git', ['rev-parse', '--git-dir', '--git-common-dir'], { cwd: root, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: unknown };
     if (failure.code === 'ENOENT' || /not a git repository/i.test(String(failure.stderr ?? ''))) return null;
@@ -279,7 +280,7 @@ function ownedElsewhere(git: GitDirs, name: string, line: string): boolean {
  */
 function gitIgnores(root: string, file: string): boolean {
   try {
-    execFileSync('git', ['check-ignore', '-q', file], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
+    execFileSync('git', ['check-ignore', '-q', file], { cwd: root, env: gitEnv(), stdio: ['ignore', 'ignore', 'pipe'] });
     return true;
   } catch (error) {
     if ((error as { status?: number }).status === 1) return false;
@@ -563,7 +564,7 @@ function noteIgnoredCopy(root: string, name: string, notes: string[]) {
     if (!git || !gitIgnores(root, file)) return;
     const line = `/.acp/skills/${name}`;
     const others = claimants(git, name, line);
-    const match = /^(.*):(\d+):(.*)\t/.exec(execFileSync('git', ['check-ignore', '-v', file], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    const match = /^(.*):(\d+):(.*)\t/.exec(execFileSync('git', ['check-ignore', '-v', file], { cwd: root, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
     if (match?.[3] === line && others.length) {
       notes.push(`${name}: Git still ignores it because the checkout at ${others.join(', ')} still links this skill, and Git's ignore list is shared by every checkout. ACP removes that rule once no checkout links ${name}: import it there without --link too.`);
       return;
@@ -737,15 +738,6 @@ function importLocked(picked: FoundItem[], root: string, mode: Mode, report: Imp
     }
   }
 
-  if (pluginIds.length) {
-    try {
-      savePluginRecord(root, plugins);
-    } catch (error) {
-      // Without the record nothing of these is kept, so none counts as imported.
-      report.imported = report.imported.filter(id => !pluginIds.includes(id));
-      for (const id of pluginIds) report.refused.push(`${id}: the plugin record could not be saved (${error instanceof Error ? error.message : error}).`);
-    }
-  }
   if (report.imported.some(id => !pluginIds.includes(id))) {
     // The record is already saved with each skill; MCP servers and the
     // knowledge block are written once, from the record as it is now.

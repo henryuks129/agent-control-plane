@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1934,15 +1934,24 @@ test('a hook that uses the plugin folder with a default value is refused', () =>
   assert.match(report.refused.join('\n'), /cannot check/);
 });
 
-test('a hook whose record cannot be saved is not left on in the settings, and turning it on again adds it once', () => {
+// Makes every save of the plugin record fail, the same way for root and on
+// every system, where a read-only folder would not stop root.
+const failRecordWrites = (t: { mock: { method: typeof mock.method } }) => {
+  const original = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', function (this: unknown, target: fs.PathOrFileDescriptor, ...args: unknown[]) {
+    if (/\.acp\/local\/plugins\.json\..*\.tmp$/.test(portable(target))) throw new Error('disk full');
+    return (original as (...a: unknown[]) => void).call(fs, target, ...args);
+  });
+};
+
+test('a hook whose record cannot be saved is not left on in the settings, and turning it on again adds it once', t => {
   const { home, root } = fixture();
   importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
-  const local = path.join(root, '.acp/local');
-  fs.chmodSync(local, 0o555);
+  failRecordWrites(t);
   try {
     assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, false);
   } finally {
-    fs.chmodSync(local, 0o755);
+    t.mock.restoreAll();
   }
   assert.equal(fs.existsSync(path.join(root, '.claude/settings.local.json')), false);
   assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, false);
@@ -2011,16 +2020,15 @@ test('a plugin part is not written when the project still tells Git to include i
   assert.equal(fs.existsSync(path.join(root, '.claude/agents/reviewer.md')), false);
 });
 
-test('a subagent copy is not left behind when its record cannot be saved', () => {
+test('a subagent copy is not left behind when its record cannot be saved', t => {
   const { home, root } = fixture();
   importItems(scanAgents({ home, root }), ['claude:mcp:helper-web'], { root, mode: 'copy' });
-  const local = path.join(root, '.acp/local');
-  fs.chmodSync(local, 0o555);
+  failRecordWrites(t);
   let report;
   try {
     report = importItems(scanAgents({ home, root }), ['claude:agent:reviewer'], { root, mode: 'copy' });
   } finally {
-    fs.chmodSync(local, 0o755);
+    t.mock.restoreAll();
   }
   assert.deepEqual(report.imported, []);
   assert.equal(fs.existsSync(path.join(root, '.claude/agents/reviewer.md')), false);
@@ -2150,7 +2158,7 @@ test('the staging name is random from a secure source, and a link planted at it 
   const original = fs.writeFileSync;
   const staged: string[] = [];
   t.mock.method(fs, 'writeFileSync', function (this: unknown, target: fs.PathOrFileDescriptor, ...args: unknown[]) {
-    const name = String(target);
+    const name = portable(target);
     if (/plugins\.json\..*\.tmp$/.test(name)) {
       staged.push(name);
       // Someone who could guess the name plants a link there first.
@@ -2172,7 +2180,7 @@ test('a reimported subagent whose copy and record both fail to write can still b
   const original = fs.writeFileSync;
   let recordWrites = 0;
   t.mock.method(fs, 'writeFileSync', function (this: unknown, target: fs.PathOrFileDescriptor, ...args: unknown[]) {
-    const name = String(target);
+    const name = portable(target);
     if (/agents\/reviewer\.md\..*\.tmp$/.test(name)) throw new Error('disk full');
     // The first record save goes through; putting it back afterwards fails too.
     if (/plugins\.json\..*\.tmp$/.test(name) && ++recordWrites > 1) throw new Error('disk full');
@@ -2216,4 +2224,102 @@ test('a hook is not turned off while an import holds the lock', () => {
   assert.equal(result.exitCode, 1);
   assert.match(result.output, /another import/);
   assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, true);
+});
+
+// ---- Full review of a96277c ----
+
+test('a hook that cannot be turned off fully is reported, and the settings and record still agree', t => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  failRecordWrites(t);
+  let result;
+  try {
+    result = runImportCommand(['--disable-hook', 'helper-PreToolUse-1'], { home, root });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.equal(result.exitCode, 1);
+  assert.doesNotMatch(result.output, /was not changed/);
+  // Nothing half done: the hook is still on in both places, so turning it off again works.
+  const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
+  assert.equal(settings.hooks.PreToolUse.length, 1);
+  assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, true);
+  assert.equal(disableHook(root, 'helper-PreToolUse-1').ok, true);
+});
+
+test("the import lock is looked up in the project's own repository, whatever GIT_DIR says", () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-other-repo-'));
+  execFileSync('git', ['init', '-q'], { cwd: other });
+  // Unrelated work in the other repository holds its lock.
+  write(path.join(other, '.git/acp-import.lock'), `${process.pid}\n`);
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = path.join(other, '.git');
+  let result;
+  try {
+    result = runImportCommand(['--enable-hook', 'helper-PreToolUse-1'], { home, root });
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
+  }
+  assert.equal(result.exitCode, 0, result.output);
+});
+
+test('a plugin part already saved stays reported as imported when a later save fails', t => {
+  const { home, root } = fixture();
+  const original = fs.writeFileSync;
+  let saves = 0;
+  // The subagent's own save goes through; the next one fails.
+  t.mock.method(fs, 'writeFileSync', function (this: unknown, target: fs.PathOrFileDescriptor, ...args: unknown[]) {
+    if (/\.acp\/local\/plugins\.json\..*\.tmp$/.test(portable(target)) && ++saves > 1) throw new Error('disk full');
+    return (original as (...a: unknown[]) => void).call(fs, target, ...args);
+  });
+  let report;
+  try {
+    report = importItems(scanAgents({ home, root }), ['claude:agent:reviewer', 'claude:mcp:helper-web'], { root, mode: 'copy' });
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.deepEqual(report.imported, ['claude:agent:reviewer'], report.refused.join('\n'));
+  assert.match(report.refused.join('\n'), /helper-web.*could not be saved/);
+  // What the report says matches what is on disk.
+  assert.ok(fs.existsSync(path.join(root, '.claude/agents/reviewer.md')));
+  assert.ok(loadPluginRecord(root).agents.reviewer);
+  assert.equal(loadPluginRecord(root).servers['helper-web'], undefined);
+});
+
+test('a staging copy left by an interrupted write is kept out of Git and cleared by the next write', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:mcp:notes', 'claude:agent:reviewer'], { root, mode: 'copy' });
+  const leftover = `.acp/local/plugins.json.4242.${'a'.repeat(32)}.tmp`;
+  write(path.join(root, leftover), 'a copy with the whole record\n');
+  assert.ok(ignoredByGit(root, leftover));
+  assert.ok(ignoredByGit(root, `.claude/agents/reviewer.md.4242.${'b'.repeat(32)}.tmp`));
+  importItems(scanAgents({ home, root }), ['claude:mcp:helper-web'], { root, mode: 'copy' });
+  assert.equal(fs.existsSync(path.join(root, leftover)), false);
+});
+
+test('a record that parses but has lost its structure is kept, not replaced', () => {
+  const { home, root } = fixture();
+  write(path.join(root, '.acp/local/plugins.json'), JSON.stringify({ servers: {}, agents: {} }));
+  const report = importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /could not be read/);
+  write(path.join(root, '.acp/local/plugins.json'), JSON.stringify({ servers: {}, agents: {}, hooks: { x: 'not a hook' } }));
+  assert.deepEqual(importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' }).imported, []);
+  assert.equal(fs.readFileSync(path.join(root, '.acp/local/plugins.json'), 'utf8'), JSON.stringify({ servers: {}, agents: {}, hooks: { x: 'not a hook' } }));
+});
+
+test('after the record is lost, importing a hook again and turning it off clears the entry ACP left', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  fs.rmSync(path.join(root, '.acp/local/plugins.json'));
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  const off = disableHook(root, 'helper-PreToolUse-1');
+  assert.equal(off.ok, true, off.message);
+  assert.match(off.message, /Turned off/);
+  const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
+  assert.equal(settings.hooks, undefined);
 });

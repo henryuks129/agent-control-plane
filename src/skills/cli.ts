@@ -99,7 +99,7 @@ export function runImportCommand(args: string[], where: Where): { output: string
       const result = withImportLocks(where.root, () => run(where.root, name));
       return { output: result.message, exitCode: result.ok ? 0 : 1 };
     } catch (error) {
-      return { output: `${name} was not changed: ${error instanceof Error ? error.message : error}`, exitCode: 1 };
+      return { output: `Could not complete the change to ${name}: ${error instanceof Error ? error.message : error}`, exitCode: 1 };
     }
   }
   const yes = args.includes('--yes');
