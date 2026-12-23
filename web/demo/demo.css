@@ -1,0 +1,5 @@
+/* Keep the sample disclosure visible while the real app fills the remaining space. */
+body{display:flex;flex-direction:column}
+#root{flex:1;min-height:0}
+.app{height:100%}
+.sample-notice{flex:none;padding:6px 12px;border-bottom:1px solid var(--line);background:var(--panel);color:var(--secondary);font-size:var(--text-xs);text-align:center}
