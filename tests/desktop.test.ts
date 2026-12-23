@@ -310,6 +310,18 @@ test('while a server is replaced, nothing answering on an earlier server\'s port
   assert.equal(responseVerdict('https://example.test/', undefined, retired, {}), 'other');
 });
 
+test('switching projects unloads the old page before the new server is current', async () => {
+  const { replaceServer } = await import('../desktop/src/core/switch.js');
+  const order: string[] = [];
+  const step = (name: string) => async () => { order.push(name); };
+  // The new server may reuse the old port; the old page must be gone before its token is handed out.
+  await replaceServer({ stop: step('stop'), unload: step('unload'), start: step('start') }, true);
+  assert.deepEqual(order, ['stop', 'unload', 'start']);
+  order.length = 0;
+  await replaceServer({ stop: step('stop'), unload: step('unload'), start: step('start') }, false);
+  assert.deepEqual(order, ['stop', 'start']);
+});
+
 test('a page left from a stopped server sends nothing to its port', () => {
   const retired = new Set(['http://127.0.0.1:5001']);
   const current = { origin: 'http://127.0.0.1:5002', instance: 'ours' };
@@ -418,6 +430,8 @@ test('a release must not carry source maps, sources, keys, env files, local stat
     // Any text is read, whatever its name: a skill folder's LICENSE has no extension.
     { path: 'acp/design-library/skills/forms/LICENSE', data: Buffer.from(`token ${fake}`) },
     { path: 'acp/design-library/skills/forms/notes.rst', data: Buffer.from(`token ${fake}`) },
+    // A known text format is read even with a NUL byte in it.
+    { path: 'acp/dist/src/hidden.js', data: Buffer.from(`/*\0*/ const t = "${fake}";`) },
   ];
   const problems = exposureProblems(bad);
   assert.equal(problems.length, bad.length, problems.join('\n'));

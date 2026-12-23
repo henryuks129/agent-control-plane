@@ -1631,3 +1631,42 @@ test('a clean committed agent change remains visible to the review queue',async(
  const detail=await get<ThreadDetail>(base,'/api/app/threads/'+id);assert.equal(detail.changedFiles,0);assert.deepEqual(detail.checkpoint?.changed,[]);
  });
  });
+
+test('an approval stops counting as being written even when recording that fails', async () => {
+  const { markApplying, isApplying, settleWriter } = await import('../src/app/decisions.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-settle-'));
+  const release = markApplying(dir, 'thread');
+  // A locked database makes the record fail; follow-ups must not stay refused until a restart.
+  assert.throws(() => settleWriter(() => { throw new Error('database is locked'); }, release), /locked/);
+  assert.equal(isApplying(dir, 'thread'), false);
+});
+
+test('a stopping server waits until the files of an approval are written', async () => {
+  const { markApplying, writesFinished } = await import('../src/app/decisions.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-drain-'));
+  await writesFinished();
+  const release = markApplying(dir, 'thread');
+  let finished = false;
+  const waiting = writesFinished().then(() => { finished = true; });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(finished, false, 'Git may still be writing the project');
+  release();
+  await waiting;
+  assert.equal(finished, true);
+});
+
+test('an event batch already read is kept when closing the log fails', async (t) => {
+  const { createEventReader } = await import('../src/app/api.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-close-'));
+  const file = path.join(dir, 'events.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({ seq: 1, turn: 1, kind: 'status', text: 'a', at: 'now' })}\n`);
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    const close = handle.close.bind(handle);
+    handle.close = async () => { await close(); throw new Error('EIO on close'); };
+    return handle;
+  });
+  const read = createEventReader(file);
+  assert.deepEqual((await read(0)).map(event => event.seq), [1]);
+});

@@ -66,7 +66,7 @@ import {
   type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
 } from './contracts.js';
-import { markApplying, withDecisions } from './decisions.js';
+import { markApplying, settleWriter, withDecisions } from './decisions.js';
 import { findChats, forgetChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
 
 export { markApplying };
@@ -135,7 +135,8 @@ export function createEventReader(file: string) {
         try {const event=JSON.parse(line) as SessionEvent;if(event.seq>afterSeq)events.push(event);}catch{/* incomplete or corrupt records are never events */}
       }
       return events;
-    } finally {await handle.close();}
+    // The batch is read and the offset moved past it: a failed close must not lose it.
+    } finally {await handle.close().catch(() => undefined);}
   };
   let pending: Promise<unknown> = Promise.resolve();
   return (afterSeq: number): Promise<SessionEvent[]> => {
@@ -410,8 +411,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         } finally {
           // A row still applying here is a partial write: other servers may now settle it.
           // Only once this request recorded the approval, and only that record.
-          if (generation) { const mine = generation; withDecisions(where.dataDir, store => store.writerDone(id, mine)); }
-          release();
+          const mine = generation;
+          settleWriter(() => { if (mine) withDecisions(where.dataDir, store => store.writerDone(id, mine)); }, release);
         }
       } else {
         decision = { verdict, revision, note, applied: [], at: new Date().toISOString() };

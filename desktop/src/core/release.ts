@@ -115,6 +115,9 @@ const SECRETS: Array<[RegExp, string]> = [
   [/\bxox[abposr]-[A-Za-z0-9-]{10,}\b/, 'a Slack token'],
 ];
 
+/** Always text, so read even with a NUL byte in them. */
+const TEXT = /\.(js|cjs|mjs|json|html|css|md|txt|svg|yml|yaml)$/i;
+
 /** Everything wrong with these files; the report names files and kinds, never a secret's value. */
 export function exposureProblems(entries: Entry[]): string[] {
   const problems: string[] = [];
@@ -124,7 +127,7 @@ export function exposureProblems(entries: Entry[]): string[] {
     // Every text file, whatever its name (a skill's LICENSE has no
     // extension). A file with a NUL byte is binary, such as an image or a
     // font, whose bytes would only give false matches.
-    if (entry.data.includes(0)) continue;
+    if (entry.data.includes(0) && !TEXT.test(entry.path)) continue;
     const text = entry.data.toString('utf8');
     const secret = SECRETS.find(([pattern]) => pattern.test(text));
     if (secret) problems.push(`${entry.path}: contains ${secret[1]}`);

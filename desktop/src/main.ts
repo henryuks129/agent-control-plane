@@ -20,6 +20,7 @@ import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
+import { replaceServer } from './core/switch.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -147,9 +148,12 @@ async function stopServer() {
   if (current) retired.add(current.origin);
   if (!current || current.exit) return;
   await new Promise<void>(resolve => {
-    const force = setTimeout(() => { if (current.process.pid) try { process.kill(current.process.pid, 'SIGKILL'); } catch { /* gone */ } resolve(); }, 5000);
-    current.process.once('exit', () => { clearTimeout(force); resolve(); });
-    current.process.kill();
+    // Asked first, so an approval Git is still writing finishes before the
+    // server goes; ended after 10 seconds, killed after 15.
+    const ask = setTimeout(() => current.process.kill(), 10_000);
+    const force = setTimeout(() => { if (current.process.pid) try { process.kill(current.process.pid, 'SIGKILL'); } catch { /* gone */ } resolve(); }, 15_000);
+    current.process.once('exit', () => { clearTimeout(ask); clearTimeout(force); resolve(); });
+    current.process.postMessage({ stop: true });
   });
 }
 
@@ -216,14 +220,18 @@ const queued = oneAtATime();
 function openProject(project: string) { return queued(() => openProjectNow(project)); }
 
 async function openProjectNow(project: string) {
-  await stopServer();
   const settings = readSettings();
   settings.recent = rememberProject(settings.recent, project);
   writeSettings(settings);
   buildMenu(settings.recent);
   for (;;) {
     try {
-      const started = await startServer(project);
+      let started!: Awaited<ReturnType<typeof startServer>>;
+      await replaceServer({
+        stop: stopServer,
+        unload: async () => { await window?.loadURL('about:blank'); },
+        start: async () => { started = await startServer(project); },
+      }, Boolean(window));
       // Awaited for a new window too: a page that fails to load goes to the retry dialog.
       const shown = window ?? openWindow(false);
       await shown.loadURL(`${started.origin}/`);

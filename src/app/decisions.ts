@@ -37,7 +37,27 @@ const applying = new Set<string>();
 export function markApplying(dataDir: string, sessionId: string): () => void {
   const key = `${dataDir}\0${sessionId}`;
   applying.add(key);
-  return () => { applying.delete(key); };
+  return () => {
+    applying.delete(key);
+    if (!applying.size) for (const resolve of idle.splice(0)) resolve();
+  };
+}
+
+const idle: Array<() => void> = [];
+
+/**
+ * Resolves once no approval is being written in this process. A stopping
+ * server waits for it: Git writes the files in a child of its own, which
+ * would outlive this process, so another server could settle the record
+ * from the files as they were before Git finished.
+ */
+export function writesFinished(): Promise<void> {
+  return applying.size ? new Promise(resolve => idle.push(resolve)) : Promise.resolve();
+}
+
+/** Ends an approval's write: `release` runs even when recording it fails, so follow-ups are not refused until a restart. */
+export function settleWriter(record: () => void, release: () => void): void {
+  try { record(); } finally { release(); }
 }
 
 export const isApplying = (dataDir: string, sessionId: string) => applying.has(`${dataDir}\0${sessionId}`);
