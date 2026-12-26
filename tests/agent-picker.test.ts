@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentInfo } from '../src/app/contracts.js';
-import { agentState, groupModels } from '../src/app/agent-state.js';
+import { agentForNewThread, agentState, groupModels } from '../src/app/agent-state.js';
 import { localModels, openCodeConfig } from '../src/app/local-models.js';
 import type { CommandRunner } from '../src/providers/detect.js';
 import { agentById } from '../src/providers/registry.js';
@@ -36,6 +36,20 @@ test('an agent with no read-only mode cannot take over a read-only thread', () =
   assert.equal(refused.usable, false);
   assert.equal(refused.label, 'Edits only');
   assert.match(refused.fix!, /read-only.*new thread/i);
+  // In a new thread the person can still choose, so the fix is theirs to make.
+  assert.match(agentState(editOnly, 'ask', true).fix!, /switch to .*can edit/i);
+});
+
+test('a new thread never gets an agent that would turn read-only into editing', () => {
+  const editOnly = agent({ id: 'edits', threadModes: ['edit'] });
+  const both = agent({ id: 'both' });
+  const out = agent({ id: 'out', readiness: 'signed-out', canStartThreads: false });
+  const pick = (agents: AgentInfo[], wanted: string | null, mode: 'ask' | 'edit') => agentForNewThread(agents, wanted, mode)?.id;
+  assert.equal(pick([editOnly, both], null, 'ask'), 'both');
+  assert.equal(pick([editOnly, both], 'edits', 'ask'), 'both', 'the remembered agent does not change the mode');
+  assert.equal(pick([editOnly, both], 'edits', 'edit'), 'edits');
+  assert.equal(pick([out, editOnly, both], 'out', 'edit'), 'edits', 'one that signed out since gives way');
+  assert.equal(pick([editOnly], 'edits', 'ask'), undefined, 'none, rather than one that may edit');
 });
 
 // ---- Models ----

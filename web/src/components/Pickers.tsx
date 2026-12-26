@@ -16,7 +16,7 @@ export function NotYetTried() {
 /** The agents that can take this thread, for the keyboard and the menu alike. */
 export const usableAgents = (agents: AgentInfo[], needs?: 'ask' | 'edit') => agents.filter(agent => agentState(agent, needs).usable);
 
-export function AgentMenu({ agents, needs, selected, onPick }: { agents: AgentInfo[]; needs?: 'ask' | 'edit'; selected: number; onPick: (agent: AgentInfo) => void }) {
+export function AgentMenu({ agents, needs, isNew, selected, onPick }: { agents: AgentInfo[]; needs?: 'ask' | 'edit'; isNew: boolean; selected: number; onPick: (agent: AgentInfo) => void }) {
   const usable = usableAgents(agents, needs);
   const blocked = agents.filter(agent => agent.installed && !usable.includes(agent));
   const missing = agents.filter(agent => !agent.installed).length;
@@ -31,7 +31,7 @@ export function AgentMenu({ agents, needs, selected, onPick }: { agents: AgentIn
       ))}
       {blocked.length > 0 && <div className="sub-head">Not available here</div>}
       {blocked.map(agent => {
-        const state = agentState(agent, needs);
+        const state = agentState(agent, needs, isNew);
         return (
           <div className="why" key={agent.id}>
             <div className="row"><AgentMark agent={agent.id} name={agent.name} size="sm" />{agent.name}<span className="k">{state.label}</span></div>

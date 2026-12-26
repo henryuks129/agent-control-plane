@@ -14,7 +14,7 @@ interface Props {
   onAgent?: (id: string) => void;
   mode?: ThreadMode;
   onMode?: (mode: ThreadMode) => void;
-  /** The mode of the thread an agent would take over. An agent without it cannot be picked. */
+  /** The thread's mode. An agent without it cannot be picked. */
   needs?: ThreadMode;
   /** null: the agent's own default. */
   model?: string | null;
@@ -82,7 +82,6 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
   const query = menu === 'slash' && text.startsWith('/') ? text.slice(1).split(/\s/)[0].toLowerCase() : '';
   const slashItems = useMemo(() => (slash ?? []).filter(entry => entry.label.slice(1).toLowerCase().startsWith(query)).slice(0, 40), [slash, query]);
   const atItems = usableAgents(agents, needs);
-  const editOnly = current?.canStartThreads && !current.threadModes.includes('ask');
   const items = menu === 'slash' ? slashItems.length : menu === 'at' ? atItems.length : 0;
 
   const pickSlash = (entry: SlashEntry) => { setText(`${entry.label} `); setMenu(''); area.current?.focus(); };
@@ -210,7 +209,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
           </div>
         )}
         {menu === 'at' && (
-          <AgentMenu agents={agents} needs={needs} selected={selected} onPick={pickAgent} />
+          <AgentMenu agents={agents} needs={needs} isNew={Boolean(onMode)} selected={selected} onPick={pickAgent} />
         )}
         {menu === 'model' && current && onModel && (
           <ModelMenu agent={current} model={model} canClear={canClearModel} onPick={next => { onModel(next); setMenu(''); area.current?.focus(); }} onClose={() => { setMenu(''); area.current?.focus(); }} />
@@ -241,8 +240,8 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
             </button>
           )}
           {onMode && mode && (
-            <button className={`quiet ${mode === 'edit' ? 'on' : ''}`} aria-pressed={mode === 'edit'} disabled={editOnly} onClick={() => onMode(mode === 'edit' ? 'ask' : 'edit')}
-              title={editOnly ? `${current!.name} has no read-only mode` : mode === 'edit' ? 'The agent may change files in its own worktree' : 'The agent reads and answers; it cannot change files'}>
+            <button className={`quiet ${mode === 'edit' ? 'on' : ''}`} aria-pressed={mode === 'edit'} onClick={() => onMode(mode === 'edit' ? 'ask' : 'edit')}
+              title={mode === 'edit' ? 'The agent may change files in its own worktree' : 'The agent reads and answers; it cannot change files'}>
               <Icon name={mode === 'edit' ? 'file' : 'lock'} /><span className="lbl">{mode === 'edit' ? 'Can edit' : 'Read only'}</span>
             </button>
           )}
@@ -254,7 +253,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
         </div>
       </div>
       <div className="hint">
-        <span>{blocked ?? (onMode && editOnly ? `${current!.name} has no read-only mode. It may change files in its own worktree.` : working ? 'The agent is working. Follow-ups open when it finishes.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
+        <span>{blocked ?? (working ? 'The agent is working. Follow-ups open when it finishes.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
         <span className="row" style={{ gap: 4 }}><Icon name="lock" className="xs" />Changes need your approval</span>
       </div>
     </div>
