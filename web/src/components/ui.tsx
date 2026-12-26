@@ -1,3 +1,6 @@
+import openCodeLogo from '../marks/opencode-light.svg?inline';
+import codexLogo from '../marks/openai-mark.svg?inline';
+import claudeLogo from '../marks/claude-mark.svg?inline';
 // Small pieces shared by every page, ported from the app design's markup.
 import type { ReactNode } from 'react';
 import { MARK, WORD } from '../brand';
@@ -19,7 +22,7 @@ export function Lockup({ height = 24 }: { height?: number }) {
 
 // Official marks on white tiles, never recoloured (design rule). Agents
 // without a supplied mark get their initial, not an invented logo.
-const MARKS: Record<string, string> = { claude: '/marks/claude-mark.svg', codex: '/marks/openai-mark.svg', opencode: '/marks/opencode-light.svg' };
+const MARKS: Record<string, string> = { claude: claudeLogo, codex: codexLogo, opencode: openCodeLogo };
 
 export function AgentMark({ agent, name, size = '' }: { agent: string; name?: string; size?: '' | 'sm' | 'lg' }) {
   const src = MARKS[agent];
