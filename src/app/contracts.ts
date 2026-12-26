@@ -162,7 +162,49 @@ export interface ThreadDetail extends ThreadSummary {
   turnsList: ThreadTurn[];
   checkpoint: ThreadCheckpoint | null;
   decision: ReviewDecision | null;
+  queue: ThreadQueue;
 }
+
+// ---- The queue: messages waiting for the agent to finish ----
+
+export interface QueuedMessage {
+  id: string;
+  /** Goes up with every edit. An edit names the one it changes, so two pages cannot overwrite each other unseen. */
+  revision: number;
+  /** The person's own words. */
+  text: string;
+  context: TurnContext | null;
+  agent: string;
+  agentName: string;
+  addedAt: string;
+}
+
+/**
+ * Why nothing in the queue starts until the person resumes it. `failed`: the
+ * last turn needs them; `stopped`: they stopped it; `restarted`: acp or the
+ * computer restarted; `not-started`: the next message could not be started.
+ */
+export interface QueuePause {
+  why: 'failed' | 'stopped' | 'restarted' | 'not-started';
+  detail: string | null;
+}
+
+export interface ThreadQueue {
+  /** Goes up with every change, so a page can tell which of two answers is newer. */
+  version: number;
+  /** In the order they will start. */
+  messages: QueuedMessage[];
+  paused: QueuePause | null;
+}
+
+/** The thread after a message, and whether that message waits in the queue or started. */
+export interface SentMessage extends ThreadSummary {
+  queued: boolean;
+  queue: ThreadQueue;
+}
+
+export interface EditQueuedRequest { text: string; revision: number }
+export interface MoveQueuedRequest { direction: 'up' | 'down' }
 
 /** What the composer's + adds to one message. Every name is checked before the agent starts. */
 export interface MessageContext {
@@ -197,6 +239,8 @@ export interface FollowUpRequest {
   agent?: string;
   /** The model from this turn on. With the same agent the conversation carries on; with `agent`, it is that agent's model. */
   model?: string;
+  /** Wait in the thread's queue when the agent is working. Without it, a busy thread refuses the message. */
+  queue?: boolean;
 }
 
 /** A file uploaded for a message. Kept in acp's data folder until a message uses it. */
@@ -242,7 +286,7 @@ export interface RunEvent {
 /** Server-sent event names on `GET /api/app/threads/:id/events`. */
 export type StreamMessage =
   | { type: 'event'; event: RunEvent }
-  | { type: 'thread'; thread: ThreadSummary };
+  | { type: 'thread'; thread: ThreadSummary; queue: ThreadQueue };
 
 // ---- Changes and review ----
 
@@ -294,6 +338,8 @@ export interface Review {
   changes: Changes;
   evidence: Evidence;
   decision: ReviewDecision | null;
+  /** Messages waiting in the thread's queue. Deciding closes the thread, so they are never sent. */
+  queued: number;
 }
 
 export interface ReviewDecision {

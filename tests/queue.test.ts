@@ -1,0 +1,806 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
+import { createAppApi } from '../src/app/api.js';
+import { withDecisions } from '../src/app/decisions.js';
+import type { Attachment, QueuedMessage, Review, SentMessage, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary } from '../src/app/contracts.js';
+import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
+import { runSessionsCommand } from '../src/sessions/cli.js';
+import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendOrQueue, startQueued, watchQueues } from '../src/sessions/queue.js';
+import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
+import { SessionStore } from '../src/sessions/store.js';
+import { runTurn } from '../src/sessions/worker.js';
+import { newerQueue, savedDraft } from '../src/app/queue-view.js';
+
+// ---- A project, and an agent that stands in for the real tool ----
+
+const ok = (stdout = '', code: number | null = 0): CommandResult => ({ code, stdout, stderr: '', missing: false });
+const missing: CommandResult = { code: null, stdout: '', stderr: '', missing: true };
+
+// Removed at the end: each project is a repository with worktrees.
+const roots: string[] = [];
+test.after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); });
+
+function setup(options: { claude?: boolean } = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-queue-')));
+  roots.push(root);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe', encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  git('config', 'core.autocrlf', 'false');
+  fs.writeFileSync(path.join(root, 'README.md'), 'hello\n');
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(path.join(root, 'docs', 'a.md'), 'a\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+
+  /** What each agent turn was sent, in order. */
+  const inputs: string[] = [];
+  const agents: string[] = [];
+  const agent = { fail: false, edit: undefined as ((cwd: string) => void) | undefined, during: undefined as (() => Promise<unknown>) | undefined };
+  const run: CommandRunner = async (binary, args, opts = {}) => {
+    const key = `${binary} ${args.join(' ')}`;
+    if (key === 'codex --version') return ok('codex-cli 0.160.0');
+    if (key === 'codex login status') return ok('Logged in using ChatGPT\n');
+    if (key === 'claude --version') return ok('2.1.190 (Claude Code)');
+    if (key === 'claude auth status') return ok(JSON.stringify({ loggedIn: Boolean(options.claude) }));
+    if (key.endsWith('--version') || key.includes(' status') || key.includes('auth list') || key.includes('models')) return missing;
+    inputs.push(opts.input ?? '');
+    agents.push(binary);
+    agent.edit?.(opts.cwd!);
+    await agent.during?.();
+    if (agent.fail) return ok('', 1);
+    const all = binary === 'claude'
+      ? JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } }) + '\n'
+      : [JSON.stringify({ type: 'thread.started', thread_id: 'thread-1' }), JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Done.' } })].join('\n') + '\n';
+    opts.onStdout?.(all);
+    return ok(all);
+  };
+  const started: Array<[string, number | undefined]> = [];
+  const launches: Array<string | undefined> = [];
+  const alive = new Set<number>([process.pid]);
+  let pid = 5000;
+  const deps: SessionDeps = {
+    run,
+    startWorker: (id, turn, launch) => { started.push([id, turn]); launches.push(launch); alive.add(++pid); return pid; },
+    stopProcess: target => { alive.delete(target); },
+    isAlive: target => alive.has(target),
+    pollMs: 1,
+    stopGraceMs: 20,
+  };
+  const where = { root, worktreeDir: path.join(root, 'worktrees'), dataDir: path.join(root, '.data') };
+  /** What a background worker does: run the open turn, then start what waits. */
+  const work = async (id: string) => { await runTurn(where, id, { run }); await startQueued(where, deps); };
+  const texts = async (id: string) => readQueue(where, id).messages.map(message => message.text);
+  const start = (request = 'First') => startSession(where, { agent: 'codex', request, mode: 'edit' }, deps);
+  const requests = async (id: string) => (await showSession(where, id, deps)).turns.map(turn => turn.request);
+  return { root, where, deps, run, agent, agents, inputs, started, launches, alive, work, texts, start, requests };
+}
+
+const send = (p: ReturnType<typeof setup>, id: string, text: string, more: { agent?: string; context?: unknown } = {}) => sendOrQueue(p.where, id, { text, ...more }, p.deps);
+
+/** Everything after this happens in a server, or on a computer, that has just started. */
+async function restart(p: ReturnType<typeof setup>): Promise<SessionDeps> {
+  await new Promise(resolve => setTimeout(resolve, 3));
+  const at = Date.now();
+  await new Promise(resolve => setTimeout(resolve, 3));
+  return { ...p.deps, restartedAt: () => at };
+}
+
+// ---- Order ----
+
+test('messages sent while the agent works wait their turn and start one at a time, in order', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  for (const text of ['Second', 'Third', 'Fourth']) assert.equal((await send(p, id, text)).queued, true);
+  assert.deepEqual(await p.texts(id), ['Second', 'Third', 'Fourth']);
+  assert.equal(p.started.length, 1, 'nothing starts while the agent works');
+
+  await p.work(id);
+  assert.deepEqual(await p.texts(id), ['Third', 'Fourth']);
+  assert.equal(p.started.length, 2, 'one message started, not all of them');
+  await p.work(id);
+  await p.work(id);
+  await p.work(id);
+  assert.deepEqual(await p.requests(id), ['First', 'Second', 'Third', 'Fourth']);
+  assert.deepEqual(p.inputs.slice(1), ['Second', 'Third', 'Fourth'], 'each reached the agent once');
+  assert.deepEqual(await p.texts(id), []);
+});
+
+test('a message sent while the agent is idle starts at once', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await p.work(id);
+  const sent = await send(p, id, 'Second');
+  assert.equal(sent.queued, false);
+  assert.equal(sent.session.status, 'working');
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+});
+
+test('an empty message is refused, and a follow-up that did not ask to wait is still refused', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await assert.rejects(send(p, id, '  '), /needs a message/);
+  await assert.rejects(sendFollowUp(p.where, id, 'Now', p.deps), /still working/);
+  assert.deepEqual(await p.texts(id), []);
+});
+
+// ---- Edit, remove, move ----
+
+test('a waiting message can be edited; an edit of an older version or of a started message is refused', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Secnd');
+  const [message] = readQueue(p.where, id).messages;
+  await editQueued(p.where, id, message.id, { text: 'Second', revision: message.revision });
+  await assert.rejects(editQueued(p.where, id, message.id, { text: 'Other', revision: message.revision }), /changed since/);
+  await assert.rejects(editQueued(p.where, id, message.id, { text: ' ', revision: message.revision + 1 }), /needs a message/);
+  await p.work(id);
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+  await assert.rejects(editQueued(p.where, id, message.id, { text: 'Late', revision: message.revision + 1 }), /no longer waiting/);
+});
+
+test('a waiting message can be removed, and only that one', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await send(p, id, 'Third');
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  assert.deepEqual(await p.texts(id), ['Third']);
+  await p.work(id);
+  assert.deepEqual(await p.requests(id), ['First', 'Third']);
+});
+
+test('waiting messages can be moved up and down, and start in the new order', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  for (const text of ['A', 'B', 'C']) await send(p, id, text);
+  const [a, , c] = readQueue(p.where, id).messages;
+  await moveQueued(p.where, id, c.id, 'up');
+  assert.deepEqual(await p.texts(id), ['A', 'C', 'B']);
+  await moveQueued(p.where, id, a.id, 'down');
+  assert.deepEqual(await p.texts(id), ['C', 'A', 'B']);
+  await moveQueued(p.where, id, c.id, 'up');
+  assert.deepEqual(await p.texts(id), ['C', 'A', 'B'], 'the first stays first');
+  await p.work(id);
+  assert.deepEqual(await p.requests(id), ['First', 'C']);
+});
+
+// ---- Pausing ----
+
+test('a failed turn pauses the queue with the reason; Resume carries on', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  p.agent.fail = true;
+  await p.work(id);
+  assert.equal(p.started.length, 1, 'nothing started after the failure');
+  const { paused, messages } = readQueue(p.where, id);
+  assert.equal(paused?.why, 'failed');
+  assert.match(paused!.detail!, /exited with code 1/);
+  assert.equal(messages.length, 1);
+
+  p.agent.fail = false;
+  await resumeQueue(p.where, id, p.deps);
+  assert.equal(readQueue(p.where, id).paused, null);
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+});
+
+test('a lost worker pauses the queue', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  p.alive.clear();
+  await startQueued(p.where, p.deps);
+  assert.equal(readQueue(p.where, id).paused?.why, 'failed');
+  assert.equal(p.started.length, 1);
+});
+
+test('Stop pauses the queue, and nothing but Resume starts it again', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await stopSession(p.where, id, p.deps);
+  assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
+  await startQueued(p.where, p.deps);
+  assert.equal(p.started.length, 1);
+
+  // Sending something else starts that alone; the queue keeps waiting, even after it finishes well.
+  assert.equal((await send(p, id, 'Do this instead')).queued, false);
+  assert.equal((await send(p, id, 'Third')).queued, true);
+  await p.work(id);
+  assert.deepEqual(await p.requests(id), ['First', 'Do this instead']);
+  assert.deepEqual(await p.texts(id), ['Second', 'Third']);
+  await resumeQueue(p.where, id, p.deps);
+  assert.deepEqual(await p.requests(id), ['First', 'Do this instead', 'Second']);
+});
+
+test('a stop asked for while the turn was finishing well still pauses the queue', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  p.agent.during = async () => { const store = new SessionStore(p.where.dataDir); store.requestStop(id, 1); store.close(); };
+  await p.work(id);
+  assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
+  assert.equal(p.started.length, 1);
+});
+
+test('Stop between two turns holds the queue instead of finding nothing to stop', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  await stopSession(p.where, id, p.deps);
+  await startQueued(p.where, p.deps);
+  assert.equal(p.started.length, 1);
+  assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
+  await assert.rejects(stopSession(p.where, id, p.deps), /nothing to stop/);
+});
+
+// ---- Restart, and nothing lost or sent twice ----
+
+test('after a restart the queue is still there, paused, until Resume', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await send(p, id, 'Third');
+  const deps = await restart(p);
+  watchQueues(p.where, deps)();
+  await p.work(id);
+  assert.equal(p.started.length, 1);
+  assert.equal(readQueue(p.where, id).paused?.why, 'restarted');
+  assert.deepEqual(await p.texts(id), ['Second', 'Third']);
+  await resumeQueue(p.where, id, deps);
+  await runTurn(p.where, id, { run: p.run });
+  await startQueued(p.where, deps);
+  assert.deepEqual(await p.requests(id), ['First', 'Second', 'Third'], 'one Resume is enough');
+});
+
+// Every way a message can come to start after the computer restarted. None of
+// these may start the one that waited, whichever turn ran since.
+const waysIn: Record<string, (p: ReturnType<typeof setup>, id: string, deps: SessionDeps) => Promise<unknown>> = {
+  'the server or another thread looking for work': (p, _id, deps) => startQueued(p.where, deps),
+  'a plain acp send, whose worker then looks at the queue': async (p, id, deps) => {
+    await sendFollowUp(p.where, id, 'Now', deps);
+    await runSessionsCommand('sessions:work', [id], p.where, { ...deps, write: () => {} });
+  },
+  'a message sent from the app': async (p, id, deps) => {
+    await send({ ...p, deps }, id, 'Now');
+    await runSessionsCommand('sessions:work', [id], p.where, { ...deps, write: () => {} });
+  },
+  'a message queued from the terminal while a new turn works': async (p, id, deps) => {
+    await sendFollowUp(p.where, id, 'Now', deps);
+    await runSessionsCommand('sessions:send', [id, '--queue', 'Later'], p.where, { ...deps, write: () => {} });
+    await runSessionsCommand('sessions:work', [id], p.where, { ...deps, write: () => {} });
+  },
+  'an edit, then a look for work': async (p, id, deps) => {
+    const [head] = readQueue(p.where, id).messages;
+    await editQueued(p.where, id, head.id, { text: 'Second', revision: head.revision });
+    await startQueued(p.where, deps);
+  },
+  'stopping another thread': async (p, _id, deps) => {
+    const other = await startSession(p.where, { agent: 'codex', request: 'Other', mode: 'ask' }, deps);
+    await runSessionsCommand('sessions:stop', [other.id], p.where, { ...deps, write: () => {} });
+  },
+};
+for (const [way, act] of Object.entries(waysIn)) {
+  test(`work queued before a restart waits for Resume: ${way}`, async () => {
+    const p = setup();
+    const { id } = await p.start();
+    await send(p, id, 'Second');
+    await runTurn(p.where, id, { run: p.run });
+    const deps = await restart(p);
+    await act(p, id, deps);
+    assert.ok((await p.texts(id)).includes('Second'), 'it still waits');
+    assert.ok(!(await p.requests(id)).includes('Second'), 'it did not start');
+    assert.equal(readQueue(p.where, id).paused?.why, 'restarted');
+  });
+}
+
+test('acp follow ends, rather than waiting for a queue a restart has paused', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  const session = await followSession(p.where, id, () => {}, await restart(p));
+  assert.equal(session.status, 'done');
+});
+
+test('a queue resumed since the restart is not paused by a process that looked before', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  const deps = await restart(p);
+  const store = new SessionStore(p.where.dataDir);
+  const other = new SessionStore(p.where.dataDir);
+  const look = store.queue.agreedBefore.bind(store.queue);
+  let looks = 0;
+  store.queue.agreedBefore = time => {
+    const found = look(time);
+    // Another process resumes it after this one's first look, before it has the lock.
+    if (++looks === 1) { assert.deepEqual(found, [id]); other.queue.resume(id); }
+    return found;
+  };
+  store.settleQueues(deps.restartedAt!());
+  store.close();
+  other.close();
+  assert.equal(readQueue(p.where, id).paused, null);
+});
+
+test('acp dying between taking a message and its worker puts the message back first, paused', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await send(p, id, 'Third');
+  await runTurn(p.where, id, { run: p.run });
+  const [head] = readQueue(p.where, id).messages;
+  const store = new SessionStore(p.where.dataDir);
+  // The process that takes it is 999999, which is not running.
+  store.openTurn(id, 'Second', 3, {}, 999_999, { id: head.id, revision: head.revision });
+  store.close();
+  assert.deepEqual(await p.texts(id), ['Third'], 'taken: it shows as the open turn, not in the queue');
+
+  const deps = { ...p.deps, isRunning: (pid: number) => pid !== 999_999 };
+  await listSessions(p.where, deps);
+  assert.deepEqual(await p.texts(id), ['Second', 'Third']);
+  assert.equal(readQueue(p.where, id).paused?.why, 'not-started');
+  assert.deepEqual(await p.requests(id), ['First'], 'the turn that never ran is taken back');
+  assert.equal((await showSession(p.where, id, deps)).session.status, 'done');
+  await resumeQueue(p.where, id, deps);
+  await p.work(id);
+  assert.deepEqual(p.inputs.slice(1), ['Second'], 'sent once');
+});
+
+test('a worker left from an earlier launch cannot take, or run, the turn that has its number now', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Old words');
+  await runTurn(p.where, id, { run: p.run });
+  const [head] = readQueue(p.where, id).messages;
+  const store = new SessionStore(p.where.dataDir);
+  // Its launcher is not running, so the message goes back; its worker is, and has read the turn.
+  const stale = store.openTurn(id, 'Old words', 3, {}, 999_999, { id: head.id, revision: head.revision });
+  const deps = { ...p.deps, isRunning: (pid: number) => pid !== 999_999 };
+  await listSessions(p.where, deps);
+  await editQueued(p.where, id, head.id, { text: 'New words', revision: head.revision });
+  await resumeQueue(p.where, id, deps);
+  assert.equal(store.get(id)!.turns, stale.turns, 'the number is used again');
+
+  assert.equal(store.adopt(id, 2, 999_998, stale.launch), false);
+  store.close();
+  await runTurn(p.where, id, { run: p.run }, 2, stale.launch);
+  assert.equal(p.inputs.length, 1, 'the old worker runs nothing');
+  await runTurn(p.where, id, { run: p.run }, 2, p.launches.at(-1));
+  assert.deepEqual(p.inputs.slice(1), ['New words']);
+  assert.deepEqual(await p.texts(id), []);
+});
+
+// An older acp ends a turn without knowing about the queue.
+for (const [outcome, back] of [['needs you', true], ['done', false], ['stopped', false]] as const) {
+  test(`a message whose turn an older acp ended as ${outcome} ${back ? 'comes back, paused' : 'is not sent again'}`, async () => {
+    const p = setup();
+    const { id } = await p.start();
+    await send(p, id, 'Second');
+    await p.work(id);
+    const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+    db.prepare('UPDATE session_turns SET ended_at=?,outcome=? WHERE session_id=? AND n=2').run(new Date().toISOString(), outcome, id);
+    db.prepare('UPDATE sessions SET status=?,pid=NULL WHERE id=?').run(outcome, id);
+    await startQueued(p.where, p.deps);
+    assert.deepEqual(await p.texts(id), back ? ['Second'] : []);
+    assert.equal(p.started.length, 2, 'nothing starts by itself');
+    if (back) assert.match(readQueue(p.where, id).paused!.detail!, /turn 2/i);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM session_queue WHERE state='starting'").get()!.n, 0);
+    db.close();
+  });
+}
+
+test('Stop while a message is being started cancels that message and holds the rest', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await send(p, id, 'Third');
+  await p.work(id);
+  await stopSession(p.where, id, p.deps);
+  assert.deepEqual((await showSession(p.where, id, p.deps)).turns.map(turn => [turn.request, turn.outcome]), [['First', 'done'], ['Second', 'stopped']]);
+  assert.deepEqual(await p.texts(id), ['Third']);
+  assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
+});
+
+test('a worker that cannot start puts the message back, paused with the reason', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  await startQueued(p.where, { ...p.deps, startWorker: () => undefined });
+  assert.deepEqual(await p.texts(id), ['Second']);
+  assert.equal(readQueue(p.where, id).paused?.why, 'not-started');
+  assert.match(readQueue(p.where, id).paused!.detail!, /could not start/);
+  assert.deepEqual(await p.requests(id), ['First']);
+});
+
+test('dispatchers in two clients start a message once', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await send(p, id, 'Third');
+  await runTurn(p.where, id, { run: p.run });
+  await Promise.all([startQueued(p.where, p.deps), startQueued(p.where, { ...p.deps }), resumeQueue(p.where, id, p.deps)]);
+  assert.equal(p.started.length, 2);
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+  assert.deepEqual(await p.texts(id), ['Third']);
+});
+
+test('two clients sending to an idle thread at once: one starts, the other waits', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await p.work(id);
+  const both = await Promise.all([send(p, id, 'A'), send(p, id, 'B')]);
+  assert.deepEqual(both.map(sent => sent.queued).sort(), [false, true]);
+  const waiting = await p.texts(id);
+  assert.deepEqual([...(await p.requests(id)).slice(1), ...waiting].sort(), ['A', 'B'], 'neither was lost');
+});
+
+test('a message edited just as it is taken starts with the new words', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Old words');
+  await runTurn(p.where, id, { run: p.run });
+  const [head] = readQueue(p.where, id).messages;
+  await editQueued(p.where, id, head.id, { text: 'New words', revision: head.revision });
+  const store = new SessionStore(p.where.dataDir);
+  assert.throws(() => store.openTurn(id, 'Old words', 3, {}, process.pid, { id: head.id, revision: head.revision }), /changed/);
+  store.close();
+  await startQueued(p.where, p.deps);
+  assert.deepEqual(await p.requests(id), ['First', 'New words']);
+});
+
+// ---- The limit ----
+
+test('a queued message waits for a free slot, and the thread idle longest goes first', async () => {
+  const p = setup();
+  const where = { ...p.where, limit: 1 };
+  const a = await startSession(where, { agent: 'codex', request: 'A1', mode: 'ask' }, p.deps);
+  await sendOrQueue(where, a.id, { text: 'A2' }, p.deps);
+  await runTurn(where, a.id, { run: p.run });
+  // Another thread took the only slot before A's next message could start.
+  const b = await startSession(where, { agent: 'codex', request: 'B1', mode: 'ask' }, p.deps);
+  await sendOrQueue(where, b.id, { text: 'B2' }, p.deps);
+  await startQueued(where, p.deps);
+  assert.deepEqual(await p.texts(a.id), ['A2']);
+  assert.equal(readQueue(where, a.id).paused, null, 'waiting for a slot is not a pause');
+  assert.equal((await sendOrQueue(where, a.id, { text: 'A3' }, p.deps)).queued, true, 'and later messages stay behind it');
+
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await runTurn(where, b.id, { run: p.run });
+  await startQueued(where, p.deps);
+  assert.deepEqual(await p.requests(a.id), ['A1', 'A2']);
+  assert.deepEqual(await p.requests(b.id), ['B1']);
+  assert.equal((await listSessions(where, p.deps)).filter(session => session.status === 'working').length, 1);
+});
+
+// ---- Closing the thread ----
+
+test('messages still queued when the thread is decided never run, and their text is kept', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  withDecisions(p.where.dataDir, store => store.save(id, { verdict: 'rejected', revision: 'abc', note: null, applied: [], at: new Date().toISOString() }));
+  await startQueued(p.where, p.deps);
+  assert.equal(p.started.length, 1);
+  assert.deepEqual(await p.texts(id), ['Second']);
+  await assert.rejects(resumeQueue(p.where, id, p.deps), /thread is closed/);
+  await assert.rejects(send(p, id, 'Third'), /thread is closed/);
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  assert.deepEqual(await p.texts(id), []);
+});
+
+test('an approval recorded a moment before a message starts wins: the turn is refused under the same lock', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  const [head] = readQueue(p.where, id).messages;
+  withDecisions(p.where.dataDir, store => store.begin(id, { revision: 'abc', note: null, applied: [], result: [], before: [] }));
+  const store = new SessionStore(p.where.dataDir);
+  assert.throws(() => store.openTurn(id, 'Second', 3, {}, process.pid, { id: head.id, revision: head.revision }), /thread is closed/);
+  assert.equal(store.turns(id).length, 1);
+  store.close();
+  assert.deepEqual(await p.texts(id), ['Second']);
+});
+
+// ---- What a message carries ----
+
+test('a queued message goes to the agent chosen for it, and an agent that is not ready pauses the queue', async () => {
+  const p = setup({ claude: true });
+  const { id } = await p.start();
+  await send(p, id, 'For Claude', { agent: 'claude' });
+  await send(p, id, 'Back to Codex', { agent: 'codex' });
+  await assert.rejects(send(p, id, 'x', { agent: 'nobody' }), /Unknown agent/);
+  await p.work(id);
+  await p.work(id);
+  await p.work(id);
+  assert.deepEqual(p.agents, ['codex', 'claude', 'codex']);
+
+  const q = setup();
+  const other = await q.start();
+  await assert.rejects(send(q, other.id, 'For Claude', { agent: 'claude' }), /not signed in/, 'said at once when it is known at once');
+});
+
+test('files that have gone by the time the message starts pause the queue and keep the message', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Look here', { context: { folders: ['docs'] } });
+  fs.rmSync(path.join(p.root, 'docs'), { recursive: true });
+  await p.work(id);
+  const { paused, messages } = readQueue(p.where, id);
+  assert.equal(paused?.why, 'not-started');
+  assert.match(paused!.detail!, /no folder docs/);
+  assert.equal(messages[0].text, 'Look here');
+  assert.deepEqual(await p.requests(id), ['First']);
+});
+
+test('only what acp checked is kept of what was added to a queued message', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Look here', { context: { folders: ['docs/'], note: 'private words' } });
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  const row = db.prepare('SELECT * FROM session_queue').get() as Record<string, unknown>;
+  db.close();
+  assert.ok(!JSON.stringify(row).includes('private words'));
+  assert.deepEqual(JSON.parse(row.context as string), { attachments: [], folders: ['docs'], skills: [], mcp: [] });
+});
+
+// ---- The server's watch ----
+
+test('the server starts what waits when nothing else did, and stops watching when closed', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  const stop = watchQueues(p.where, p.deps, 5);
+  for (let i = 0; i < 400 && p.started.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  stop();
+  assert.equal(p.started.length, 2);
+});
+
+test('a server that starts while another process holds the database answers at once, and starts nothing until the queue is paused', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  const deps = await restart(p);
+  const holder = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  holder.exec('BEGIN IMMEDIATE');
+  const from = Date.now();
+  const stop = watchQueues({ ...p.where, busyMs: 20 }, deps, 5);
+  assert.ok(Date.now() - from < 2000, 'the server is not held up');
+  await new Promise(resolve => setTimeout(resolve, 60));
+  holder.exec('COMMIT');
+  holder.close();
+  for (let i = 0; i < 400 && !readQueue(p.where, id).paused; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  stop();
+  assert.equal(readQueue(p.where, id).paused?.why, 'restarted');
+  assert.equal(p.started.length, 1);
+});
+
+// ---- The terminal ----
+
+test('acp send --queue waits behind the running turn, --resume carries on, and acp sessions lists what waits', async () => {
+  const p = setup();
+  const { id, name } = await p.start();
+  const acp = (command: string, ...args: string[]) => runSessionsCommand(command, args, p.where, { ...p.deps, write: () => {} });
+  assert.equal((await acp('sessions:send', name, 'Now')).exitCode, 1, 'without --queue it is refused, as before');
+  const queued = await acp('sessions:send', name, '--queue', 'Second');
+  assert.equal(queued.exitCode, 0);
+  assert.match(queued.output, /Queued/);
+  assert.match((await acp('sessions:list', name)).output, /Queued:\n\s+1\. Second/);
+
+  await stopSession(p.where, id, p.deps);
+  assert.match((await acp('sessions:list', name)).output, /Queue paused: you stopped the agent/);
+  const resumed = await acp('sessions:send', name, '--resume');
+  assert.equal(resumed.exitCode, 0);
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+  assert.equal((await acp('sessions:send', name, '--resume')).exitCode, 1, 'nothing left to resume');
+});
+
+test('the background worker itself starts the next message, and acp follow stays until the queue is done', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  const work = () => runSessionsCommand('sessions:work', [id], p.where, { ...p.deps, write: () => {} });
+  let output = '';
+  const following = followSession(p.where, id, text => { output += text; }, { ...p.deps, pollMs: 1 });
+  await work();
+  assert.equal(p.started.length, 2);
+  await work();
+  assert.equal((await following).status, 'done');
+  assert.match(output, /> First[\s\S]*> Second/);
+});
+
+// ---- The app's API ----
+
+async function withApp(p: ReturnType<typeof setup>, use: (call: <T>(url: string, body?: unknown) => Promise<{ status: number; body: T }>, base: string) => Promise<void>) {
+  const api = createAppApi({ ...p.where, version: '9.9.9' }, p.deps);
+  const server = http.createServer(async (request, response) => {
+    if (!(await api(request, response, new URL(request.url ?? '/', `http://${request.headers.host}`)))) { response.writeHead(404); response.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/app`;
+  try {
+    await use(async <T>(url: string, body?: unknown) => {
+      const reply = await fetch(base + url, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: reply.status, body: await reply.json() as T };
+    }, base);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+}
+
+test('the app queues, edits, moves, removes and resumes, and a queued message keeps its files', async () => {
+  const p = setup();
+  await withApp(p, async call => {
+    const { body: thread } = await call<ThreadSummary>('/threads', { agent: 'codex', request: 'First', mode: 'edit' });
+    const at = `/threads/${thread.id}`;
+    assert.equal((await call(`${at}/messages`, { text: 'Now' })).status, 409, 'a client that did not ask to wait is told');
+    const { body: file } = await call<Attachment>('/attachments', { name: 'notes.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') });
+    const sent = await call<SentMessage>(`${at}/messages`, { text: 'With a file', queue: true, context: { attachments: [file.id], folders: ['docs'] } });
+    assert.equal(sent.status, 200);
+    assert.equal(sent.body.queued, true);
+    assert.equal(sent.body.status, 'working');
+    await call(`${at}/messages`, { text: 'B', queue: true });
+    await call(`${at}/messages`, { text: 'C', queue: true });
+
+    const { queue } = (await call<ThreadDetail>(at)).body;
+    const [a, b, c] = queue.messages as QueuedMessage[];
+    assert.deepEqual([a.context!.attachments[0].name, a.context!.folders, a.agent, a.agentName], ['notes.txt', ['docs'], 'codex', 'Codex']);
+    assert.deepEqual((await call<ThreadQueue>(`${at}/queue/${c.id}/move`, { direction: 'up' })).body.messages.map(message => message.text), ['With a file', 'C', 'B']);
+    assert.equal((await call(`${at}/queue/${c.id}/move`, { direction: 'sideways' })).status, 400);
+    assert.equal((await call<ThreadQueue>(`${at}/queue/${c.id}/edit`, { text: 'C2', revision: c.revision })).body.messages[1].text, 'C2');
+    assert.equal((await call(`${at}/queue/${c.id}/edit`, { text: 'C3', revision: c.revision })).status, 409);
+    assert.equal((await call<ThreadQueue>(`${at}/queue/${b.id}/remove`, {})).body.messages.length, 2);
+    assert.equal((await call(`${at}/queue/${b.id}/remove`, {})).status, 409);
+
+    await call(`${at}/stop`, {});
+    assert.equal((await call<ThreadDetail>(at)).body.queue.paused?.why, 'stopped');
+    const resumed = await call<ThreadQueue>(`${at}/queue/resume`, {});
+    assert.deepEqual(resumed.body.messages.map(message => message.text), ['C2']);
+    const detail = (await call<ThreadDetail>(at)).body;
+    assert.equal(detail.turnsList[1].request, 'With a file', 'the page shows the person\'s own words');
+    assert.equal(detail.turnsList[1].context!.attachments[0].name, 'notes.txt');
+    assert.equal(fs.readFileSync(path.join(detail.worktree, '.acp/local/attachments', `${file.id}-notes.txt`), 'utf8'), 'hi');
+  });
+});
+
+test('a message put back leaves nothing behind for the turn that takes its number', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Look at the docs', { context: { folders: ['docs'] } });
+  await runTurn(p.where, id, { run: p.run });
+  await startQueued(p.where, { ...p.deps, startWorker: () => undefined });
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  await sendFollowUp(p.where, id, 'Something else', p.deps);
+  await withApp(p, async call => {
+    const [, turn] = (await call<ThreadDetail>(`/threads/${id}`)).body.turnsList;
+    assert.equal(turn.request, 'Something else');
+    assert.equal(turn.context, null);
+  });
+});
+
+test('the live stream carries the queue, so every open page shows the same one', async () => {
+  const p = setup();
+  await withApp(p, async (call, base) => {
+    const { body: thread } = await call<ThreadSummary>('/threads', { agent: 'codex', request: 'First' });
+    const response = await fetch(`${base}/threads/${thread.id}/events`, { signal: AbortSignal.timeout(5000) });
+    const reader = response.body!.getReader();
+    let text = '';
+    const queues: string[][] = [];
+    let sent = false;
+    while (!queues.some(queue => queue.length === 1)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+      const blocks = text.split('\n\n');
+      text = blocks.pop()!;
+      for (const block of blocks) {
+        const data = block.split('\n').find(line => line.startsWith('data: '))?.slice(6);
+        const message = data ? JSON.parse(data) as StreamMessage : undefined;
+        if (message?.type === 'thread') queues.push(message.queue.messages.map(item => item.text));
+      }
+      if (!sent) { sent = true; await call(`/threads/${thread.id}/messages`, { text: 'Second', queue: true }); }
+    }
+    await reader.cancel().catch(() => {});
+    assert.deepEqual(queues.at(-1), ['Second']);
+  });
+});
+
+test('the review says how many queued messages a decision leaves unsent', async () => {
+  const p = setup();
+  p.agent.edit = cwd => fs.writeFileSync(path.join(cwd, 'README.md'), 'hello\nworld\n');
+  await withApp(p, async call => {
+    const { body: thread } = await call<ThreadSummary>('/threads', { agent: 'codex', request: 'First', mode: 'edit' });
+    await call(`/threads/${thread.id}/messages`, { text: 'Second', queue: true });
+    await runTurn(p.where, thread.id, { run: p.run });
+    const { body: review } = await call<Review>(`/threads/${thread.id}/review`);
+    assert.equal(review.queued, 1);
+    const decided = await call<Review>(`/threads/${thread.id}/decision`, { verdict: 'approved', revision: review.changes.revision });
+    assert.equal(decided.status, 200);
+    await startQueued(p.where, p.deps);
+    const detail = (await call<ThreadDetail>(`/threads/${thread.id}`)).body;
+    assert.equal(detail.turns, 1);
+    assert.deepEqual(detail.queue.messages.map(message => message.text), ['Second'], 'the text can still be copied');
+    assert.equal((await call(`/threads/${thread.id}/queue/resume`, {})).status, 409);
+  });
+});
+
+test('a queued turn that ran whole while an approval was being prepared refuses that approval', async () => {
+  const p = setup();
+  p.agent.edit = cwd => fs.writeFileSync(path.join(cwd, 'README.md'), 'hello\nworld\n');
+  let looks = -1;
+  // Asked once per look at the session. The approval has read the changes by its second look.
+  p.deps.restartedAt = () => {
+    if (looks >= 0 && ++looks === 2) {
+      const store = new SessionStore(p.where.dataDir);
+      const [session] = store.list();
+      store.openTurn(session.id, 'Second', 3);
+      fs.writeFileSync(path.join(session.worktree, 'README.md'), 'hello\nlater\n');
+      store.needsYou(session.id, 'ended', 2);
+      store.close();
+    }
+    return 0;
+  };
+  await withApp(p, async call => {
+    const { body: thread } = await call<ThreadSummary>('/threads', { agent: 'codex', request: 'First', mode: 'edit' });
+    await runTurn(p.where, thread.id, { run: p.run });
+    const { body: review } = await call<Review>(`/threads/${thread.id}/review`);
+    looks = 0;
+    const decided = await call<{ error: string }>(`/threads/${thread.id}/decision`, { verdict: 'approved', revision: review.changes.revision });
+    looks = -1;
+    assert.equal(decided.status, 409);
+    assert.match(decided.body.error, /Review its new changes/);
+    assert.equal(fs.readFileSync(path.join(p.root, 'README.md'), 'utf8'), 'hello\n', 'nothing was written');
+    assert.equal((await call<Review>(`/threads/${thread.id}/review`)).body.decision, null);
+  });
+});
+
+// ---- What a page keeps ----
+
+test('every change to a queue raises its version, and a page keeps the newer of two', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  const versions = [readQueue(p.where, id).version];
+  const seen = () => versions.push(readQueue(p.where, id).version);
+  await send(p, id, 'A'); seen();
+  await send(p, id, 'B'); seen();
+  const [a, b] = readQueue(p.where, id).messages;
+  await editQueued(p.where, id, a.id, { text: 'A2', revision: a.revision }); seen();
+  await moveQueued(p.where, id, b.id, 'up'); seen();
+  await removeQueued(p.where, id, b.id); seen();
+  await stopSession(p.where, id, p.deps); seen();
+  await resumeQueue(p.where, id, p.deps); seen();
+  assert.deepEqual(versions, [...new Set(versions)].sort((x, y) => x - y));
+
+  const older = { version: 3, messages: [], paused: null };
+  const newer = { version: 4, messages: [], paused: null };
+  assert.equal(newerQueue(newer, older), newer, 'a late answer does not replace what the stream brought');
+  assert.equal(newerQueue(older, newer), newer);
+});
+
+test('a saved edit closes only the draft it was given', () => {
+  const sent = { id: 'q-1', revision: 1, text: 'Mine' };
+  const queue = { version: 2, paused: null, messages: [{ id: 'q-1', revision: 2, text: 'Mine', context: null, agent: 'codex', agentName: 'Codex', addedAt: '' }] };
+  assert.equal(savedDraft(sent, sent, queue), null);
+  assert.deepEqual(savedDraft({ ...sent, text: 'Mine and more' }, sent, queue), { id: 'q-1', revision: 2, text: 'Mine and more' }, 'typed while saving: kept, on top of what was saved');
+  const other = { id: 'q-2', revision: 1, text: 'Other' };
+  assert.equal(savedDraft(other, sent, queue), other);
+});

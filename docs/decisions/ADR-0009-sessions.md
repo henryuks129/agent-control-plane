@@ -103,15 +103,16 @@ The worker runs the agent, appends readable output to
 
 At most **3** sessions per computer may be `working` at the same time; set
 `ACP_SESSION_LIMIT` to change it. A new turn beyond the limit is refused with
-the list of busy sessions, not queued.
+the list of busy sessions, not queued, unless it already waits in a session's
+queue (§9): a queued message waits for a free slot.
 
 Why 3: every session spends the same plan the person already pays for, and
 Codex and Claude plans share one rate limit across all their conversations,
 so many parallel turns mostly reach the limit sooner. Each agent process also
 holds several hundred MB of memory. Above all, every session ends in a branch
 the person must review; three is about what one person can follow at once.
-Refusing rather than queueing keeps the behaviour predictable: nothing starts
-later without the person seeing it start.
+Refusing keeps the behaviour predictable: nothing starts later that the
+person did not line up themselves.
 
 ### 6. The checkpoint
 
@@ -159,6 +160,81 @@ routes start or stop agents, so they accept only `application/json` and refuse
 a request whose `Origin` is not the server itself: a web page in the person's
 browser cannot start an agent on their computer.
 
+### 9. A visible queue per session
+
+A message sent while the agent works can wait its turn. The person sees what
+waits, in order, above the message box, and can edit, remove or move each
+message until it starts. When a turn finishes well, the next message starts
+as a normal follow-up, one at a time.
+
+**Why this changes the earlier decision.** Queueing was first rejected
+because work could start while nobody is watching. That holds for a hidden
+queue that starts whatever was refused. It does not hold here:
+
+- the person wrote each message for this session and put it in this order;
+- the whole queue is on the page and in `acp sessions <name>`;
+- anything unexpected pauses it, with the reason, until the person resumes it.
+
+**What pauses it.** A turn that fails or loses its worker, a Stop, a restart
+of the server or the computer, and a message that could not be started (its
+agent is signed out, a file it names has gone). The pause is written in the
+same transaction that ends the turn, so nothing can start in between. A
+message sent while the queue is paused and the agent is idle starts at once
+and leaves the queue paused.
+
+**After a restart.** Each message records when the person last agreed to it:
+when they added it, or pressed Resume. A queue holding a message agreed to
+before the restart is paused by the first command, request or worker that
+looks at the sessions, before it can start anything. Only that time counts: a
+turn run since, or an edit, is not a Resume.
+
+**Stop.** Stop cancels the turn that is open. If that turn came from the queue
+and its worker had not yet taken it, the message is cancelled with it: it
+stays in the thread as a stopped turn, where it can be read and sent again.
+Resume carries on with the messages after it.
+
+**Never lost, never sent twice.** One transaction marks the message as
+starting and opens its turn, so of several processes trying at once only one
+succeeds. The message leaves the queue only when the turn's worker takes the
+turn over, before it starts the agent. A turn that ends without that, other
+than by a Stop, never reached the agent: it is taken back and its message
+returns to its place, paused. The next turn then gets the same number, so each
+opening of a turn has an identity of its own, which its worker must show to
+take the turn: a worker left from the earlier opening can neither take the
+message nor run the words it had read. If the worker is lost after that point ACP cannot know what the agent
+read, so the turn stays in the session as needing the person and is not sent
+again.
+
+**Who starts the next message.** The worker, after its own turn, so a queue
+moves on with the app closed, as a turn does. The server also looks every two
+seconds, for a slot freed by a stop or a lost worker. When several sessions
+wait for a slot, the one idle longest goes first.
+
+**Approval.** A turn is opened only if the session has no decision, checked
+under the same lock an approval is recorded with. So an approval and a queued
+message can never both start. An approval is also refused when a turn has
+opened since its changes were read, even one that has already ended. Messages still queued when the thread closes
+are not run; the review says so before the person decides, and their text
+stays in the thread to copy.
+
+**In the terminal.** `acp send <session>` still refuses a busy session, so
+scripts keep their meaning. `acp send <session> --queue "<message>"` waits
+instead, `acp send <session> --resume` starts a paused queue again, and
+`acp sessions <session>` lists what waits. `acp follow` stays until the queue
+is done or paused. Editing and moving messages is done in the app.
+
+**Storage.** `session_queue` holds the messages, `session_queue_pauses` the
+reason a queue is paused, and `session_queue_versions` a count of its changes,
+so a page can tell which of two answers is newer. Of what was added to a
+message with +, only the checked names are kept; they are checked again when
+it starts.
+
+**Going back to an older version.** An ACP from before the queue neither shows
+nor starts queued messages; they are there again after the next upgrade. If it
+ended a turn that was opened for a queued message, the message comes back
+paused, with a note to check whether it ran. A turn it finished or stopped is
+not sent again.
+
 ## Consequences
 
 - Several agents can work in one project at once, each on its own branch,
@@ -184,8 +260,11 @@ browser cannot start an agent on their computer.
 - **One long-running ACP daemon that owns all sessions.** Rejected for now: a
   daemon must be started, watched and upgraded. A worker process per turn
   needs nothing running between turns, and the database is the shared state.
-- **Queue turns beyond the limit.** Rejected for now: a queued turn would
-  start while nobody is watching; refusing is clearer. Can be added later.
+- **Queue new sessions beyond the limit.** Rejected: a refused session would
+  start later, out of sight. Messages in a session's own visible queue are
+  different (§9).
+- **Let only the server start queued messages.** Rejected: a queue made in the
+  terminal would never move without the app open.
 - **Put sessions in the existing `tasks` table.** Rejected: tasks belong to
   the older task engine with its plan graph; a session has a different shape
   and lifecycle.

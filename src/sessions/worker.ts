@@ -152,12 +152,13 @@ async function settled(deps: TurnDeps, agent?: number): Promise<boolean> {
   }
 }
 
-export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps, expectedTurn?: number): Promise<void> {
+export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps, expectedTurn?: number, expectedLaunch?: string): Promise<void> {
   const store = new SessionStore(where.dataDir);
   try {
     const session = store.get(sessionId);
     // Stopped before the worker got going: the agent is not started at all.
     if (!session || session.status !== 'working' || (expectedTurn !== undefined && session.turns !== expectedTurn)) return;
+    if (expectedLaunch !== undefined && session.launch !== expectedLaunch) return;
     const turns = store.turns(sessionId);
     const turn = turns.at(-1)!;
     if (turn.endedAt) return;
@@ -166,7 +167,7 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     if (session.stopping === turn.n) { store.stop(sessionId, turn.n); return; }
     // Recorded as this turn's worker before anything else, so the turn is not
     // released as one whose launcher died. Refused when it was released.
-    if (!store.adopt(sessionId, turn.n, process.pid)) return;
+    if (!store.adopt(sessionId, turn.n, process.pid, session.launch)) return;
     const log = outputFile(where.dataDir, sessionId);
     let emit: ReturnType<typeof eventWriter> | undefined;
 
