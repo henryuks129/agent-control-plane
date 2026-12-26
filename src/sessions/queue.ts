@@ -135,9 +135,11 @@ const isLocked = (error: unknown) => (error as { errcode?: number }).errcode ===
  * until the limit is reached. Each thread starts at most one: its next one
  * waits for that turn. Safe to call at any time and from several processes.
  */
-export async function startQueued(where: Where, deps: SessionDeps): Promise<void> {
+export async function startQueued(where: Where, deps: SessionDeps, stopping: () => boolean = () => false): Promise<void> {
   const tries = new Map<string, number>();
   for (;;) {
+    // A server that is stopping starts nothing more; what waits is paused at the next start (reconcile).
+    if (stopping()) return;
     const next = withStore(where, store => {
       reconcile(store, deps);
       const session = store.startable().find(candidate => (tries.get(candidate.id) ?? 0) < MAX_TRIES);
@@ -172,11 +174,12 @@ export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000): ()
   const used = () => fs.existsSync(path.join(where.dataDir, 'acp.sqlite'));
   if (used()) try { withStore(where, store => reconcile(store, deps)); } catch { /* Tried again at the next look. */ }
   let busy = false;
+  let stopped = false;
   const timer = setInterval(() => {
-    if (busy || !used()) return;
+    if (busy || stopped || !used()) return;
     busy = true;
-    startQueued(where, deps).catch(() => { /* Tried again at the next look. */ }).finally(() => { busy = false; });
+    startQueued(where, deps, () => stopped).catch(() => { /* Tried again at the next look. */ }).finally(() => { busy = false; });
   }, everyMs);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => { stopped = true; clearInterval(timer); };
 }

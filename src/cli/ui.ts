@@ -77,7 +77,11 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
     // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
     startedAt = Date.now();
     const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };
-    server.on('close', watchQueues(where, sessionDeps(where)));
+    const stopWatching = watchQueues(where, sessionDeps(where));
+    // Stopped when the close is asked for, not when it ends: an open event stream
+    // keeps the server up, and nothing queued may start while it shuts down.
+    const close = server.close.bind(server);
+    server.close = (done?: (error?: Error) => void) => { stopWatching(); return close(done); };
   });
   return server;
 }
