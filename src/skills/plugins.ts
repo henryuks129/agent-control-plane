@@ -400,18 +400,24 @@ function pluginStillHas(hook: HookRecord): boolean {
 const shellQuote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
 /**
- * Takes out of `hooks` every entry `drop` picks, then any group or event
- * left empty. Says whether anything went.
+ * Takes out of `hooks` every entry `drop` picks. A group, or an event, that
+ * this leaves empty goes too; everything else, empty groups and events the
+ * person had included, stays exactly as it was. Says whether anything went.
  */
 function dropEntries(hooks: Record<string, unknown>, drop: (event: string, group: Record<string, unknown>, entry: unknown) => boolean): boolean {
   let removed = false;
   for (const event of Object.keys(hooks)) {
-    if (!Array.isArray(hooks[event])) continue;
-    const kept = (hooks[event] as unknown[]).map(group => {
-      if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(entry => drop(event, group, entry))) return group;
-      removed = true;
-      return { ...group, hooks: group.hooks.filter(entry => !drop(event, group, entry)) };
-    }).filter(group => !isObject(group) || !Array.isArray(group.hooks) || group.hooks.length > 0);
+    const groups = hooks[event];
+    if (!Array.isArray(groups)) continue;
+    let changed = false;
+    const kept = groups.flatMap(group => {
+      if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(entry => drop(event, group, entry))) return [group];
+      changed = true;
+      const left = group.hooks.filter(entry => !drop(event, group, entry));
+      return left.length ? [{ ...group, hooks: left }] : [];
+    });
+    if (!changed) continue;
+    removed = true;
     if (kept.length) hooks[event] = kept;
     else delete hooks[event];
   }
@@ -419,6 +425,9 @@ function dropEntries(hooks: Record<string, unknown>, drop: (event: string, group
 }
 
 const markedFor = (name: string) => (entry: unknown) => isObject(entry) && typeof entry.command === 'string' && entry.command.startsWith(`: acp-hook ${name}; `);
+
+/** Whether `entry` runs exactly `command`; an entry with no command, such as a prompt hook, never does. */
+const runs = (entry: unknown, command: string | undefined) => command !== undefined && isObject(entry) && entry.command === command;
 
 export function enableHook(root: string, pick: string): HookResult {
   const { record, problem: unreadable } = readPluginRecord(root);
@@ -508,8 +517,7 @@ export function disableHook(root: string, pick: string): HookResult {
   // where the plugin no longer puts it, or run an older command. Entries
   // the person added carry no marker and stay.
   const marked = markedFor(name);
-  const removed = dropEntries(hooks, (_event, _group, entry) => marked(entry)
-    || (isObject(entry) && entry.command === hook.enabledCommand));
+  const removed = dropEntries(hooks, (_event, _group, entry) => marked(entry) || runs(entry, hook.enabledCommand));
   if (!hook.enabled && !removed) return { ok: true, message: `${name} is already off.` };
   if (Object.keys(hooks).length) settings.hooks = hooks;
   else delete settings.hooks;

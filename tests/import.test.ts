@@ -2331,7 +2331,7 @@ function acpHookEntries(root: string): string[] {
   if (!fs.existsSync(file)) return [];
   const hooks = JSON.parse(fs.readFileSync(file, 'utf8')).hooks ?? {};
   return Object.values(hooks).flatMap(groups => (groups as { hooks: { command: string }[] }[])
-    .flatMap(group => group.hooks.map(entry => entry.command).filter(command => command.startsWith(': acp-hook '))));
+    .flatMap(group => group.hooks.map(entry => entry.command).filter(command => typeof command === 'string' && command.startsWith(': acp-hook '))));
 }
 
 function changePreToolUse(home: string, matcher: string, command = 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh" pre') {
@@ -2484,4 +2484,54 @@ test("the rule that keeps a copy ignored is found in the project's own repositor
     if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
   }
   assert.match(report.notes.join('\n'), /review-helper: Git still ignores it.*info[\\/]exclude/);
+});
+
+// ---- Read-only review of 0b260f5 ----
+
+const ownSettings = () => ({
+  theme: 'dark',
+  hooks: {
+    Stop: [{ hooks: [{ type: 'prompt', prompt: 'Finished?' }] }, { matcher: 'none', hooks: [] }],
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'prompt', prompt: 'Safe?' }], note: 'mine' }],
+    Notification: [],
+  },
+});
+
+for (const [state, prepare] of [
+  ['off', (home: string, root: string) => {
+    importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  }],
+  ['on', (home: string, root: string) => {
+    importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+    assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  }],
+  ['left over from an interrupted change', (home: string, root: string) => {
+    leftOnWithoutRecord(home, root);
+    importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  }],
+] as const) {
+  test(`turning off a hook that is ${state} leaves the person's own settings exactly as they were`, () => {
+    const { home, root } = fixture();
+    write(path.join(root, '.claude/settings.local.json'), JSON.stringify(ownSettings(), null, 2));
+    prepare(home, root);
+    assert.equal(disableHook(root, 'helper-PreToolUse-1').ok, true);
+    const after = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
+    assert.deepEqual(after, ownSettings());
+    assert.deepEqual(Object.keys(after.hooks), Object.keys(ownSettings().hooks));
+  });
+}
+
+test("turning a hook on again over an old entry leaves the person's own settings as they were", () => {
+  const { home, root } = fixture();
+  write(path.join(root, '.claude/settings.local.json'), JSON.stringify(ownSettings(), null, 2));
+  leftOnWithoutRecord(home, root);
+  changePreToolUse(home, 'Edit');
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  const after = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
+  const own = ownSettings();
+  assert.deepEqual(after.hooks.Stop, own.hooks.Stop);
+  assert.deepEqual(after.hooks.Notification, []);
+  assert.deepEqual(after.hooks.PreToolUse.slice(0, 1), own.hooks.PreToolUse);
+  assert.equal(acpHookEntries(root).length, 1);
 });
