@@ -1,8 +1,10 @@
-// How each agent starts a conversation, continues it, and reports what it did.
+// How Claude Code and Codex, which print what they do as JSON lines, start a
+// conversation, continue it, and report. Agents that speak the Agent Client
+// Protocol need nothing here; adapters.ts says which is which.
 //
 // Each flag here was checked against the tool's own `--help` (Claude Code
-// 2.1.190, Codex 0.160.0, OpenCode 1.19.6), and for Codex and OpenCode by a
-// real two-turn conversation that recalled a word from the first turn.
+// 2.1.190, Codex 0.160.0), and for Codex by a real two-turn conversation that
+// recalled a word from the first turn.
 //
 // Kept beside the registry rather than in it while other work changes the
 // registry; see ADR-0009 "Consequences". The permission flags still come
@@ -23,8 +25,8 @@ export interface TurnArgs {
 
 /**
  * Claude Code accepts a conversation ID chosen by the caller, so ACP knows it
- * before the agent starts. Codex and OpenCode choose their own, and report it
- * in their first event.
+ * before the agent starts. Codex chooses its own, and reports it in its first
+ * event.
  */
 export function newAgentSessionId(agent: AgentId): string | undefined {
   return agent === 'claude' ? randomUUID() : undefined;
@@ -53,8 +55,7 @@ export function sessionTurnArgs(agent: AgentId, turn: TurnArgs): string[] {
     const sandbox = turn.mode === 'edit' ? 'workspace-write' : 'read-only';
     return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
   }
-  // OpenCode
-  return [...base, '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];
+  throw new Error(`${definition.name} does not report a conversation as lines`);
 }
 
 export interface AgentLine {
@@ -168,13 +169,5 @@ export function readAgentLine(agent: AgentId, line: string): AgentLine {
     return {};
   }
 
-  // OpenCode
-  const result: AgentLine = typeof event.sessionID === 'string' ? { sessionId: event.sessionID } : {};
-  if (event.type === 'text' && typeof event.part?.text === 'string') return { ...result, text: event.part.text, kind: 'message' };
-  if (event.type === 'tool_use' && typeof event.part?.tool === 'string') return { ...result, text: `[${event.part.tool}]`, kind: 'action' };
-  if (event.type === 'error') {
-    const message = event.error?.data?.message ?? event.error?.name;
-    if (typeof message === 'string') return { ...result, text: `error: ${message}`, kind: 'error' };
-  }
-  return result;
+  return {};
 }

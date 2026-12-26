@@ -176,6 +176,14 @@ Sessions (`acp new`) work with Claude Code, Codex and OpenCode, whose
 conversations ACP can follow from one turn to the next. Use `acp run` for
 the other agents.
 
+In a session ACP talks to OpenCode through the Agent Client Protocol, an open
+standard for driving coding agents (`opencode acp`). It selects OpenCode's
+`plan` or `build` agent before sending the request, and sends nothing if that
+does not take effect. When OpenCode asks before using a tool, ACP allows
+reading, and with `--edit` changing files, inside the session's worktree. It
+refuses commands and everything outside the worktree. What OpenCode does
+without asking follows your own OpenCode settings.
+
 ## Not built yet
 
 - Threads with several tasks, live progress in a web app, and approving
