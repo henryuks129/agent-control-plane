@@ -33,7 +33,6 @@
 - configurable storage backends
 
 ## v0.6 — Remote control plane
-- Oracle deployment profile
 - object storage adapter
 - worker queue
 - authentication and multi-user tenancy

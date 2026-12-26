@@ -1,5 +1,9 @@
 # ACP v0.6 — Remote Control Plane
 
+> **No longer followed for hosting.** The Oracle Cloud (OCI) deployment profile
+> and its check were removed; acp is hosted on a plain virtual server. The OCI
+> parts below are kept only as a record of the earlier plan.
+
 ## Goal
 
 Evolve ACP from a trusted single-developer local control plane into a remotely

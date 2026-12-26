@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit reviews every pull request into dev or main. Its review is advice:
+# it never approves, never requests changes, and its status is not a required
+# check, so it cannot block a merge. The required CI checks are the gate
+# (CONTRIBUTING.md, "Who merges").
+language: en-US
+tone_instructions: >-
+  Plain, short sentences. Label every finding Evidence (a failing test, a quoted
+  line, a rule broken) or Opinion (your judgment), and never present opinion as fact.
+
+reviews:
+  profile: chill
+  # Comment only: CodeRabbit never approves a pull request.
+  auto_approvals:
+    enabled: false
+  high_level_summary: true
+  review_status: true
+  # The status is informational. It is not in the rulesets' required checks,
+  # and it is never set to failure.
+  commit_status: true
+  fail_commit_status: false
+  collapse_walkthrough: true
+  poem: false
+  sequence_diagrams: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # Regexes for branches other than the default. dev is the default branch
+    # and is always reviewed; main adds release pull requests (dev into main).
+    base_branches:
+      - '^main$'
+  path_filters:
+    - '!dist/**'
+    - '!node_modules/**'
+    - '!package-lock.json'
+  path_instructions:
+    - path: '**'
+      instructions: |
+        Read AGENTS.md first, then any file in .acp/rules/ whose "applies to"
+        paths match the changed file; the narrower path wins. Review against
+        those rules and .acp/knowledge.md.
+        Report each finding under one of two labels:
+        - Evidence: something you can point to (a line, a failing case, a
+          broken rule with its file and line). Say how to reproduce it.
+        - Opinion: style, naming, design preference. Say it is optional.
+        Never claim a test fails or a check breaks unless you show why.
+        Flag secrets, tokens or keys anywhere in the diff as Evidence.
+    - path: '.github/workflows/**'
+      instructions: |
+        Every action must be pinned to a full commit SHA with the version in a
+        comment. Jobs get write permissions only where they need them.
+        pull_request_target workflows must never check out or run code from
+        the pull request.
+    - path: 'tests/**'
+      instructions: |
+        Tests use node:test and node:assert. A bug fix needs a test that fails
+        without the fix.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - .acp/knowledge.md
+      - .acp/rules/**
+
+chat:
+  auto_reply: true
