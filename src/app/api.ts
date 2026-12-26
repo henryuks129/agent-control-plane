@@ -59,7 +59,7 @@ import { ContextError, contextBlock, insideReally, placeContext, prepareTurnCont
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
 import { loadMcp, loadRecord } from '../skills/import.js';
-import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
+import { holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
@@ -237,6 +237,9 @@ interface Shared {
 }
 
 /** The routes of one project: `where.root` is that project's folder. */
+/** Names for a check's detail: the first ten, then how many more. */
+const listed = (names: string[]) => names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', ');
+
 function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   const { statuses, trusted } = shared;
   const chatWhere = { root: where.root, dataDir: where.dataDir };
@@ -331,7 +334,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const { changes, patch, gitlinks } = snapshot;
     const decision = withDecisions(where.dataDir, store => store.get(session.id));
     const overlap = await projectEditsIn(session.project, touchedPaths(changes.files));
-    const secrets = patch.length ? findSecrets(addedLines(patch.toString('utf8'))) : [];
+    // Read from the files' real contents, so no attribute or diff setting can hide a secret.
+    const secrets = patch.length ? findSecrets(snapshot.scan.text) : [];
+    const notChecked = patch.length ? snapshot.scan.notChecked : [];
     const applies = patch.length && !decision ? await checkApplies(session.project, patch, snapshot.before) : null;
 
     const checks: Evidence['checks'] = [];
@@ -342,7 +347,10 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       ? { name: 'Changes', state: 'passed', detail: `${plural(changes.files.length, 'file')} · +${changes.added} −${changes.removed}` }
       : { name: 'Changes', state: changes.available ? 'failed' : 'unknown', detail: changes.available ? 'Nothing changed in the worktree' : 'The worktree is gone' });
     if (patch.length) {
-      checks.push(secrets.length ? { name: 'Secret scan', state: 'failed', detail: `Found in added lines: ${secrets.join(', ')}` } : { name: 'Secret scan', state: 'passed', detail: 'No secrets in added lines' });
+      checks.push(secrets.length ? { name: 'Secret scan', state: 'failed', detail: `Found in added lines: ${secrets.join(', ')}` }
+        : notChecked.length ? { name: 'Secret scan', state: 'unknown', detail: `No secrets in added text. Not checked, because they are binary: ${listed(notChecked)}` }
+        : { name: 'Secret scan', state: 'passed', detail: 'No secrets in added lines' });
+      if (snapshot.ignored.length) checks.push({ name: 'Left out', state: 'unknown', detail: `Not part of this change, because .gitignore covers them: ${listed(snapshot.ignored)}` });
       if (gitlinks.length) checks.push({ name: 'Submodules', state: 'failed', detail: `Moves the submodule pointer of ${gitlinks.join(', ')}` });
       if (!decision) {
         checks.push(overlap.length ? { name: 'Applies to your project', state: 'failed', detail: `You have your own edits in ${overlap.join(', ')}` }

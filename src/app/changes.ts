@@ -108,11 +108,15 @@ export interface FullChange {
   result: Expected[];
   /** The complete preimage every touched path must still match before approval. */
   before: Expected[];
+  /** What the secret scan reads: the lines the change adds, from the files' real contents. */
+  scan: { text: string; notChecked: string[] };
+  /** New files .gitignore keeps out of the change (an ignored folder is one entry). */
+  ignored: string[];
 }
 
 export async function readChanges(worktree: string, base: string, branch: string): Promise<FullChange> {
   const empty: Changes = { revision: null, base, branch, files: [], added: 0, removed: 0, diff: '', truncated: false, available: false };
-  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [], before: [] };
+  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [], before: [], scan: { text: '', notChecked: [] }, ignored: [] };
 
   const index = path.resolve(worktree, (await git(worktree, ['rev-parse', '--git-path', 'index'])).trim());
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-index-'));
@@ -126,18 +130,42 @@ export async function readChanges(worktree: string, base: string, branch: string
     // Private inputs remain private even if the agent force-staged them.
     const paths = ['--', '.', ':(exclude).acp/local/**'];
     // --ignore-submodules=none: a person's diff.ignoreSubmodules must not hide a moved pointer from the submodule check.
-    const args = (extra: string[]) => ['diff', '--cached', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', ...extra, base, ...paths];
-    const diff = (extra: string[]) => git(worktree, args(extra), env);
-    const metadata = async (extra: string[]) => utf8Paths(await gitBytes(worktree, args(extra), env));
-    const [numstat, names, raw, fullDiff, patch] = await Promise.all([
+    // --no-ext-diff, --no-textconv: what the review shows is the change itself, never what a configured tool prints.
+    const args = (extra: string[], specs = paths) => ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', ...extra, base, ...specs];
+    const diff = (extra: string[], specs = paths) => git(worktree, args(extra, specs), env);
+    const metadata = async (extra: string[], specs = paths) => utf8Paths(await gitBytes(worktree, args(extra, specs), env));
+    const [numstat, names, raw, readable, patch, ignoredList] = await Promise.all([
       metadata(['--numstat', '-z']),
       metadata(['--name-status', '-z']),
       metadata(['--raw', '-z', '--no-abbrev']),
       diff([]),
-      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
+      gitBytes(worktree, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
+      gitBytes(worktree, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z', ...paths], env),
     ]);
     const statusOf = parseNameStatus(names);
-    const files: ChangedFile[] = parseNumstat(numstat).map(file => ({
+    const shape = parseRaw(raw);
+    const contents = await blobContents(worktree, [...shape.before, ...shape.result]);
+    const binaryAt = (file: string) => [...shape.before, ...shape.result].some(item => item.path === file && item.sha !== null && contents.get(item.sha)?.includes(0));
+    let counted = parseNumstat(numstat);
+    let fullDiff = readable;
+    // An attribute (-diff, binary) can make Git show text as "Binary files
+    // differ". Such files are shown and counted as the text they are; only a
+    // file whose contents are binary is shown as binary.
+    const forced = counted.filter(file => file.binary && !binaryAt(file.path) && !binaryAt(statusOf.get(file.path)?.from ?? file.path));
+    if (forced.length) {
+      const names = forced.flatMap(file => [file.path, statusOf.get(file.path)?.from ?? null]).filter((name): name is string => name !== null);
+      const only = ['--', ...names.map(name => `:(literal)${name}`)];
+      const rest = [...paths, ...names.map(name => `:(exclude,literal)${name}`)];
+      const [textDiff, restDiff] = await Promise.all([diff(['--text'], only), diff([], rest)]);
+      // --numstat keeps such a file binary even with --text, so each is counted from its own text diff.
+      const recount = await Promise.all(forced.map(async file => {
+        const specs = ['--', ...[file.path, statusOf.get(file.path)?.from].filter((name): name is string => Boolean(name)).map(name => `:(literal)${name}`)];
+        return { ...file, ...countLines(await diff(['--text'], specs)), binary: false };
+      }));
+      counted = counted.map(file => recount.find(item => item.path === file.path) ?? file);
+      fullDiff = restDiff + textDiff;
+    }
+    const files: ChangedFile[] = counted.map(file => ({
       ...file,
       status: statusOf.get(file.path)?.status ?? 'modified',
       previousPath: statusOf.get(file.path)?.from ?? null,
@@ -157,27 +185,62 @@ export async function readChanges(worktree: string, base: string, branch: string
       },
       patch,
       fullDiff,
-      ...parseRaw(raw),
+      ...shape,
+      scan: addedText(shape, contents),
+      ignored: utf8Paths(ignoredList).split('\0').filter(Boolean),
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 
-/**
- * Only the lines the change adds, which is where a new secret would be.
- * Read hunk by hunk: inside a hunk every "+" line is added content, even one
- * that starts "+++"; outside a hunk such a line is a file header.
- */
-export function addedLines(patch: string): string {
-  const added: string[] = [];
+/** Lines a unified diff adds and removes, counted inside its hunks. */
+function countLines(text: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
   let inHunk = false;
-  for (const line of patch.split('\n')) {
-    if (line.startsWith('diff --git ') || line === 'GIT binary patch') { inHunk = false; continue; }
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
     if (line.startsWith('@@')) { inHunk = true; continue; }
-    if (inHunk && line.startsWith('+')) added.push(line.slice(1));
+    if (!inHunk) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
   }
-  return added.join('\n');
+  return { added, removed };
+}
+
+/** The contents of these blobs, read as Git stores them, whatever attributes or diff settings say. */
+async function blobContents(worktree: string, items: Expected[]): Promise<Map<string, Buffer>> {
+  const out = new Map<string, Buffer>();
+  for (const item of items) {
+    if (item.sha === null || item.mode === '160000' || out.has(item.sha)) continue;
+    out.set(item.sha, await gitBytes(worktree, ['cat-file', 'blob', item.sha]));
+  }
+  return out;
+}
+
+/**
+ * The lines each changed file gains, from its real contents before and
+ * after. A file with a NUL byte is binary: it is listed as not checked,
+ * never read as clean.
+ */
+function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>): { text: string; notChecked: string[] } {
+  const added: string[] = [];
+  const notChecked: string[] = [];
+  for (const item of shape.result) {
+    if (item.sha === null || item.mode === '160000') continue;
+    const after = contents.get(item.sha)!;
+    if (after.includes(0)) { notChecked.push(item.path); continue; }
+    const was = shape.before.find(entry => entry.path === item.path);
+    const old = was?.sha ? contents.get(was.sha) : undefined;
+    const seen = new Map<string, number>();
+    if (old && !old.includes(0)) for (const line of old.toString('utf8').split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);
+    for (const line of after.toString('utf8').split('\n')) {
+      const count = seen.get(line) ?? 0;
+      if (count) seen.set(line, count - 1); else added.push(line);
+    }
+  }
+  return { text: added.join('\n'), notChecked };
 }
 
 /** The paths a change touches: each file, and the old name of each rename. */

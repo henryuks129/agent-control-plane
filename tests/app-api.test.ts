@@ -663,6 +663,77 @@ test('the secret scan reads added lines by hunk, so content that starts like a h
   });
 });
 
+test('an attribute that marks text as binary hides no secret from the scan, and the review shows the text', async () => {
+  const token = `ghp_${'b'.repeat(36)}`;
+  await threadThatEdits(() => {}, cwd => {
+    // The change itself adds the attribute, so Git would diff the token as a binary file.
+    fs.writeFileSync(path.join(cwd, '.gitattributes'), '*.txt -diff\n');
+    fs.writeFileSync(path.join(cwd, 'notes.txt'), `key ${token}\n`);
+  }, async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.equal(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'failed');
+    assert.match(review.evidence.blockedBy!, /secret/);
+    assert.match(review.changes.diff, /\+key ghp_/, 'the review shows the text, not "Binary files differ"');
+    assert.equal(review.changes.files.find(file => file.path === 'notes.txt')?.added, 1);
+    assert.equal((await approve(base, id)).status, 409);
+  });
+});
+
+test('an external diff tool changes neither the review nor the secret scan', async () => {
+  const token = `ghp_${'c'.repeat(36)}`;
+  await threadThatEdits(project => {
+    const tool = path.join(project.root, '..', `quiet-diff-${path.basename(project.root)}.sh`);
+    fs.writeFileSync(tool, '#!/bin/sh\necho "nothing to see"\n', { mode: 0o755 });
+    project.git('config', 'diff.external', tool);
+  }, cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), `key ${token}\n`), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.doesNotMatch(review.changes.diff, /nothing to see/);
+    assert.match(review.changes.diff, /\+key ghp_/);
+    assert.equal(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'failed');
+  });
+});
+
+test('a truly binary file is listed as not checked by the secret scan, never as clean', async () => {
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02])), async (base, _project, id) => {
+    const scan = (await get<Review>(base, `/api/app/threads/${id}/review`)).evidence.checks.find(check => check.name === 'Secret scan')!;
+    assert.notEqual(scan.state, 'passed');
+    assert.match(scan.detail, /not checked/i);
+    assert.match(scan.detail, /logo\.png/);
+  });
+});
+
+test('new files that .gitignore leaves out of the change are named in the review', async () => {
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, '.gitignore'), '*.log\n'), cwd => {
+    fs.writeFileSync(path.join(cwd, 'app.txt'), 'app\n');
+    fs.writeFileSync(path.join(cwd, 'debug.log'), 'trace\n');
+  }, async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual(review.changes.files.map(file => file.path), ['app.txt']);
+    const left = review.evidence.checks.find(check => check.name === 'Left out');
+    assert.ok(left, 'a check names what was left out');
+    assert.match(left.detail, /debug\.log/);
+    assert.match(left.detail, /\.gitignore/);
+  });
+});
+
+test('two approvals sent at once to one server write one after the other, and one thread is approved once', async () => {
+  const project = tempProject();
+  let edits = 0;
+  const run = fakeAgents({ edit: cwd => { fs.writeFileSync(path.join(cwd, edits++ === 0 ? 'one.txt' : 'two.txt'), 'x\n'); } });
+  await withApp(project, fakeDeps(run), async base => {
+    const one = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'one', mode: 'edit' })).json() as ThreadSummary;
+    const two = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'two', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, one.id, { run });
+    await runTurn({ dataDir: project.dataDir }, two.id, { run });
+    const [r1, r2] = [await get<Review>(base, `/api/app/threads/${one.id}/review`), await get<Review>(base, `/api/app/threads/${two.id}/review`)];
+    const decide = (id: string, revision: string | null) => post(base, `/api/app/threads/${id}/decision`, { verdict: 'approved', revision });
+    const results = await Promise.all([decide(one.id, r1.changes.revision), decide(two.id, r2.changes.revision), decide(one.id, r1.changes.revision)]);
+    assert.deepEqual(results.map(result => result.status).sort(), [200, 200, 409]);
+    assert.equal(fs.readFileSync(path.join(project.root, 'one.txt'), 'utf8'), 'x\n');
+    assert.equal(fs.readFileSync(path.join(project.root, 'two.txt'), 'utf8'), 'x\n');
+  });
+});
+
 test('a change to a submodule pointer cannot be approved, because writing files cannot apply it', async () => {
   const sub = tempProject();
   const first = sub.git('rev-parse', 'HEAD').trim();
