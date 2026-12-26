@@ -17,7 +17,7 @@ import { promisify } from 'node:util';
 import { addIgnoreLine } from '../skills/files.js';
 import { lockGitRepository, LockBusy } from '../skills/import.js';
 import { attachSkills, availableSkills, CHOSEN_SCOPE, SkillNotAttached, skillFoldersOf, type DesignSkill } from '../design/skills.js';
-import { loadMcp } from '../skills/import.js';
+import { loadAllMcp } from '../skills/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
 
 const exec = promisify(execFile);
@@ -102,7 +102,7 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
   });
   const available = availableSkills(root);
   const skills = names(raw.skills, 'skills').map(name => available.find(skill => skill.name === name) ?? (() => { throw new ContextError(400, `No skill called "${name}"`); })());
-  const servers = loadMcp(root);
+  const servers = loadAllMcp(root);
   const mcp = names(raw.mcp, 'mcp').map(name => { if (!Object.hasOwn(servers, name)) throw new ContextError(400, `No MCP server called "${name}". Bring it in with acp import`); return name; });
   if (!attachments.length && !folders.length && !skills.length && !mcp.length) return null;
   return { attachments, folders, skills, mcp };

@@ -2,6 +2,7 @@
 //
 //   skills and commands  ->  .acp/skills/<name>/      (copied, or linked)
 //   MCP servers          ->  .acp/mcp.json            (names only, no secret values)
+//   a plugin's MCP servers, subagents and hooks -> this computer only (see plugins.ts)
 //   a record of both     ->  .acp/imported.json and a block in .acp/knowledge.md
 //
 // The project, not a per-user folder, is the destination because that is
@@ -14,7 +15,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findSecrets } from '../memory/agents-file.js';
-import { cleanServer, type CleanServer } from './mcp.js';
+import { serverForImport, type CleanServer } from './mcp.js';
+import { gitEnv } from './git.js';
+import { importPluginPart, loadPluginRecord, readPluginRecord } from './plugins.js';
 import { frontMatter, type FoundItem, type Scan } from './scan.js';
 import { addIgnoreLine, CREDENTIAL_FILE, IMPORT_RECORD, removeIgnoreLines } from './files.js';
 
@@ -69,6 +72,14 @@ export function loadRecord(root: string): Record {
 
 export function loadMcp(root: string): { [name: string]: CleanServer } {
   return readJson<{ servers?: { [name: string]: CleanServer } }>(path.join(root, MCP_FILE), {}).servers ?? {};
+}
+
+/**
+ * Every MCP server the project can use on this computer: the shared ones in
+ * `.acp/mcp.json`, and those imported from plugins installed here.
+ */
+export function loadAllMcp(root: string): { [name: string]: CleanServer } {
+  return { ...loadPluginRecord(root).servers, ...loadMcp(root) };
 }
 
 // `skipped` and `links` collect what a copy leaves out, so link mode, which
@@ -195,7 +206,7 @@ interface GitDirs { own: string; common: string; exclude: string }
 function gitDirs(root: string): GitDirs | null {
   let out: string;
   try {
-    out = execFileSync('git', ['rev-parse', '--git-dir', '--git-common-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    out = execFileSync('git', ['rev-parse', '--git-dir', '--git-common-dir'], { cwd: root, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: unknown };
     if (failure.code === 'ENOENT' || /not a git repository/i.test(String(failure.stderr ?? ''))) return null;
@@ -269,7 +280,7 @@ function ownedElsewhere(git: GitDirs, name: string, line: string): boolean {
  */
 function gitIgnores(root: string, file: string): boolean {
   try {
-    execFileSync('git', ['check-ignore', '-q', file], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
+    execFileSync('git', ['check-ignore', '-q', file], { cwd: root, env: gitEnv(), stdio: ['ignore', 'ignore', 'pipe'] });
     return true;
   } catch (error) {
     if ((error as { status?: number }).status === 1) return false;
@@ -341,6 +352,23 @@ export class LockBusy extends Error {}
 export function lockGitRepository(root: string): (() => void) | null {
   const git = gitDirs(root);
   return git ? lockRepository(git) : null;
+}
+
+/**
+ * Runs `run` holding the same locks an import takes, for anything else that
+ * changes what an import writes: turning a plugin hook on or off. Throws
+ * `LockBusy` while another import or hook change holds them.
+ */
+export function withImportLocks<T>(root: string, run: () => T): T {
+  const releases: Array<() => void> = [];
+  try {
+    releases.push(lockImports(root));
+    const git = gitDirs(root);
+    if (git) releases.push(lockRepository(git));
+    return run();
+  } finally {
+    for (const release of releases.reverse()) release();
+  }
 }
 
 function takeLock(file: string, shown: string): () => void {
@@ -536,7 +564,7 @@ function noteIgnoredCopy(root: string, name: string, notes: string[]) {
     if (!git || !gitIgnores(root, file)) return;
     const line = `/.acp/skills/${name}`;
     const others = claimants(git, name, line);
-    const match = /^(.*):(\d+):(.*)\t/.exec(execFileSync('git', ['check-ignore', '-v', file], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    const match = /^(.*):(\d+):(.*)\t/.exec(execFileSync('git', ['check-ignore', '-v', file], { cwd: root, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
     if (match?.[3] === line && others.length) {
       notes.push(`${name}: Git still ignores it because the checkout at ${others.join(', ')} still links this skill, and Git's ignore list is shared by every checkout. ACP removes that rule once no checkout links ${name}: import it there without --link too.`);
       return;
@@ -571,29 +599,26 @@ function importCommand(item: FoundItem, root: string, record: Record, report: Im
   report.imported.push(item.id);
 }
 
-function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, report: ImportReport) {
+function importServer(item: FoundItem, servers: { [name: string]: CleanServer }, fromPlugins: { [name: string]: CleanServer }, report: ImportReport) {
   // These names would change the object that holds the servers, not add one.
   if (['__proto__', 'constructor', 'prototype'].includes(item.name)) {
     report.refused.push(`${item.id}: ${item.name} cannot be used as a server name.`);
     return;
   }
-  const { server, removed } = cleanServer(item.server!, item.from);
+  // One name means one server: a plugin's server with this name was imported on this computer.
+  if (Object.hasOwn(fromPlugins, item.name)) {
+    report.refused.push(`${item.id}: a server called ${item.name} was already imported from a plugin (${fromPlugins[item.name].from}).`);
+    return;
+  }
   const existing = Object.hasOwn(servers, item.name) ? servers[item.name] : undefined;
   if (existing && existing.from !== item.from) {
     report.refused.push(`${item.id}: .acp/mcp.json already has a server called ${item.name} (from ${existing.from}). Remove it there first to replace it.`);
     return;
   }
-  // A last check on exactly what will be written, in case a secret sits
-  // somewhere the cleaning does not look.
-  const kinds = findSecrets(JSON.stringify(server));
-  if (kinds.length) {
-    report.refused.push(`${item.id}: still looks like it contains a secret (${kinds.join(', ')}) after cleaning. Not imported.`);
-    return;
-  }
+  const { server, refused, notes } = serverForImport(item.server!, item.from, item.name);
+  if (!server) { report.refused.push(`${item.id}: ${refused}`); return; }
   servers[item.name] = server;
-  const needs = [...(server.env ?? []), ...(server.tokenEnv ? [server.tokenEnv] : [])];
-  if (removed.length) report.notes.push(`${item.name}: removed ${removed.join('; ')}.`);
-  if (needs.length || server.headers?.length) report.notes.push(`${item.name}: set ${[...needs, ...(server.headers ?? []).map(header => `header ${header}`)].join(', ')} again where the agent that runs it can read them.`);
+  report.notes.push(...notes);
   report.imported.push(item.id);
 }
 
@@ -676,11 +701,25 @@ function importLocked(picked: FoundItem[], root: string, mode: Mode, report: Imp
   // Read inside the lock, so this import starts from what the last one saved.
   const record = loadRecord(root);
   const servers = loadMcp(root);
+  // Plugin parts are recorded apart, on this computer only, so importing one
+  // leaves what the project commits unchanged.
+  const pluginRead = readPluginRecord(root);
+  const plugins = pluginRead.record ?? loadPluginRecord(root);
+  const pluginIds: string[] = [];
 
   for (const item of picked) {
-    if (item.kind === 'mcp') { importServer(item, servers, report); continue; }
-    if (!SAFE_NAME.test(item.name)) {
+    if (item.kind === 'mcp' && !item.plugin) { importServer(item, servers, plugins.servers, report); continue; }
+    if (item.kind !== 'mcp' && !SAFE_NAME.test(item.name)) {
       report.refused.push(`${item.id}: the name cannot be used as a folder name.`);
+      continue;
+    }
+    if (item.plugin) {
+      if (pluginRead.problem) { report.refused.push(`${item.id}: ${pluginRead.problem}.`); continue; }
+      try {
+        if (importPluginPart(item, root, plugins, servers, report)) pluginIds.push(item.id);
+      } catch (error) {
+        report.refused.push(`${item.id}: could not be imported (${error instanceof Error ? error.message : error}).`);
+      }
       continue;
     }
     const dest = path.join(root, '.acp/skills', item.name);
@@ -699,7 +738,7 @@ function importLocked(picked: FoundItem[], root: string, mode: Mode, report: Imp
     }
   }
 
-  if (report.imported.length) {
+  if (report.imported.some(id => !pluginIds.includes(id))) {
     // The record is already saved with each skill; MCP servers and the
     // knowledge block are written once, from the record as it is now.
     if (Object.keys(servers).length) {
