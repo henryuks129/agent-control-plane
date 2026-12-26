@@ -1,0 +1,117 @@
+# Makes a DRAFT GitHub release with the desktop installers and their SHA-256
+# checksums. Nobody sees a draft until the maintainer publishes it.
+# How to release: docs/guides/desktop.md, "Publish a release".
+#
+#   - by hand, from main: the version in desktop/package.json is released, and
+#     GitHub makes the tag when the draft is published;
+#   - or by pushing the tag, for example v0.3.1.
+#
+# The builds, their checks and the first start of each app are desktop.yml's.
+# If any of them fails, the draft job is skipped and there is no release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time; a newer run never cancels one in progress.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Check what is released
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(node -p "require('./desktop/package.json').version")"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but desktop/package.json says $tag."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Only what is on main is released. Merge dev into main first."
+            exit 1
+          fi
+          # Publishing a draft makes its tag, which starts this workflow again.
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')
+          if grep -qxF "$tag" <<<"$published"; then
+            echo "::notice::$tag is already published. For a new release, raise the version in desktop/package.json."
+            echo "build=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "build=true" >>"$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+
+  # The only job that may write. It runs nothing from the repository: it takes
+  # the files the builds left and makes the draft.
+  draft:
+    name: Draft release
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: acp-release-files
+          path: files
+      - name: Check the files against their checksums
+        working-directory: files
+        run: sha256sum --check --strict SHA256SUMS.txt
+      - name: Make the draft
+        run: |
+          # GitHub allows two drafts for one tag; never leave the maintainer to guess which is right.
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -qxF "$TAG" <<<"$existing"; then
+            echo "::error::A release or draft for $TAG already exists. Delete the draft, then run this job again."
+            exit 1
+          fi
+          cat >notes.md <<NOTES
+          The acp desktop app for macOS, Windows and Linux.
+
+          These builds are not signed by a known developer, so your computer warns the first time you open one. [How to install and open it](https://github.com/$GH_REPO/blob/$TAG/docs/guides/desktop.md).
+
+          | Your computer | File |
+          |---|---|
+          | Mac with Apple silicon (M1 or later) | acp-mac-apple-silicon.dmg |
+          | Mac with an Intel processor | acp-mac-intel.dmg |
+          | Windows, most PCs | acp-windows-x64.exe |
+          | Windows on Arm | acp-windows-arm64.exe |
+          | Debian or Ubuntu | acp-linux-x64.deb or acp-linux-arm64.deb |
+          | Other Linux | acp-linux-x64.AppImage or acp-linux-arm64.AppImage |
+
+          SHA256SUMS.txt holds each file's SHA-256 checksum.
+          NOTES
+          gh release create "$TAG" files/* --draft --target "$GITHUB_SHA" \
+            --title "acp $TAG" --notes-file notes.md
+          echo "Draft made. Publish it from https://github.com/$GH_REPO/releases" >>"$GITHUB_STEP_SUMMARY"

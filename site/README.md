@@ -2,6 +2,8 @@
 
 `index.html` is the landing page. `favicon.svg` is its icon. The embedded sample workspace uses the current React app in `web/src`, rather than a separate mock interface.
 
+`download.js` puts the visitor's system first among the desktop downloads; the page works without it. The downloads stay hidden while `<html>` has `data-release="none"`. Once the first release is published, change that one word to `published` and deploy the page. The links name fixed files in the latest release, so later releases need no change here. `docs/guides/desktop.md` has the steps.
+
 For local development, run `npm ci` and `npm run site:build` in the repository root. Serve with `python3 -m http.server 4398 --bind 127.0.0.1 --directory site` and open `http://127.0.0.1:4398`.
 
 For publishing, use two isolated jobs at the same reviewed commit. Build in a disposable checkout without deployment credentials. Export only `site/demo/assets/preview.js`. In a fresh checkout that never runs npm, install that regular file at the same path and publish the clean `site/` tree. Reject symlinks and serve the bundle as JavaScript. Never publish the build checkout or its generated HTML. The checked-in landing page embeds the bundle only inside a sandboxed frame.

@@ -1,0 +1,65 @@
+// The native menu for each OS, as plain data. The main process turns each
+// `action` into a function; `role` items are Electron's built-in commands.
+
+export type Action = 'open-project' | 'open-recent' | 'reload-server' | 'open-docs' | 'report-issue' | 'show-logs';
+
+export interface MenuItem {
+  label?: string;
+  role?: string;
+  type?: 'separator';
+  accelerator?: string;
+  action?: Action;
+  /** For `open-recent`: the folder to open. */
+  project?: string;
+  enabled?: boolean;
+  submenu?: MenuItem[];
+}
+
+const separator: MenuItem = { type: 'separator' };
+
+export function menuTemplate(platform: NodeJS.Platform, { appName, dev, recent = [] }: { appName: string; dev: boolean; recent?: string[] }): MenuItem[] {
+  const mac = platform === 'darwin';
+  const file: MenuItem = {
+    label: 'File',
+    submenu: [
+      { label: 'Open Project…', accelerator: 'CmdOrCtrl+O', action: 'open-project' },
+      { label: 'Open Recent', enabled: recent.length > 0, submenu: recent.map(project => ({ label: project, action: 'open-recent' as const, project })) },
+      separator,
+      { label: 'Restart acp Server', action: 'reload-server' },
+      separator,
+      mac ? { role: 'close' } : { role: 'quit' },
+    ],
+  };
+  const edit: MenuItem = {
+    label: 'Edit',
+    submenu: [{ role: 'undo' }, { role: 'redo' }, separator, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, ...(mac ? [{ role: 'pasteAndMatchStyle' }] : []), { role: 'delete' }, separator, { role: 'selectAll' }],
+  };
+  const view: MenuItem = {
+    label: 'View',
+    submenu: [
+      { role: 'reload' },
+      ...(dev ? [{ role: 'toggleDevTools' }] : []),
+      separator,
+      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+      separator,
+      { role: 'togglefullscreen' },
+    ],
+  };
+  const help: MenuItem = {
+    ...(mac ? { role: 'help' } : {}),
+    label: 'Help',
+    submenu: [
+      { label: 'acp Documentation', action: 'open-docs' },
+      { label: 'Report a Problem', action: 'report-issue' },
+      { label: 'Show Logs', action: 'show-logs' },
+      ...(mac ? [] : [separator, { role: 'about' }]),
+    ],
+  };
+  if (!mac) return [file, edit, view, help];
+  const app: MenuItem = {
+    label: appName,
+    submenu: [{ role: 'about' }, separator, { role: 'services' }, separator, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, separator, { role: 'quit' }],
+  };
+  const window: MenuItem = { role: 'windowMenu', label: 'Window' };
+  return [app, file, edit, view, window, help];
+}

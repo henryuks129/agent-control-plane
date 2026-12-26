@@ -42,6 +42,16 @@ export function shorten(text: string, limit = MESSAGE_LIMIT): string {
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
+/**
+ * The agent's words for the checkpoint: every message of the turn, but when
+ * they are too long the end is kept, because the final answer comes last
+ * and the review page shows it as what the agent says.
+ */
+export function checkpointMessage(messages: string[], limit = MESSAGE_LIMIT): string {
+  const flat = messages.join(' ').trim().replace(/\s+/g, ' ');
+  return flat.length > limit ? `…${flat.slice(flat.length - limit + 1)}` : flat;
+}
+
 export function nextStep(status: SessionStatus, reason?: string): string {
   if (status === 'done') return 'Review the branch, or send a follow-up';
   if (status === 'stopped') return 'Stopped by you. Send a follow-up to carry on';
@@ -61,7 +71,7 @@ export function renderCheckpoint(checkpoint: SessionCheckpoint): string {
     `goal      ${shorten(checkpoint.goal, 200)}`,
     `last ask  ${shorten(checkpoint.lastRequest, 200)}`,
     `worktree  ${checkpoint.worktree} (branch ${checkpoint.branch})`,
-    `changed   ${checkpoint.gitInspection?.changed === false ? 'unavailable (Git inspection failed)' : changed}`,
+    `changed   ${checkpoint.gitInspection?.changed === false ? (checkpoint.changed.length ? `${changed} (incomplete: Git inspection failed)` : 'unavailable (Git inspection failed)') : changed}`,
     `commits   ${checkpoint.gitInspection?.commits === false ? 'unavailable (Git inspection failed)' : checkpoint.commits + ' on the branch'}`,
     `last said ${checkpoint.lastMessage || '(nothing)'}`,
     `next      ${checkpoint.next}`,
