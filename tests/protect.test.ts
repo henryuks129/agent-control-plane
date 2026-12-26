@@ -150,6 +150,8 @@ test('a token Git already tracks is reported with what to do, without showing it
   const root = repo();
   const folders = { dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') };
   writeAcpFiles(folders.dataDir, folders.worktreeDir);
+  // A worktree acp made has a .git file; without one the folder would not be acp's.
+  fs.writeFileSync(path.join(folders.worktreeDir, 'session-s-1', '.git'), 'gitdir: elsewhere\n');
   git(root, 'add', '.data/api-token');
   git(root, 'commit', '-q', '-m', 'oops');
   const warnings = (await protectAcpFolders(root, folders)).join('\n');
@@ -184,4 +186,49 @@ test("a project .gitignore that brings acp's folders or files back does not expo
     assert.ok(fs.existsSync(path.join(folders.dataDir, 'api-token')), JSON.stringify(rules));
     assert.ok(fs.existsSync(path.join(folders.dataDir, 'sessions', 's-1', 'output.log')), JSON.stringify(rules));
   }
+});
+
+test("a setting that names the repository's top folder stops acp, and nothing is written", async () => {
+  for (const setting of ['dataDir', 'worktreeDir'] as const) {
+    const root = repo();
+    const folders = { dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees'), [setting]: root };
+    const name = setting === 'dataDir' ? 'ACP_DATA_DIR' : 'ACP_WORKTREE_DIR';
+    await assert.rejects(protectAcpFolders(root, folders), (error: Error) => error.message.includes(name) && /top folder/.test(error.message));
+    assert.equal(exclude(root).includes('/.data/') || exclude(root).includes('/worktrees/'), false);
+    assert.equal(fs.existsSync(path.join(root, '.gitignore')), false);
+  }
+});
+
+test('a setting that names a folder holding the person\'s own files stops acp, and their new files stay visible to Git', async () => {
+  // Tracked files, and files Git does not track yet: either way the folder is theirs.
+  for (const track of [true, false]) {
+    const root = repo();
+    fs.mkdirSync(path.join(root, 'docs'));
+    fs.writeFileSync(path.join(root, 'docs', 'guide.md'), 'theirs\n');
+    if (track) { git(root, 'add', 'docs'); git(root, 'commit', '-q', '-m', 'docs'); }
+    for (const setting of ['dataDir', 'worktreeDir'] as const) {
+      const folders = { dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees'), [setting]: path.join(root, 'docs') };
+      const name = setting === 'dataDir' ? 'ACP_DATA_DIR' : 'ACP_WORKTREE_DIR';
+      await assert.rejects(protectAcpFolders(root, folders), (error: Error) => error.message.includes(name) && error.message.includes('docs/') && error.message.includes('guide.md'));
+      assert.equal(fs.existsSync(path.join(root, 'docs', '.gitignore')), false);
+      assert.equal(exclude(root).includes('/docs/'), false);
+    }
+    fs.writeFileSync(path.join(root, 'docs', 'new.md'), 'theirs too\n');
+    assert.ok(staged(root).includes('docs/new.md'));
+  }
+});
+
+test('folders acp used before it marked them as its own are still taken as its own', async () => {
+  const root = repo();
+  const folders = { dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') };
+  fs.mkdirSync(path.join(folders.dataDir, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(folders.dataDir, 'acp.sqlite'), '');
+  fs.mkdirSync(path.join(folders.worktreeDir, 'session-s-1'), { recursive: true });
+  fs.writeFileSync(path.join(folders.worktreeDir, 'session-s-1', '.git'), 'gitdir: elsewhere\n');
+  await protectAcpFolders(root, folders);
+  assert.ok(fs.existsSync(path.join(folders.dataDir, '.gitignore')));
+  assert.ok(fs.existsSync(path.join(folders.worktreeDir, '.gitignore')));
+  // Marked once, a folder stays acp's whatever is added to it later.
+  fs.writeFileSync(path.join(folders.dataDir, 'something-new'), '');
+  await protectAcpFolders(root, folders);
 });

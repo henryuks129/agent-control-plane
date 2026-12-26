@@ -58,14 +58,31 @@ async function ignored(top: string, shown: string): Promise<boolean> {
   }
 }
 
+/**
+ * The entries of `folder` that show it is not acp's, or none when it is:
+ * missing or empty, already marked with acp's own ignore-all list, or as acp
+ * left it before it marked its folders (a data folder with its database or
+ * token; a worktree folder holding only Git worktrees).
+ */
+function othersFiles(folder: string, kind: 'data' | 'worktree'): string[] {
+  let entries: string[];
+  try { entries = fs.readdirSync(folder); } catch { return []; }
+  const marked = () => { try { return fs.readFileSync(path.join(folder, '.gitignore'), 'utf8').split(/\r?\n/).includes('*'); } catch { return false; } };
+  if (entries.length === 0 || marked()) return [];
+  if (kind === 'data') return entries.includes('acp.sqlite') || entries.includes(TOKEN_FILE) ? [] : entries;
+  return entries.filter(entry => entry !== '.DS_Store' && !fs.existsSync(path.join(folder, entry, '.git')));
+}
+
 const quoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
 /**
  * Adds acp's data and worktree folders to Git's ignore list when they are
  * inside the repository `root` belongs to. Returns warnings for the person:
  * files in those folders that Git already tracks, which an ignore list cannot
- * untrack. Throws, with a way out, when the list cannot be written: acp must
- * not run with its token visible to Git. Outside Git it does nothing.
+ * untrack. Throws, with a way out, when the list cannot be written, or when
+ * a folder is the repository's top or already holds the person's files: acp
+ * must not run with its token visible to Git, nor hide their files from it.
+ * Outside Git it does nothing.
  */
 export async function protectAcpFolders(root: string, folders: { dataDir: string; worktreeDir: string }): Promise<string[]> {
   let top: string;
@@ -77,6 +94,26 @@ export async function protectAcpFolders(root: string, folders: { dataDir: string
     file = path.resolve(root, exclude);
   } catch {
     return [];
+  }
+
+  // acp hides everything in its folders from Git, so a folder must be acp's
+  // alone: the repository's top folder, or one that already holds the
+  // person's files, would hide their new files too. Checked before anything
+  // is written.
+  const settings = [{ folder: folders.dataDir, name: 'ACP_DATA_DIR', kind: 'data' as const }, { folder: folders.worktreeDir, name: 'ACP_WORKTREE_DIR', kind: 'worktree' as const }];
+  for (const { folder, name, kind } of settings) {
+    const relative = path.relative(top, realPath(folder));
+    if (relative === '') {
+      throw new Error(`${name} names the repository's top folder (${top}). acp keeps everything in its folders out of Git, so it would hide every new file in this project, and its API token would sit beside them; acp did not start.\n`
+        + `Set ${name} to a folder of its own, such as ${kind === 'data' ? '.data' : 'worktrees'}, or to one outside this project.`);
+    }
+    if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    const theirs = othersFiles(folder, kind);
+    if (theirs.length > 0) {
+      const shown = relative.split(path.sep).join('/');
+      throw new Error(`${name} names ${shown}/, which already holds files that are not acp's (${theirs.slice(0, 3).join(', ')}${theirs.length > 3 ? ', …' : ''}). acp keeps everything in its folders out of Git, so new files added there would be hidden from Git; acp did not start.\n`
+        + `Set ${name} to a new or empty folder, such as ${kind === 'data' ? '.data' : 'worktrees'}, or to one outside this project.`);
+    }
   }
 
   const inside = [folders.dataDir, folders.worktreeDir]
