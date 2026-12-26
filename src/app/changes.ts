@@ -301,7 +301,8 @@ export async function holdsResult(root: string, expected: Expected[]): Promise<b
  * Writes the patch into the project's files. It does not stage, commit or merge.
  *
  * Git writes the files in a child process, which outlives this one if this
- * one is killed. `onStarted` records that child before it can write
+ * one is killed (on macOS and Linux; on Windows Node runs it in this
+ * process's job, which ends with it). `onStarted` records that child before it can write
  * anything: Git reads its patch from its input, and gets it only once
  * `onStarted` has returned. If this process dies before then, Git reads an
  * empty input and writes nothing; if `onStarted` throws, Git is stopped
@@ -309,22 +310,35 @@ export async function holdsResult(root: string, expected: Expected[]): Promise<b
  */
 export async function applyToProject(root: string, patch: Buffer, options: { command?: string[]; onStarted?: (pid: number) => void } = {}): Promise<void> {
   const [file, ...prefix] = options.command ?? ['git'];
-  const child = spawn(file, [...prefix, 'apply', '--binary', ...KEEP_BYTES], { cwd: root, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', chunk => { if (stderr.length < 64_000) stderr += chunk; });
-  // A write error on Git's input is the same failure as Git's own exit.
-  child.stdin.on('error', () => {});
-  const exited = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', code => resolve(code)); });
+  // Git's messages go to a file, not a pipe: if this process is killed, a
+  // pipe to it would end Git (SIGPIPE) the moment Git wrote a warning, part
+  // way through writing the project.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-apply-'));
+  const messages = path.join(temp, 'stderr');
+  const fd = fs.openSync(messages, 'w');
   try {
-    await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    options.onStarted?.(child.pid!);
-  } catch (error) {
-    child.stdin.destroy();
-    child.kill();
-    await exited.catch(() => null);
-    throw error;
+    const child = spawn(file, [...prefix, 'apply', '--binary', ...KEEP_BYTES], { cwd: root, stdio: ['pipe', 'ignore', fd], windowsHide: true });
+    const input = child.stdin!;
+    // A write error on Git's input is the same failure as Git's own exit.
+    input.on('error', () => {});
+    const exited = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', code => resolve(code)); });
+    try {
+      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+      options.onStarted?.(child.pid!);
+    } catch (error) {
+      input.destroy();
+      child.kill();
+      await exited.catch(() => null);
+      throw error;
+    }
+    input.end(patch);
+    const code = await exited;
+    if (code !== 0) {
+      const stderr = fs.readFileSync(messages, 'utf8').slice(0, 64_000);
+      throw Object.assign(new Error(`git apply failed: ${stderr.trim().split('\n')[0] || `exit ${code}`}`), { stderr });
+    }
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(temp, { recursive: true, force: true });
   }
-  child.stdin.end(patch);
-  const code = await exited;
-  if (code !== 0) throw Object.assign(new Error(`git apply failed: ${stderr.trim().split('\n')[0] || `exit ${code}`}`), { stderr });
 }

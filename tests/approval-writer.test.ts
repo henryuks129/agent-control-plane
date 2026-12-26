@@ -45,8 +45,12 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
+// Tells the test the whole patch arrived, so a server killed after this has handed Git its write.
+fs.writeFileSync(${JSON.stringify(go)} + '.received', String(Buffer.concat(chunks).length));
 while (!fs.existsSync(${JSON.stringify(go)})) await new Promise(resolve => setTimeout(resolve, 20));
-const run = spawnSync('git', process.argv.slice(2), { input: Buffer.concat(chunks), stdio: ['pipe', 'inherit', 'inherit'] });
+const run = spawnSync('git', process.argv.slice(2), { input: Buffer.concat(chunks), stdio: ['pipe', 'ignore', 'pipe'] });
+// Kept for the test to show, should Git fail.
+fs.writeFileSync(${JSON.stringify(go)} + '.log', 'status ' + run.status + ' signal ' + run.signal + ' input ' + Buffer.concat(chunks).length + '\\n' + run.stderr);
 process.exit(run.status ?? 1);
 `);
   // Stands in for the server: records the approval and has the slow Git write it.
@@ -115,11 +119,24 @@ async function until(check: () => boolean, what: string, ms = 20_000) {
 const gone = (pid: number) => processStarted(pid) === null;
 const store = <T>(f: Fixture, work: (s: import('../src/app/decisions.js').DecisionStore) => T) => withDecisions(f.dataDir, work);
 
-test('a server killed while Git writes leaves the approval to Git until Git exits', async () => {
+test('a server killed while Git writes leaves the approval to Git until Git exits (on Windows, Git ends with it)', async () => {
   const f = await prepared();
   const server = startServer(f);
   const git = Number(await line(server, 'recorded '));
+  // Killed once Git holds the whole patch: killed before that, Git gets nothing to write (the next tests).
+  await until(() => fs.existsSync(f.go + '.received'), 'Git has the patch');
   await kill(server);
+  if (process.platform === 'win32') {
+    // On Windows a child that was not started detached runs in its parent's
+    // job, which ends with it: Git does not outlive a killed server. What it
+    // left is settled from the files like any interrupted write.
+    await until(() => gone(git), 'Git has ended with its server');
+    assert.equal(await holdsResult(f.root, f.before), true);
+    assert.equal(store(f, s => s.beingWritten('thread')), false);
+    assert.equal(store(f, s => s.settle('thread', s.pendingKey('thread'), 'drop')), true);
+    assert.equal(await withProjectLock(f.root, async () => 'taken', { waitMs: 2_000 }), 'taken');
+    return;
+  }
   // The server is gone, the files are still as they were, but Git can still write them.
   assert.equal(await holdsResult(f.root, f.before), true);
   assert.equal(store(f, s => s.beingWritten('thread')), true);
@@ -130,7 +147,8 @@ test('a server killed while Git writes leaves the approval to Git until Git exit
   await assert.rejects(withProjectLock(f.root, async () => {}, { waitMs: 300 }), /Another approval is being written/);
   fs.writeFileSync(f.go, '');
   await until(() => gone(git), 'Git has exited');
-  assert.equal(await holdsResult(f.root, f.result), true);
+  await until(() => fs.existsSync(f.go + '.log'), 'Git has reported');
+  assert.equal(await holdsResult(f.root, f.result), true, fs.readFileSync(f.go + '.log', 'utf8'));
   assert.equal(store(f, s => s.beingWritten('thread')), false);
   assert.equal(store(f, s => s.settle('thread', generation, 'finish')), true);
   assert.equal(store(f, s => s.get('thread'))?.verdict, 'approved');
