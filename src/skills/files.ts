@@ -49,7 +49,7 @@ export function approvedLink(root: string, name: string): boolean {
  * is then renamed over it, so a failed write (a full disk, say) never leaves
  * it cut short. The file keeps its permission bits.
  */
-export function replaceFile(file: string, text: string) {
+export function replaceFile(file: string, text: string | Uint8Array) {
   // A file that is a link (an ignore list shared with other repositories,
   // say) is never changed: ACP's locks and claims cover one repository, so it
   // cannot know who else depends on the file it points to.

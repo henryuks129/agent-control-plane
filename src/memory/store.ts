@@ -11,11 +11,14 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { replaceFile } from '../skills/files.js';
 import { parseRule, type Rule } from './rules.js';
 
 export interface ProjectMemory {
   knowledge: string;
   rules: Rule[];
+  /** Memory files left out because they lead outside the project, relative to its root. */
+  refused?: string[];
 }
 
 const KNOWLEDGE_TEMPLATE = `# Project knowledge
@@ -36,6 +39,23 @@ const LOCAL_IGNORE = '.acp/local/';
 
 function readText(file: string): string {
   try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
+}
+
+export function isLink(file: string): boolean { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } }
+
+/** The file as UTF-8 text; null when it is not there, undefined when its bytes are not UTF-8. */
+export function readUtf8(file: string): string | null | undefined {
+  let bytes: Buffer;
+  try { bytes = fs.readFileSync(file); } catch { return null; }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return undefined; }
+}
+
+/** Whether `file`, with every link on its way resolved, is inside `root`. */
+function insideProject(root: string, file: string): boolean {
+  try {
+    const relative = path.relative(fs.realpathSync(root), fs.realpathSync(file));
+    return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  } catch { return true; /* not there: nothing to read */ }
 }
 
 /**
@@ -60,12 +80,18 @@ export function initProjectMemory(root: string): string[] {
     created.push('.acp/rules/');
   }
 
+  // Read as bytes and added to as bytes: text that is not UTF-8 is kept as it
+  // is, and the new file replaces the old in one step, so a full disk never
+  // cuts it short.
   const gitignore = path.join(root, '.gitignore');
-  const current = readText(gitignore);
-  const alreadyIgnored = current.split(/\r?\n/).some(line => line.trim() === LOCAL_IGNORE);
+  let current = Buffer.alloc(0);
+  try { current = fs.readFileSync(gitignore); } catch { /* none yet */ }
+  const asText = current.toString('latin1');
+  const alreadyIgnored = asText.split(/\r?\n/).some(line => line.trim() === LOCAL_IGNORE);
   if (!alreadyIgnored) {
-    const separator = current === '' || current.endsWith('\n') ? '' : '\n';
-    fs.writeFileSync(gitignore, `${current}${separator}${LOCAL_IGNORE}\n`);
+    const eol = asText.includes('\r\n') ? '\r\n' : '\n';
+    const separator = asText === '' || asText.endsWith('\n') ? '' : eol;
+    replaceFile(gitignore, Buffer.concat([current, Buffer.from(`${separator}${LOCAL_IGNORE}${eol}`)]));
     created.push('.gitignore');
   }
 
@@ -74,7 +100,16 @@ export function initProjectMemory(root: string): string[] {
 
 /** Reads the project and rule layers. A project without `.acp/` is simply empty. */
 export function loadProjectMemory(root: string): ProjectMemory {
-  const knowledge = readText(path.join(root, '.acp', 'knowledge.md')).trim();
+  // A memory file, or a folder above it, can be a link to anywhere on the
+  // computer; its text would then reach the agent's prompt. Only files inside
+  // the project are read.
+  const refused: string[] = [];
+  const read = (relative: string) => {
+    const file = path.join(root, relative);
+    if (!insideProject(root, file)) { refused.push(relative); return null; }
+    return readText(file);
+  };
+  const knowledge = (read('.acp/knowledge.md') ?? '').trim();
 
   const rulesDir = path.join(root, '.acp', 'rules');
   let files: string[] = [];
@@ -83,9 +118,12 @@ export function loadProjectMemory(root: string): ProjectMemory {
   const rules = files
     .filter(file => file.toLowerCase().endsWith('.md'))
     .sort() // a stable order, so the same memory always renders the same text
-    .map(file => parseRule(file, readText(path.join(rulesDir, file))));
+    .flatMap(file => {
+      const text = read(`.acp/rules/${file}`);
+      return text === null ? [] : [parseRule(file, text)];
+    });
 
-  return { knowledge, rules };
+  return refused.length ? { knowledge, rules, refused } : { knowledge, rules };
 }
 
 /**

@@ -12,7 +12,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadProjectMemory, type ProjectMemory } from './store.js';
+import { replaceFile } from '../skills/files.js';
+import { isLink, loadProjectMemory, readUtf8, type ProjectMemory } from './store.js';
 
 export type BlockStatus = 'created' | 'updated' | 'unchanged' | 'conflict';
 
@@ -68,32 +69,38 @@ export function buildSummary(memory: ProjectMemory, budgetBytes = ROOT_BLOCK_BUD
 
 // The block records a hash of what ACP wrote. If the text inside no longer
 // matches the hash, a person edited it, and ACP must not overwrite that edit.
-const BLOCK = /<!-- acp:begin sha256=([0-9a-f]{12})[^>]*-->\n([\s\S]*?)\n<!-- acp:end -->/;
+// A file saved with Windows line endings has \r\n throughout, the block
+// included, so both are read as one block and the file keeps its own kind.
+const BLOCK = /<!-- acp:begin sha256=([0-9a-f]{12})[^>]*-->\r?\n([\s\S]*?)\r?\n<!-- acp:end -->/;
+
+const lineEnding = (text: string) => text.includes('\r\n') ? '\r\n' : '\n';
+const withEnding = (text: string, eol: string) => eol === '\n' ? text : text.replace(/\r?\n/g, eol);
+const gapBefore = (existing: string, eol: string) => existing === '' ? '' : existing.endsWith('\n') ? eol : eol + eol;
 
 function hashOf(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 12);
 }
 
-function renderBlock(summary: string): string {
-  return [
+function renderBlock(summary: string, eol = '\n'): string {
+  return withEnding([
     `<!-- acp:begin sha256=${hashOf(summary)} generated from .acp/ by ACP; edit the files in .acp/ instead of this block -->`,
     summary,
     '<!-- acp:end -->',
-  ].join('\n');
+  ].join('\n'), eol);
 }
 
 /** Returns the new contents of AGENTS.md, without writing anything. */
 export function syncBlock(existing: string | null, summary: string): { text: string; status: BlockStatus } {
-  const block = renderBlock(summary);
-  if (existing === null) return { text: `${block}\n`, status: 'created' };
+  if (existing === null) return { text: `${renderBlock(summary)}\n`, status: 'created' };
+  const eol = lineEnding(existing);
+  const block = renderBlock(summary, eol);
 
   const found = BLOCK.exec(existing);
-  if (!found) {
-    const gap = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
-    return { text: `${existing}${gap}${block}\n`, status: 'updated' };
-  }
+  if (!found) return { text: `${existing}${gapBefore(existing, eol)}${block}${eol}`, status: 'updated' };
 
-  const [whole, recordedHash, inner] = found;
+  const [whole, recordedHash, written] = found;
+  // The hash is of the text with plain \n, as ACP made it.
+  const inner = written.replace(/\r\n/g, '\n');
   if (hashOf(inner) !== recordedHash) return { text: existing, status: 'conflict' };
   if (inner === summary) return { text: existing, status: 'unchanged' };
 
@@ -108,29 +115,69 @@ export function syncBlock(existing: string | null, summary: string): { text: str
 export function ensureClaudeImport(existing: string | null): { text: string; changed: boolean } {
   if (existing === null) return { text: '@AGENTS.md\n', changed: true };
   if (/AGENTS\.md/.test(existing)) return { text: existing, changed: false };
-  const gap = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
-  return { text: `${existing}${gap}@AGENTS.md\n`, changed: true };
+  const eol = lineEnding(existing);
+  return { text: `${existing}${gapBefore(existing, eol)}@AGENTS.md${eol}`, changed: true };
 }
 
 // Memory is committed to Git and copied into every agent's context, so a
 // secret in it would spread widely (AGENTS.md rule 11). These patterns catch
 // the common shapes; they are a safety net, not proof that text is clean.
+// The same list guards memory, checkpoints, imported skills and chats.
 const SPECIFIC_SECRETS: Array<[string, RegExp]> = [
   ['GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{30,})/],
   ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ['NVIDIA key', /\bnvapi-[A-Za-z0-9_-]{20,}/],
   ['API key', /\bsk-[A-Za-z0-9_-]{20,}/],
-  ['AWS key', /\bAKIA[0-9A-Z]{16}\b/],
+  ['AWS key', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
+  ['Slack token', /\bxox[abposr]-[A-Za-z0-9-]{20,}/],
+  ['Google API key', /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/],
+  ['Stripe key', /\b[sr]k_live_[0-9A-Za-z]{20,}/],
 ];
-const ASSIGNED_NAME = String.raw`\b(?:api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']?`;
-const ASSIGNED_VALUE = String.raw`[A-Za-z0-9_\-/+=]{16,}`;
-const ASSIGNED_SECRET = new RegExp(ASSIGNED_NAME + ASSIGNED_VALUE, 'i');
+
+// A name that holds a secret: the word itself, or a longer name ending in it
+// (OPENAI_API_KEY, AWS_SECRET_ACCESS_KEY, openaiApiKey, "password"). The name
+// must end there, so `tokenizer`, `max_tokens` and `passwordHash` are code.
+const SECRET_WORD = String.raw`(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|pwd)`;
+const ASSIGNED_NAME = String.raw`(?<![A-Za-z0-9_.$-])[A-Za-z0-9_.-]*?${SECRET_WORD}(?![A-Za-z0-9])["']?\s*(?::=|=>|[:=])\s*`;
+// A bare value looks like a key: long, letters and digits, and not the start
+// of code such as `user.token` or `fetchToken(user)`.
+const BARE_VALUE = String.raw`[A-Za-z0-9_\-/+][A-Za-z0-9_\-/+=]{15,}(?![A-Za-z0-9_\-/+=.(\[])`;
+// A quoted value may be any text without spaces; whether it is a secret is
+// decided by `looksSecret`.
+const QUOTED_VALUE = String.raw`(?<quote>["'])(?<quoted>[^"'\s]{8,})\k<quote>`;
+const ASSIGNED = new RegExp(String.raw`(?<name>${ASSIGNED_NAME})(?:${QUOTED_VALUE}|(?<bare>${BARE_VALUE}))`, 'gi');
+
+// Text people put where a key will go, and references to a key kept
+// elsewhere. Flagging these would teach people to ignore the check.
+const PLACEHOLDER = /your|example|placeholder|changeme|change[_-]me|replace|redacted|dummy|sample|^x+$|^\*+$|^<|^\$|^\{\{|^%|^\.\.\./i;
+
+function looksSecret(value: string, quoted: boolean): boolean {
+  if (PLACEHOLDER.test(value)) return false;
+  const letters = /[A-Za-z]/.test(value);
+  const digits = /\d/.test(value);
+  if (!quoted) return letters && digits;
+  // A quoted word such as "Password" or "access-token" is a label; a mix of
+  // letters with digits or symbols, or a long run, is not.
+  return (letters && digits) || /[^A-Za-z0-9_-]/.test(value) || value.length >= 20;
+}
+
+/** Each assigned secret in `text`: where it starts, the name part, and the value with its quotes. */
+function assignedSecrets(text: string): Array<{ index: number; name: string; value: string; whole: string }> {
+  const found: Array<{ index: number; name: string; value: string; whole: string }> = [];
+  for (const match of text.matchAll(ASSIGNED)) {
+    const { name, quote, quoted, bare } = match.groups!;
+    const whole = match[0];
+    const value = quoted ?? bare;
+    if (looksSecret(value, quote !== undefined)) found.push({ index: match.index, name, value: quote ? `${quote}${value}${quote}` : value, whole });
+  }
+  return found;
+}
 
 /** Names the kinds of secret that `text` appears to contain. */
 export function findSecrets(text: string): string[] {
   const found = SPECIFIC_SECRETS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
   if (found.length > 0) return found;
-  return ASSIGNED_SECRET.test(text) ? ['assigned secret'] : [];
+  return assignedSecrets(text).length ? ['assigned secret'] : [];
 }
 
 const REMOVED = '[secret removed]';
@@ -148,12 +195,26 @@ export function redactSecrets(text: string): { text: string; count: number } {
   // A private key is removed through to its end line, not just its header.
   remove(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g);
   for (const [, pattern] of SPECIFIC_SECRETS) remove(new RegExp(pattern.source, 'g'));
-  out = out.replace(new RegExp(`(${ASSIGNED_NAME})${ASSIGNED_VALUE}`, 'gi'), (_whole, name: string) => { count++; return `${name}${REMOVED}`; });
+  // From the end, so earlier positions stay right as the text changes.
+  for (const secret of assignedSecrets(out).reverse()) {
+    const quote = /^["']/.test(secret.value) ? secret.value[0] : '';
+    out = `${out.slice(0, secret.index)}${secret.name}${quote}${REMOVED}${quote}${out.slice(secret.index + secret.whole.length)}`;
+    count++;
+  }
   return { text: out, count };
 }
 
-function readOrNull(file: string): string | null {
-  try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
+/**
+ * Writes `text` as one step, so a full disk never leaves the file cut short.
+ * A link is not followed: what it points to may not be this project's.
+ */
+function writeFile(file: string, text: string, report: SyncReport): boolean {
+  if (isLink(file)) {
+    report.problems.push(`${path.basename(file)} is a link, so ACP leaves it alone. Add the change to the file it points to, or replace the link with a file.`);
+    return false;
+  }
+  replaceFile(file, text);
+  return true;
 }
 
 /**
@@ -172,6 +233,7 @@ export function syncProject(root: string, options: { check?: boolean } = {}): Sy
   for (const rule of memory.rules) {
     for (const kind of findSecrets(`${rule.body}\n${rule.check ?? ''}`)) report.problems.push(`${kind} found in .acp/rules/${rule.name}.md. Remove it, then sync again.`);
   }
+  for (const file of memory.refused ?? []) report.problems.push(`${file} points outside the project, so ACP did not read it. Replace the link with the file itself.`);
   if (report.problems.length > 0) return report;
 
   // Nothing to share yet. Do not add an empty block to someone's AGENTS.md.
@@ -181,21 +243,34 @@ export function syncProject(root: string, options: { check?: boolean } = {}): Sy
   report.truncated = summary.truncated;
 
   const agentsPath = path.join(root, 'AGENTS.md');
-  const agents = syncBlock(readOrNull(agentsPath), summary.text);
-  report.agents = agents.status;
-  if (agents.status === 'conflict') {
-    report.problems.push('AGENTS.md: the ACP block was edited by hand. Move that edit into .acp/, restore the block, then sync again.');
-  } else if (agents.status !== 'unchanged' && !options.check) {
-    fs.writeFileSync(agentsPath, agents.text);
+  const agentsText = readUtf8(agentsPath);
+  if (agentsText === undefined) {
+    report.problems.push('AGENTS.md is not UTF-8 text, so ACP leaves it alone. Save it as UTF-8, then sync again.');
+  } else {
+    const agents = syncBlock(agentsText, summary.text);
+    report.agents = agents.status;
+    if (agents.status === 'conflict') {
+      report.problems.push('AGENTS.md: the ACP block was edited by hand. Move that edit into .acp/, restore the block, then sync again.');
+    } else if (agents.status !== 'unchanged' && !options.check) {
+      writeFile(agentsPath, agents.text, report);
+    }
   }
 
   const claudePath = path.join(root, 'CLAUDE.md');
-  const before = readOrNull(claudePath);
-  const claude = ensureClaudeImport(before);
-  if (claude.changed) {
-    report.claude = before === null ? 'created' : 'updated';
-    if (!options.check) fs.writeFileSync(claudePath, claude.text);
+  const before = readUtf8(claudePath);
+  // A CLAUDE.md that is a link to AGENTS.md already gives Claude Code the block.
+  if (before === undefined) report.problems.push('CLAUDE.md is not UTF-8 text, so ACP leaves it alone. Save it as UTF-8, then sync again.');
+  else if (!sameFile(claudePath, agentsPath)) {
+    const claude = ensureClaudeImport(before);
+    if (claude.changed) {
+      report.claude = before === null ? 'created' : 'updated';
+      if (!options.check) writeFile(claudePath, claude.text, report);
+    }
   }
 
   return report;
+}
+
+function sameFile(a: string, b: string): boolean {
+  try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
 }
