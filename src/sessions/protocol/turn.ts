@@ -78,12 +78,14 @@ function describe(call: Record<string, any>, cwd: string): string {
 
 /** Turns updates into the session's events: message pieces are joined, and each tool is named once. */
 class Updates {
+  /** True once the agent has said or done something the person can see. */
+  answered = false;
   readonly calls = new Map<string, Record<string, any>>();
   private readonly shown = new Set<string>();
   private message = '';
   private messageId: unknown;
 
-  constructor(private readonly cwd: string, private readonly emit: (event: AgentLine) => void) {}
+  constructor(private readonly cwd: string, private readonly send: (event: AgentLine) => void) {}
 
   take(update: Record<string, any>): void {
     if (update.sessionUpdate === 'agent_message_chunk') {
@@ -116,6 +118,11 @@ class Updates {
     const text = this.message.trim();
     this.message = '';
     if (text) this.emit({ text, kind: 'message' });
+  }
+
+  private emit(event: AgentLine): void {
+    this.answered = true;
+    this.send(event);
   }
 
   private show(call: Record<string, any>): void {
@@ -252,6 +259,9 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
     prompting = true;
     const { stopReason } = await connection.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: turn.prompt }] });
     takenUp();
+    updates.flush();
+    // Some agents end the turn normally when their model could not be reached.
+    if (stopReason === 'end_turn' && !updates.answered) return { status: 'failed', reason: `${turn.name} ended the turn without an answer. Its model may be unavailable, or its sign-in may have expired: try another model, or sign in again` };
     if (stopReason === 'end_turn') return { status: 'done' };
     return { status: 'failed', reason: `${turn.name} ${STOPPED[stopReason] ?? 'ended the turn without finishing'}` };
   };

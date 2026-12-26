@@ -59,9 +59,10 @@ async function prompt(id: number, sessionId: string, text: string) {
     case 'hang': say(sessionId, 'thinking'); return;
     case 'stubborn': process.on('SIGTERM', () => {}); say(sessionId, 'thinking'); return;
     case 'leaves-mode': update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'build' }); return;
+    case 'empty': update(sessionId, { sessionUpdate: 'usage_update', used: 0, size: 1000 }); update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hm' } }); return finish();
     case 'refusal': return finish('refusal');
     case 'rate-limited': return send({ id, error: { code: -32603, message: 'rate limited\nsecond line' } });
-    case 'client-files': save(() => {}); { const answer = await ask('fs/read_text_file', { sessionId, path: '/etc/hosts' }); save(state => state.log.push({ files: answer.error?.code })); } return finish();
+    case 'client-files': { const answer = await ask('fs/read_text_file', { sessionId, path: '/etc/hosts' }); save(state => state.log.push({ files: answer.error?.code })); } say(sessionId, 'ok'); return finish();
     default: {
       update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'private thought' } });
       say(sessionId, 'Hel', 'm1'); say(sessionId, 'lo.', 'm1');

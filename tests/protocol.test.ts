@@ -151,6 +151,14 @@ test('missing, signed out, another protocol version, a refusal and an error each
   assert.equal(limited.id, undefined, 'a request the agent never took up starts afresh next time');
 });
 
+test('a turn that ends with nothing said or done is not taken as done', async () => {
+  // Some agents end the turn normally when their model could not be reached.
+  const { outcome, id } = await setup('empty').run();
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.reason!, /without an answer/);
+  assert.equal(id, 'conv-1');
+});
+
 test('the agent is given no file access through acp', async () => {
   const { run, log } = setup('client-files');
   assert.equal((await run()).outcome.status, 'done');
