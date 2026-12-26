@@ -39,17 +39,17 @@ mode documented as making no changes; without one, acp offers edit only.
 | Agent | Start | Return | Ask mode | Edit mode | Signed in? | Evidence |
 |---|---|---|---|---|---|---|
 | OpenCode | `opencode acp` | resume, load | `plan` | `build` | `opencode auth list`; free models need none | Handshake, probe |
-| Kilo Code (new) | `kilo acp` | resume, load | `ask` | `code` | `kilo auth list` (output not read yet) | Handshake, probe |
+| Kilo Code (new) | `kilo acp` | resume, load | `ask` | `code` | `kilo auth list`, which still lists an expired sign-in | Handshake, probe. Requests were sent here, but the sign-in on this computer had expired |
 | Gemini CLI | `gemini --acp` | load | `plan`, when enabled | `autoEdit` | no command; `session/new` refuses | Probe, docs |
-| Qwen Code | `qwen --acp` | resume, load | `plan` | `auto-edit` | no command; `session/new` refuses | Probe, docs |
-| Kimi Code (new) | `kimi acp` | resume, load | `plan`, not promised: it "prioritizes" reading tools | default mode (ID not confirmed) | no command found; `session/new` refuses | Probe, docs |
-| Mistral Vibe (new) | `vibe-acp` | resume, load | not confirmed | not confirmed | no command found | Probe, docs |
+| Qwen Code | `qwen --acp` | resume, load | none over the protocol: its source offers no `plan` there | `acceptEdits` | no command; `session/new` refuses | Probe, source |
+| Kimi Code (new) | `kimi acp` | resume, load | `plan`: "Read-only planning; no tool execution" | `default`, which asks | no command found; `session/new` refuses | Probe, docs, source |
+| Mistral Vibe (new) | `vibe-acp` | resume, load | none | `accept-edits` | no command found | Probe, docs, source |
 | Cline | `cline --acp` | load | `plan` | `act` | no command found | Probe, docs |
-| Goose | `goose acp` | load | none | `approve` or `smart_approve` | no command found | Probe, docs |
-| GitHub Copilot CLI | `copilot --acp --stdio` | load | not confirmed over the protocol | not confirmed | no command | Probe, docs (public preview) |
+| Goose | `goose acp` | load | none | `approve`, which asks before every tool | no command found | Probe, docs, source |
+| GitHub Copilot CLI | `copilot --acp --stdio` | load | not confirmed over the protocol | its own default, which asks | no command | Probe, docs (public preview) |
 | Kiro CLI | `kiro-cli acp` | load in docs; the probe saw no capability | not documented | not documented | `kiro-cli whoami` | Docs and probe disagree |
 | Antigravity CLI | `agy acp` | resume, load | `plan`, not promised | `accept-edits` (ID not confirmed) | `agy login --status` | Probe, docs |
-| Grok Build | `grok agent stdio` | resume, load | `ask` exists; not documented as read-only | `default` | no command found | Probe, docs |
+| Grok Build | `grok agent stdio` | resume, load | `ask` exists, but is not documented as read-only | its own default, which asks | no command found | Probe, docs, source |
 | Factory Droid (new) | `droid exec --output-format acp-daemon` (registry), `acp` (its help) | resume, load | read-only is the default of `droid exec`; not confirmed over the protocol | `--auto low` | no command; `/login` inside it | Probe, docs |
 
 For every agent in this table:
@@ -69,7 +69,7 @@ For every agent in this table:
 |---|---|---|---|
 | Claude Code | `claude -p --output-format stream-json --session-id <id>` | `--resume <id>` | Works today. Reaches the protocol only through a separate adapter program |
 | Codex | `codex exec --json -` | `codex exec resume --json <id> -` | Works today. Same |
-| Pi | `pi --mode json` or `--mode rpc` | `--session <id>` | Documented. Ask is `--tools read,grep,find,ls`, though MCP tools can remain. Its protocol adapter is a separate program |
+| Pi | `pi --mode json` or `--mode rpc` | `--session <id>` | Documented, but whether JSON mode reads the request from standard input is not. Off until that is confirmed. Its protocol adapter is a separate program |
 
 ### One-off runs only
 
@@ -105,7 +105,9 @@ The worker starts the agent, returns to the conversation, sends one request
 and closes it. Nothing has to survive a restart of the server or the computer:
 the conversation ID is in the database, and the agent keeps the conversation.
 The cost is the agent's start on every turn, about 14 seconds for OpenCode and
-20 for Kilo Code in the handshakes here.
+20 for Kilo Code in the handshakes here. `acp stop` ends the worker and the
+agent together, as today; `session/cancel` is sent when a turn runs out of
+time or breaks its limits.
 
 `session/resume` is used where offered, since it does not replay the history;
 `session/load` otherwise, with the replay ignored. An agent offering neither
@@ -118,9 +120,10 @@ it were the old one.
   client selects it and checks that it took effect before sending the request;
   if it cannot, the turn ends without one. It refuses every approval except
   reading and searching. If the agent leaves the mode, the turn is stopped.
-- **Edit** approves changes to files inside the session's worktree, and
-  refuses commands and anything outside it, as Claude Code's edit mode does
-  now. What an agent does without asking is up to the agent, as today.
+- **Edit** selects the agent's documented edit mode. An agent documented to ask
+  before it acts may stay in its own default mode instead. acp then approves
+  changes to files inside the session's worktree, and refuses commands and
+  anything outside it, as Claude Code's edit mode does now. What an agent does without asking is up to the agent, as today.
 - The client offers no file or terminal access of its own, and never picks an
   "always allow" answer.
 - There is nobody to ask while a turn runs in the background, so acp answers
@@ -131,7 +134,9 @@ it were the old one.
 
 A line has a size limit. Lines that are not valid messages are counted, not
 stored. An agent that exits, stalls past the turn's limit or floods its output
-ends the turn as `needs you`, with the reason. Requests go only through
+ends the turn as `needs you`, with the reason. So does a turn that ends
+normally with nothing said or done: some agents hide a failed model that way.
+Requests go only through
 standard input. Only a tool's kind and a path inside the worktree reach the
 event log: titles, commands and arguments can carry secrets.
 
@@ -145,9 +150,10 @@ labelled "not yet tried" in the app and the docs. The label goes when one has.
 1. This plan.
 2. The adapter interface and the protocol client, tested against a fake agent
    and proven with OpenCode in a real two-turn conversation.
-3. Each agent that qualifies. OpenCode and Kilo Code can be tried here. Others
-   start as "not yet tried", edit only until their ask mode is confirmed. An
-   agent whose edit mode is not confirmed stays off.
+3. Each agent that qualifies: Kilo Code, Gemini CLI, Qwen Code, Kimi Code,
+   Mistral Vibe, Cline, Goose, GitHub Copilot CLI and Grok Build. All start as
+   "not yet tried". Kiro CLI, Antigravity CLI, Factory Droid and Pi stay off
+   until what is marked unconfirmed above is confirmed.
 4. The web app: choosing any ready agent and model, with the reason and the
    fix when one cannot be used.
 
