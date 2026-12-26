@@ -35,5 +35,7 @@ test('the production server gates data routes before handlers run', async () => 
  for(const route of ['/api/app/projects','/api/app/folders','/api/sessions','/api/usage','/api/app/threads/a/events'])assert.equal((await fetch(base+route)).status,401,route);
  assert.equal((await fetch(base+'/api/access',{headers:{authorization:'Bearer production-test-access-token'}})).status,200);
  const health=await fetch(base+'/healthz');assert.equal(health.status,200);assert.equal(health.headers.get('x-acp-instance'),'synthetic-instance');
+ // Every answer names the instance, so the desktop app can refuse a page from anything else on the port.
+ for(const route of ['/','/api/sessions'])assert.equal((await fetch(base+route)).headers.get('x-acp-instance'),'synthetic-instance',route);
  } finally {server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));fs.rmSync(dir,{recursive:true,force:true});}
 });

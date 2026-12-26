@@ -12,7 +12,7 @@
 // stays bytes from Git to the project: decoding it as text would turn a
 // non-UTF-8 byte into a different one.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -70,20 +70,23 @@ function parseNumstat(text: string): Array<{ path: string; added: number; remove
 export interface Expected { path: string; mode: string; sha: string | null }
 
 /** `--raw -z --no-abbrev`: the result the change leaves for every path it touches, and its submodule pointers. */
-function parseRaw(text: string): { result: Expected[]; gitlinks: string[] } {
+function parseRaw(text: string): { result: Expected[]; before: Expected[]; gitlinks: string[] } {
   const result: Expected[] = [];
+  const before: Expected[] = [];
   const gitlinks: string[] = [];
   const fields = text.split('\0');
   for (let i = 0; i < fields.length && fields[i];) {
-    const [srcMode, dstMode, , dstSha, status] = fields[i++].slice(1).split(' ');
+    const [srcMode, dstMode, srcSha, dstSha, status] = fields[i++].slice(1).split(' ');
     const paths = status[0] === 'R' || status[0] === 'C' ? [fields[i++], fields[i++]] : [fields[i++]];
     const target = paths.at(-1)!;
+    if (status[0] === 'R') before.push({path: paths[0], mode: srcMode, sha: srcSha}, {path: target, mode: '000000', sha: null});
+    else before.push({path: target, mode: srcMode, sha: srcMode === '000000' ? null : srcSha});
     if (srcMode === '160000' || dstMode === '160000') { gitlinks.push(target); continue; }
     // A rename's old name is gone afterwards; a copy's stays as it was.
     if (status[0] === 'R') result.push({ path: paths[0], mode: '000000', sha: null });
     result.push(status[0] === 'D' ? { path: target, mode: '000000', sha: null } : { path: target, mode: dstMode, sha: dstSha });
   }
-  return { result, gitlinks };
+  return { result, before, gitlinks };
 }
 
 /** Paths go over a UTF-8 JSON API; refuse names it cannot represent without changing them. */
@@ -103,11 +106,17 @@ export interface FullChange {
   gitlinks: string[];
   /** What the project must hold once this change is in it. */
   result: Expected[];
+  /** The complete preimage every touched path must still match before approval. */
+  before: Expected[];
+  /** What the secret scan reads: the lines the change adds, from the files' real contents. */
+  scan: { text: string; notChecked: string[] };
+  /** New files .gitignore keeps out of the change (an ignored folder is one entry). */
+  ignored: string[];
 }
 
 export async function readChanges(worktree: string, base: string, branch: string): Promise<FullChange> {
   const empty: Changes = { revision: null, base, branch, files: [], added: 0, removed: 0, diff: '', truncated: false, available: false };
-  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [] };
+  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [], before: [], scan: { text: '', notChecked: [] }, ignored: [] };
 
   const index = path.resolve(worktree, (await git(worktree, ['rev-parse', '--git-path', 'index'])).trim());
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-index-'));
@@ -117,21 +126,46 @@ export async function readChanges(worktree: string, base: string, branch: string
     const env = { GIT_INDEX_FILE: copy };
     // One snapshot: `add -A` once (it follows .gitignore), then every read
     // below comes from that same index.
-    await git(worktree, ['add', '-A'], env);
+    await git(worktree, ['add', '-A', '--', '.', ':(exclude).acp/local/**'], env);
     // Private inputs remain private even if the agent force-staged them.
     const paths = ['--', '.', ':(exclude).acp/local/**'];
-    const args = (extra: string[]) => ['diff', '--cached', '--no-textconv', '--no-color', '-M', ...extra, base, ...paths];
-    const diff = (extra: string[]) => git(worktree, args(extra), env);
-    const metadata = async (extra: string[]) => utf8Paths(await gitBytes(worktree, args(extra), env));
-    const [numstat, names, raw, fullDiff, patch] = await Promise.all([
+    // --ignore-submodules=none: a person's diff.ignoreSubmodules must not hide a moved pointer from the submodule check.
+    // --no-ext-diff, --no-textconv: what the review shows is the change itself, never what a configured tool prints.
+    const args = (extra: string[], specs = paths) => ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', ...extra, base, ...specs];
+    const diff = (extra: string[], specs = paths) => git(worktree, args(extra, specs), env);
+    const metadata = async (extra: string[], specs = paths) => utf8Paths(await gitBytes(worktree, args(extra, specs), env));
+    const [numstat, names, raw, readable, patch, ignoredList] = await Promise.all([
       metadata(['--numstat', '-z']),
       metadata(['--name-status', '-z']),
       metadata(['--raw', '-z', '--no-abbrev']),
       diff([]),
-      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '-M', '--binary', '--full-index', base, ...paths], env),
+      gitBytes(worktree, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
+      gitBytes(worktree, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z', ...paths], env),
     ]);
     const statusOf = parseNameStatus(names);
-    const files: ChangedFile[] = parseNumstat(numstat).map(file => ({
+    const shape = parseRaw(raw);
+    const contents = await blobContents(worktree, [...shape.before, ...shape.result]);
+    const binaryAt = (file: string) => [...shape.before, ...shape.result].some(item => item.path === file && item.sha !== null && contents.get(item.sha)?.includes(0));
+    let counted = parseNumstat(numstat);
+    let fullDiff = readable;
+    // An attribute (-diff, binary) can make Git show text as "Binary files
+    // differ". Such files are shown and counted as the text they are; only a
+    // file whose contents are binary is shown as binary.
+    const forced = counted.filter(file => file.binary && !binaryAt(file.path) && !binaryAt(statusOf.get(file.path)?.from ?? file.path));
+    if (forced.length) {
+      const names = forced.flatMap(file => [file.path, statusOf.get(file.path)?.from ?? null]).filter((name): name is string => name !== null);
+      const only = ['--', ...names.map(name => `:(literal)${name}`)];
+      const rest = [...paths, ...names.map(name => `:(exclude,literal)${name}`)];
+      const [textDiff, restDiff] = await Promise.all([diff(['--text'], only), diff([], rest)]);
+      // --numstat keeps such a file binary even with --text, so each is counted from its own text diff.
+      const recount = await Promise.all(forced.map(async file => {
+        const specs = ['--', ...[file.path, statusOf.get(file.path)?.from].filter((name): name is string => Boolean(name)).map(name => `:(literal)${name}`)];
+        return { ...file, ...countLines(await diff(['--text'], specs)), binary: false };
+      }));
+      counted = counted.map(file => recount.find(item => item.path === file.path) ?? file);
+      fullDiff = restDiff + textDiff;
+    }
+    const files: ChangedFile[] = counted.map(file => ({
       ...file,
       status: statusOf.get(file.path)?.status ?? 'modified',
       previousPath: statusOf.get(file.path)?.from ?? null,
@@ -151,27 +185,62 @@ export async function readChanges(worktree: string, base: string, branch: string
       },
       patch,
       fullDiff,
-      ...(({ result, gitlinks }) => ({ result, gitlinks }))(parseRaw(raw)),
+      ...shape,
+      scan: addedText(shape, contents),
+      ignored: utf8Paths(ignoredList).split('\0').filter(Boolean),
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 
-/**
- * Only the lines the change adds, which is where a new secret would be.
- * Read hunk by hunk: inside a hunk every "+" line is added content, even one
- * that starts "+++"; outside a hunk such a line is a file header.
- */
-export function addedLines(patch: string): string {
-  const added: string[] = [];
+/** Lines a unified diff adds and removes, counted inside its hunks. */
+function countLines(text: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
   let inHunk = false;
-  for (const line of patch.split('\n')) {
-    if (line.startsWith('diff --git ') || line === 'GIT binary patch') { inHunk = false; continue; }
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
     if (line.startsWith('@@')) { inHunk = true; continue; }
-    if (inHunk && line.startsWith('+')) added.push(line.slice(1));
+    if (!inHunk) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
   }
-  return added.join('\n');
+  return { added, removed };
+}
+
+/** The contents of these blobs, read as Git stores them, whatever attributes or diff settings say. */
+async function blobContents(worktree: string, items: Expected[]): Promise<Map<string, Buffer>> {
+  const out = new Map<string, Buffer>();
+  for (const item of items) {
+    if (item.sha === null || item.mode === '160000' || out.has(item.sha)) continue;
+    out.set(item.sha, await gitBytes(worktree, ['cat-file', 'blob', item.sha]));
+  }
+  return out;
+}
+
+/**
+ * The lines each changed file gains, from its real contents before and
+ * after. A file with a NUL byte is binary: it is listed as not checked,
+ * never read as clean.
+ */
+function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>): { text: string; notChecked: string[] } {
+  const added: string[] = [];
+  const notChecked: string[] = [];
+  for (const item of shape.result) {
+    if (item.sha === null || item.mode === '160000') continue;
+    const after = contents.get(item.sha)!;
+    if (after.includes(0)) { notChecked.push(item.path); continue; }
+    const was = shape.before.find(entry => entry.path === item.path);
+    const old = was?.sha ? contents.get(was.sha) : undefined;
+    const seen = new Map<string, number>();
+    if (old && !old.includes(0)) for (const line of old.toString('utf8').split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);
+    for (const line of after.toString('utf8').split('\n')) {
+      const count = seen.get(line) ?? 0;
+      if (count) seen.set(line, count - 1); else added.push(line);
+    }
+  }
+  return { text: added.join('\n'), notChecked };
 }
 
 /** The paths a change touches: each file, and the old name of each rename. */
@@ -191,8 +260,8 @@ export async function projectEditsIn(root: string, files: string[]): Promise<str
   const specs = ['--', ...files.map(file => `:(literal)${file}`)];
   const names = async (args: string[]) => (await git(root, [...args, ...specs])).split('\0').filter(Boolean);
   const found = [
-    ...(await names(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD'])),
-    ...(await names(['diff', '--no-renames', '--name-only', '-z'])),
+    ...(await names(['diff', '--cached', '--ignore-submodules=none', '--no-renames', '--name-only', '-z', 'HEAD'])),
+    ...(await names(['diff', '--ignore-submodules=none', '--no-renames', '--name-only', '-z'])),
     ...(await names(['ls-files', '--others', '--exclude-standard', '-z'])),
   ];
   return [...new Set(found.filter(file => files.includes(file)))];
@@ -219,7 +288,11 @@ async function withPatchFile<T>(patch: Buffer, use: (file: string) => Promise<T>
 const firstLine = (error: unknown, fallback: string) => ((error as { stderr?: string }).stderr ?? String(error)).trim().split('\n')[0] || fallback;
 
 /** Whether the patch applies to the project as it is now; the reason when it does not. */
-export async function checkApplies(root: string, patch: Buffer): Promise<string | null> {
+export async function checkApplies(root: string, patch: Buffer, before?: Expected[]): Promise<string | null> {
+  // The reviewed input exactly: content and mode of every touched path. A
+  // change committed since, even outside the edited lines, means the result
+  // would not be what was reviewed.
+  if (before && !await holdsResult(root, before)) return 'Your project has changed these files since this thread started, for example by another approved change. Reject this change, or ask for it again in a new thread from the project as it is now';
   return withPatchFile(patch, async file => {
     try {
       await git(root, ['apply', '--check', '--binary', ...KEEP_BYTES, file]);
@@ -246,7 +319,7 @@ async function stateNow(root: string, file: string, fileModes: boolean): Promise
   if (stat.isSymbolicLink()) {
     const sha = await new Promise<string>((resolve, reject) => {
       const child = execFile('git', ['hash-object', '--stdin'], { cwd: root }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
-      child.stdin?.end(fs.readlinkSync(full));
+      child.stdin?.end(fs.readlinkSync(full, {encoding: 'buffer'}));
     });
     return { path: file, mode: '120000', sha };
   }
@@ -287,6 +360,48 @@ export async function holdsResult(root: string, expected: Expected[]): Promise<b
 }
 
 /** Writes the patch into the project's files. It does not stage, commit or merge. */
-export async function applyToProject(root: string, patch: Buffer): Promise<void> {
-  await withPatchFile(patch, file => git(root, ['apply', '--binary', ...KEEP_BYTES, file]));
+/**
+ * Writes the patch into the project's files. It does not stage, commit or merge.
+ *
+ * Git writes the files in a child process, which outlives this one if this
+ * one is killed (on macOS and Linux; on Windows Node runs it in this
+ * process's job, which ends with it). `onStarted` records that child before it can write
+ * anything: Git reads its patch from its input, and gets it only once
+ * `onStarted` has returned. If this process dies before then, Git reads an
+ * empty input and writes nothing; if `onStarted` throws, Git is stopped
+ * before it gets the patch.
+ */
+export async function applyToProject(root: string, patch: Buffer, options: { command?: string[]; onStarted?: (pid: number) => void } = {}): Promise<void> {
+  const [file, ...prefix] = options.command ?? ['git'];
+  // Git's messages go to a file, not a pipe: if this process is killed, a
+  // pipe to it would end Git (SIGPIPE) the moment Git wrote a warning, part
+  // way through writing the project.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-apply-'));
+  const messages = path.join(temp, 'stderr');
+  const fd = fs.openSync(messages, 'w');
+  try {
+    const child = spawn(file, [...prefix, 'apply', '--binary', ...KEEP_BYTES], { cwd: root, stdio: ['pipe', 'ignore', fd], windowsHide: true });
+    const input = child.stdin!;
+    // A write error on Git's input is the same failure as Git's own exit.
+    input.on('error', () => {});
+    const exited = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', code => resolve(code)); });
+    try {
+      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+      options.onStarted?.(child.pid!);
+    } catch (error) {
+      input.destroy();
+      child.kill();
+      await exited.catch(() => null);
+      throw error;
+    }
+    input.end(patch);
+    const code = await exited;
+    if (code !== 0) {
+      const stderr = fs.readFileSync(messages, 'utf8').slice(0, 64_000);
+      throw Object.assign(new Error(`git apply failed: ${stderr.trim().split('\n')[0] || `exit ${code}`}`), { stderr });
+    }
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }
