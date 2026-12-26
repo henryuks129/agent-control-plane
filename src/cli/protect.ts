@@ -1,0 +1,109 @@
+// Keeps acp's own folders out of the person's Git repository.
+//
+// By default acp keeps its data (the API token, session logs, the database)
+// and its worktrees inside the project. Nothing else would tell Git to ignore
+// them, so `git add -A` would stage the token and `git clean -fd` would delete
+// every session. Before acp writes there, the folders are added to the
+// repository's `info/exclude`. That file is never committed, so the person's
+// own `.gitignore` and history are unchanged.
+
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { lockGitRepository, LockBusy } from '../skills/import.js';
+import { addIgnoreLine } from '../skills/files.js';
+
+const exec = promisify(execFile);
+
+/** Where the sessions API keeps its token (see `apiToken`). */
+const TOKEN_FILE = 'api-token';
+const LOCK_WAIT_MS = 2000;
+
+/** A path as the system spells it, for a path that may not exist yet. */
+function realPath(target: string): string {
+  const rest: string[] = [];
+  for (let current = path.resolve(target); ; current = path.dirname(current)) {
+    try { return path.join(fs.realpathSync.native(current), ...rest.reverse()); } catch { /* not there yet */ }
+    if (path.dirname(current) === current) return path.resolve(target);
+    rest.push(path.basename(current));
+  }
+}
+
+/** One folder, by its exact name, as a line of a Git ignore list: no character in it is a wildcard. */
+function ignoreLine(relative: string): string {
+  return `/${relative.split(path.sep).join('/').replace(/[\\*?[\]]/g, char => `\\${char}`)}/`;
+}
+
+/** Waits briefly for an import changing the same list; a lock left behind by a stopped import is not waited on for long. */
+async function repositoryLock(root: string): Promise<(() => void) | null> {
+  for (const until = Date.now() + LOCK_WAIT_MS; ;) {
+    try { return lockGitRepository(root); } catch (error) {
+      // Each line is checked again after it is written, so going ahead without the lock loses nothing.
+      if (!(error instanceof LockBusy) || Date.now() > until) return null;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
+
+const quoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Adds acp's data and worktree folders to Git's ignore list when they are
+ * inside the repository `root` belongs to. Returns warnings for the person:
+ * files in those folders that Git already tracks, which an ignore list cannot
+ * untrack. Throws, with a way out, when the list cannot be written: acp must
+ * not run with its token visible to Git. Outside Git it does nothing.
+ */
+export async function protectAcpFolders(root: string, folders: { dataDir: string; worktreeDir: string }): Promise<string[]> {
+  let top: string;
+  let file: string;
+  try {
+    const { stdout } = await exec('git', ['rev-parse', '--show-toplevel', '--git-path', 'info/exclude'], { cwd: root });
+    const [shown, exclude] = stdout.trim().split(/\r?\n/);
+    top = realPath(shown);
+    file = path.resolve(root, exclude);
+  } catch {
+    return [];
+  }
+
+  const inside = [folders.dataDir, folders.worktreeDir]
+    .map(folder => path.relative(top, realPath(folder)))
+    .filter(relative => relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+  const lines = [...new Set(inside.map(ignoreLine))];
+
+  const present = () => { try { return fs.readFileSync(file, 'utf8').split(/\r?\n/); } catch { return []; } };
+  if (lines.some(line => !present().includes(line))) {
+    const release = await repositoryLock(root);
+    try {
+      for (const line of lines) addIgnoreLine(file, line);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`acp could not add its folders to Git's ignore list, ${file} (${reason}). `
+        + 'Without them there, Git would offer acp\'s API token, logs and worktrees as files to commit, and git clean would delete them, so acp did not start.\n'
+        + `Make that file writable, or add these lines to it yourself:\n${lines.map(line => `  ${line}`).join('\n')}\n`
+        + 'or set ACP_DATA_DIR and ACP_WORKTREE_DIR to folders outside this project.');
+    } finally { release?.(); }
+  }
+
+  // Ignoring a file does not untrack it. Only the names are read; nothing is
+  // printed from the files, and the index is left for the person to change.
+  const warnings: string[] = [];
+  const token = path.relative(top, realPath(path.join(folders.dataDir, TOKEN_FILE))).split(path.sep).join('/');
+  for (const relative of [...new Set(inside)]) {
+    const shown = relative.split(path.sep).join('/');
+    const { stdout } = await exec('git', ['ls-files', '-z', '--', shown], { cwd: top });
+    const tracked = stdout.split('\0').filter(Boolean);
+    if (tracked.length === 0) continue;
+    if (tracked.includes(token)) {
+      warnings.push(`Git tracks acp's API token (${token}). An ignore list does not stop that, and anyone who can read this repository may have it. `
+        + `To fix it: stop acp; untrack it with git rm --cached -- ${quoted(token)} and commit; delete the file, so acp makes a new token when it next starts; `
+        + 'and treat the old token as exposed: if it was ever pushed, it stays in the history.');
+    }
+    const others = tracked.filter(name => name !== token);
+    if (others.length > 0) {
+      warnings.push(`Git tracks ${others.length} file${others.length === 1 ? '' : 's'} in acp's folder ${shown}/. Untrack ${others.length === 1 ? 'it' : 'them'} with git rm -r --cached -- ${quoted(shown)} and commit.`);
+    }
+  }
+  return warnings;
+}
