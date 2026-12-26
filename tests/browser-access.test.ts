@@ -117,3 +117,25 @@ test('configured remote instances do not bootstrap through a header-stripping lo
     },env);
   }
 });
+
+test('look-alike local requests cannot open a session or use one without this tab', async () => instance(async base => {
+  const port = new URL(base).port;
+  const refused: Array<{method?: string; headers: Record<string,string>}> = [
+    // A site whose name now points at this computer (DNS rebinding).
+    {headers:{host:`rebound.example:${port}`, origin:`http://rebound.example:${port}`}},
+    // A sandboxed frame or a page opened from a file sends Origin: null.
+    {headers:{origin:'null'}},
+    // Only a POST from the page itself opens a session.
+    {method:'GET', headers:{origin:base}},
+  ];
+  for (const {method, headers} of refused) {
+    const response = await fetch(base+'/api/access',{method:method ?? 'POST',headers:{'content-type':'application/json',...headers},body:method === 'GET' ? undefined : '{}'});
+    assert.ok(response.status===401 || response.status===403, JSON.stringify(headers));
+    assert.equal(response.headers.get('set-cookie'),null, JSON.stringify(headers));
+  }
+  // A cookie that leaked to another program, without this tab's instance id, cannot write either.
+  const opened = await fetch(base+'/api/access',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:'{}'});
+  const cookie = opened.headers.get('set-cookie')!.split(';')[0];
+  const write = await fetch(base+'/api/app/threads',{method:'POST',headers:{cookie,origin:base,'content-type':'application/json'},body:'{}'});
+  assert.equal(write.status,409);
+}));
