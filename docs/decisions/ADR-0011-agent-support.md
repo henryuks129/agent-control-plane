@@ -38,7 +38,7 @@ mode documented as making no changes; without one, acp offers edit only.
 
 | Agent | Start | Return | Ask mode | Edit mode | Signed in? | Evidence |
 |---|---|---|---|---|---|---|
-| OpenCode | `opencode acp` | resume, load | `plan` | `build` | `opencode auth list`; free models need none | Handshake, probe |
+| OpenCode | `opencode acp` | resume, load | `plan` | `build` | `opencode auth list`; free models need none | Real conversations, asks and edits |
 | Kilo Code (new) | `kilo acp` | resume, load | `ask` | `code` | `kilo auth list`, which still lists an expired sign-in | Handshake, probe. Requests were sent here, but the sign-in on this computer had expired |
 | Gemini CLI | `gemini --acp` | load | `plan`, when enabled | `autoEdit` | no command; `session/new` refuses | Probe, docs |
 | Qwen Code | `qwen --acp` | resume, load | none over the protocol: its source offers no `plan` there | `acceptEdits` | no command; `session/new` refuses | Probe, source |
@@ -123,12 +123,23 @@ it were the old one.
 - **Edit** selects the agent's documented edit mode. An agent documented to ask
   before it acts may stay in its own default mode instead. acp then approves
   changes to files inside the session's worktree, and refuses commands and
-  anything outside it, as Claude Code's edit mode does now. What an agent does without asking is up to the agent, as today.
+  anything outside it, as Claude Code's edit mode does now.
+- **These rules answer an agent that asks. They do not limit one that acts
+  without asking**, which is up to the agent and the person's settings for it.
 - The client offers no file or terminal access of its own, and never picks an
   "always allow" answer.
-- There is nobody to ask while a turn runs in the background, so acp answers
-  from these rules. The person approves the whole change at the end. Asking
-  during a turn would be a separate decision.
+- A request is judged by what it would do, not by its title or the kind it
+  claims: a command inside an "edit" is a command. One that names no path, or
+  is of a kind acp does not know, is refused.
+- "Inside the worktree" means the real path, with links followed even when what
+  they point at does not exist yet. Git's own data, hook folders, agents'
+  settings files, and reading `.env` files are refused inside it as well.
+- Every request goes to one decision function, `Decide` in
+  `src/sessions/protocol/permission.ts`. Its default answers from these rules,
+  since nobody is there to ask while a turn runs in the background. Permission
+  modes and answering in the app replace that function and nothing else.
+- Each question and answer is recorded in the thread, without a command's
+  arguments. A refused command says that it was not run.
 
 ### 4. Nothing an agent sends is trusted
 
@@ -136,8 +147,7 @@ A line has a size limit. Lines that are not valid messages are counted, not
 stored. An agent that exits, stalls past the turn's limit or floods its output
 ends the turn as `needs you`, with the reason. So does a turn that ends
 normally with nothing said or done: some agents hide a failed model that way.
-Requests go only through
-standard input. Only a tool's kind and a path inside the worktree reach the
+Requests go only through standard input. Only a tool's kind and a path inside the worktree reach the
 event log: titles, commands and arguments can carry secrets.
 
 ### 5. "Not yet tried"

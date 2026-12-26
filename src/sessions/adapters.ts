@@ -7,6 +7,7 @@ import type { ProgramOpener } from '../providers/open.js';
 import { agentById, type AgentDefinition, type AgentId, type RunMode } from '../providers/registry.js';
 import { SIGN_IN_REFUSED } from '../providers/run.js';
 import { newAgentSessionId, readAgentEvents, sessionTurnArgs, type AgentLine } from './agents.js';
+import type { Decide } from './protocol/permission.js';
 import { runProtocolTurn, type ProtocolAgent } from './protocol/turn.js';
 
 export interface AdapterTurn {
@@ -31,7 +32,12 @@ export interface AdapterResult {
   conversationId?: string;
 }
 
-export interface AdapterDeps { run: CommandRunner; open: ProgramOpener }
+export interface AdapterDeps {
+  run: CommandRunner;
+  open: ProgramOpener;
+  /** Answers an agent that asks before using a tool; see protocol/permission.ts. Without it, the thread's mode decides. */
+  decide?: Decide;
+}
 
 export interface ConversationAdapter {
   /** True when a turn is several messages between tool calls, and the checkpoint should keep them all. */
@@ -119,7 +125,7 @@ function protocolAdapter(agent: AgentDefinition, protocol: ProtocolAgent): Conve
   return {
     joinMessages: true,
     async turn(turn, deps) {
-      const outcome = await runProtocolTurn(protocol, { ...turn, name: agent.name, binary: agent.binary, timeoutMs: turn.minutes * 60_000 }, deps.open);
+      const outcome = await runProtocolTurn(protocol, { ...turn, name: agent.name, binary: agent.binary, timeoutMs: turn.minutes * 60_000, decide: deps.decide }, deps.open);
       switch (outcome.status) {
         case 'done': return { exitCode: 0, status: 'done' };
         case 'missing': return notInstalled(agent);

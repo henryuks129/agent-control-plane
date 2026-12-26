@@ -15,7 +15,7 @@ export interface ConnectionHandlers {
   write(line: string): void;
   notification(method: string, params: Record<string, any>): void;
   /** Answers the agent's request, or returns undefined when acp does not offer the method. */
-  request(method: string, params: Record<string, any>): object | undefined;
+  request(method: string, params: Record<string, any>): Promise<object | undefined>;
   /** Called once, when the output cannot be read any further. */
   broken(error: ConnectionError): void;
 }
@@ -88,8 +88,12 @@ export class Connection {
     const params = isObject(message.params) ? message.params : {};
     if (typeof message.method !== 'string') return this.settle(message);
     if (message.id === undefined || message.id === null) return this.handlers.notification(message.method, params);
-    const result = this.handlers.request(message.method, params);
-    this.send(result ? { id: message.id, result } : { id: message.id, error: { code: -32601, message: 'Method not found' } });
+    const { id } = message;
+    // Reading goes on while an answer is decided. It is not sent once the connection has ended.
+    this.handlers.request(message.method, params).then(
+      result => { if (!this.failure) this.send(result ? { id, result } : { id, error: { code: -32601, message: 'Method not found' } }); },
+      () => { if (!this.failure) this.send({ id, error: { code: -32603, message: 'Internal error' } }); },
+    );
   }
 
   private settle(message: Record<string, any>): void {

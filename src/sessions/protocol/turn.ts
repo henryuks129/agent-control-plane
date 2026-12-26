@@ -5,9 +5,9 @@
 import path from 'node:path';
 import type { ProgramOpener } from '../../providers/open.js';
 import type { RunMode } from '../../providers/registry.js';
-import { commandProgram, type AgentLine } from '../agents.js';
+import type { AgentLine } from '../agents.js';
 import { AgentError, Connection, ConnectionError } from './connection.js';
-import { allowed, insideWorktree, permissionAnswer, toolPaths } from './permission.js';
+import { approvalRequest, decideByMode, insideWorktree, onceOption, permissionAnswer, toolPaths, toolProgram, type Decide, type Decision } from './permission.js';
 
 export interface ProtocolAgent {
   /** Arguments that start the agent as a protocol server. */
@@ -29,6 +29,8 @@ export interface ProtocolTurn {
   /** The conversation to return to. Without one, the turn starts one. */
   conversationId?: string;
   timeoutMs: number;
+  /** Answers the agent when it asks before using a tool. Without it, the thread's mode decides. */
+  decide?: Decide;
   onEvent(event: AgentLine): void;
   onSpawn?(pid: number): void;
 }
@@ -71,7 +73,8 @@ const kindName = (kind: unknown) => (typeof kind === 'string' && KINDS.has(kind)
 
 /** What a tool call did: its kind and a path in the worktree, or the program it ran. Never its title or arguments. */
 function describe(call: Record<string, any>, cwd: string): string {
-  if (call.kind === 'execute' && typeof call.rawInput?.command === 'string') return commandProgram(call.rawInput.command);
+  const program = toolProgram(call);
+  if (program !== undefined) return program;
   const target = toolPaths(call).map(name => insideWorktree(cwd, name)).find(Boolean);
   return target ? `[${kindName(call.kind)}] ${target.split(path.sep).join('/')}` : `[${kindName(call.kind)}]`;
 }
@@ -95,23 +98,34 @@ class Updates {
     } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       this.flush();
       const call = this.merge(update);
-      // The path often comes after the call is announced, so wait for it.
-      if (toolPaths(call).length || ['in_progress', 'completed', 'failed'].includes(call.status)) this.show(call);
+      // The path or the command often comes after the call is announced, so wait for it.
+      const known = call.kind === 'execute' ? toolProgram(call) !== undefined : toolPaths(call).length > 0 || call.status === 'in_progress';
+      if (known || ['completed', 'failed'].includes(call.status)) this.show(call);
     }
   }
 
   /** The call with everything said about it so far; a permission request may give only its ID. */
   merge(call: Record<string, any>): Record<string, any> {
+    const earlier: Record<string, any> = this.calls.get(String(call.toolCallId)) ?? {};
     const given = Object.fromEntries(Object.entries(call).filter(([, value]) => value !== undefined && value !== null));
-    const merged = { ...this.calls.get(String(call.toolCallId)), ...given };
+    const merged: Record<string, any> = { ...earlier, ...given };
+    // A later message can leave out what an earlier one said. For an approval
+    // that must not hide a path, a command or a change.
+    for (const list of ['locations', 'content']) if (Array.isArray(earlier[list]) && Array.isArray(given[list])) merged[list] = [...earlier[list], ...given[list]];
+    if (earlier.rawInput && given.rawInput) merged.rawInput = { ...earlier.rawInput, ...given.rawInput };
+    if (['edit', 'delete', 'move'].includes(earlier.kind) && ['read', 'search'].includes(given.kind)) merged.kind = earlier.kind;
     this.calls.set(String(call.toolCallId), merged);
     return merged;
   }
 
-  refused(call: Record<string, any>): void {
+  /** Puts the question and its answer in the thread. A refusal is not a step the person may leave folded: it is what was not done. */
+  decided(call: Record<string, any>, decision: Decision): void {
     this.flush();
+    const what = describe(call, this.cwd);
+    if (decision.allow) return this.emit({ text: `[allowed] ${what}`, kind: 'action' });
     this.shown.add(String(call.toolCallId));
-    this.emit({ text: `[refused] ${describe(call, this.cwd)}`, kind: 'action' });
+    const why = decision.reason ?? 'it was not approved';
+    this.emit({ kind: 'error', text: what.startsWith('$') ? `Refused: ${what}. It was not run, because ${why}. If it was a test or a check, that has not been done.` : `Refused: ${what}. It was not done, because ${why}.` });
   }
 
   flush(): void {
@@ -193,14 +207,22 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
       if (turn.mode === 'ask' && mode !== undefined && mode !== wantedMode) return interrupt(new TurnFailure(`${turn.name} left its read-only mode, so the turn was stopped`));
       updates.take(update);
     },
-    request: (method, params) => {
+    request: async (method, params) => {
       if (method !== 'session/request_permission') return undefined;
-      if (!prompting || params.sessionId !== sessionId) return permissionAnswer(false, params.options);
+      const refusal = permissionAnswer(onceOption(false, params.options));
+      if (!prompting || params.sessionId !== sessionId) return refusal;
       takenUp();
       const call = updates.merge(params.toolCall ?? {});
-      const allow = allowed(turn.mode, turn.cwd, call);
-      if (!allow) updates.refused(call);
-      return permissionAnswer(allow, params.options);
+      try {
+        let decision = await (turn.decide ?? decideByMode)(approvalRequest(turn.mode, turn.cwd, call));
+        const option = onceOption(decision.allow, params.options);
+        if (decision.allow && option === undefined) decision = { allow: false, reason: 'the agent gave no way to allow it only this once' };
+        updates.decided(call, decision);
+        return permissionAnswer(option);
+      } catch (error) {
+        interrupt(error as Error);
+        return refusal;
+      }
     },
   }, lineBytes);
 
