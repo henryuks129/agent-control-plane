@@ -4,8 +4,8 @@
 
 import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
-import { readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
-import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
+import { followSession, readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
+import { listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
 import { runTurn } from './worker.js';
 
@@ -28,7 +28,8 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 const PAUSED = {
   failed: 'the last turn needs you',
   stopped: 'you stopped the agent',
-  restarted: 'acp or this computer restarted',
+  // Also true of a queue made in the terminal before the app was opened.
+  restarted: 'this was queued before acp or this computer last started',
   'not-started': 'the next message could not start',
 };
 const agentName = (session: Session) => agentById(session.agent)?.name ?? session.agent;
@@ -116,6 +117,9 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
 
   if (command === 'sessions:list') {
     const all = args.includes('--all');
+    // This look may be what records a lost worker's turn as done. With the app
+    // closed nothing else would then start what waited behind it.
+    await startQueued(where, deps).catch(() => {});
     const ref = args.find(arg => !arg.startsWith('--'));
     if (ref) {
       const { session, turns } = await showSession(where, ref, deps);

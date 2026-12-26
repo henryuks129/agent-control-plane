@@ -186,7 +186,12 @@ and leaves the queue paused.
 when they added it, or pressed Resume. A queue holding a message agreed to
 before the restart is paused by the first command, request or worker that
 looks at the sessions, before it can start anything. Only that time counts: a
-turn run since, or an edit, is not a Resume.
+turn run since, or an edit, is not a Resume. Opening the app counts as a
+restart even if only the terminal was used before, so the message shown says
+that the work was queued before acp or the computer last started.
+
+A pause keeps its reason until a turn is stopped: a stop that finds nothing
+running, or cannot be confirmed, does not replace what the person was told.
 
 **Stop.** Stop cancels the turn that is open. If that turn came from the queue
 and its worker had not yet taken it, the message is cancelled with it: it
@@ -207,7 +212,9 @@ again.
 
 **Who starts the next message.** The worker, after its own turn, so a queue
 moves on with the app closed, as a turn does. The server also looks every two
-seconds, for a slot freed by a stop or a lost worker. When several sessions
+seconds, for a slot freed by a stop or a lost worker. With the app closed,
+the worker stays until its agent is confirmed gone, and if it is lost before
+that, `acp follow` and `acp sessions` start what waits. When several sessions
 wait for a slot, the one idle longest goes first.
 
 **Approval.** A turn is opened only if the session has no decision, checked

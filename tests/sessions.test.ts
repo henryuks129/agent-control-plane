@@ -14,7 +14,8 @@ import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { holdUntilSettled, parseWindowsTree, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
-import { followSession, listSessions, readOutput, releaseOwnLaunch, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
+import { followSession } from '../src/sessions/queue.js';
+import { listSessions, readOutput, releaseOwnLaunch, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn, gitState } from '../src/sessions/worker.js';
 
@@ -581,6 +582,25 @@ test('when the agent cannot be confirmed gone, the worker leaves the session wor
   const store = new SessionStore(project.dataDir);
   assert.equal(store.get(session.id)!.status, 'working');
   assert.equal(store.turns(session.id)[0].endedAt, undefined);
+});
+
+test('a worker stays until its agent is confirmed gone, so there is someone to end the turn and start what waits', { skip: process.platform === 'win32' }, async () => {
+  const project = tempProject();
+  let looks = 0;
+  // The listing cannot be read more often than one round of checks asks.
+  const list = () => (++looks > 5 ? [] : undefined);
+  assert.equal(await realSessionDeps(project, list, undefined, 1).settle!(), true);
+  assert.equal(looks, 6);
+});
+
+test('while the worker waits for what its agent left running, the log says so', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const settle = () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 100));
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle, settleNoteMs: 1 });
+  assert.match(readOutput(project.dataDir, session.id, 0).text, /to exit; ACP keeps checking[\s\S]*· done/);
 });
 
 test('a worker counts as running while anything it started is still running', { skip: process.platform === 'win32' }, async () => {

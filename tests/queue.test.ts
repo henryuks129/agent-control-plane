@@ -12,8 +12,8 @@ import { withDecisions } from '../src/app/decisions.js';
 import type { Attachment, QueuedMessage, Review, SentMessage, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary } from '../src/app/contracts.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
 import { runSessionsCommand } from '../src/sessions/cli.js';
-import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendOrQueue, startQueued, watchQueues } from '../src/sessions/queue.js';
-import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
+import { editQueued, followSession, moveQueued, readQueue, removeQueued, resumeQueue, sendOrQueue, startQueued, watchQueues } from '../src/sessions/queue.js';
+import { listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn } from '../src/sessions/worker.js';
 import { newerQueue, savedDraft } from '../src/app/queue-view.js';
@@ -254,6 +254,72 @@ test('Stop between two turns holds the queue instead of finding nothing to stop'
   assert.equal(p.started.length, 1);
   assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
   await assert.rejects(stopSession(p.where, id, p.deps), /nothing to stop/);
+});
+
+test('a stop that finds nothing to stop keeps why the queue is paused', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  p.agent.fail = true;
+  await p.work(id);
+  const before = readQueue(p.where, id).paused;
+  assert.match(before!.detail!, /exited with code 1/);
+  await assert.rejects(stopSession(p.where, id, p.deps), /nothing to stop/);
+  assert.deepEqual(readQueue(p.where, id).paused, before);
+});
+
+test('a stop that could not be confirmed keeps why the queue was paused; one that was says so', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  p.agent.fail = true;
+  await p.work(id);
+  const before = readQueue(p.where, id).paused;
+  await send(p, id, 'Do this instead');
+  await assert.rejects(stopSession(p.where, id, { ...p.deps, stopProcess: () => {} }), /could not confirm/);
+  assert.deepEqual(readQueue(p.where, id).paused, before);
+  await stopSession(p.where, id, p.deps);
+  assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
+});
+
+// ---- With the app closed ----
+
+/** The worker had the first turn's result, could not confirm that its agent had exited, and has gone since. */
+async function goneBeforeConfirming(p: ReturnType<typeof setup>) {
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run, settle: async () => false, settleRetryMs: 1 });
+  await startQueued(p.where, p.deps);
+  assert.equal(p.started.length, 1, 'its turn is still open, so it starts nothing');
+  p.alive.clear();
+  return id;
+}
+
+test('acp follow starts what waits when no worker is left to', async () => {
+  const p = setup();
+  const id = await goneBeforeConfirming(p);
+  const startWorker: SessionDeps['startWorker'] = (...args) => { setTimeout(() => void p.work(id), 20); return p.deps.startWorker(...args); };
+  const session = await followSession(p.where, id, () => {}, { ...givingUpAfter(20_000, { ...p.deps, startWorker }), startAfterMs: 1 });
+  assert.equal(session.status, 'done');
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+});
+
+test('acp sessions starts what waits when no worker is left to', async () => {
+  const p = setup();
+  const id = await goneBeforeConfirming(p);
+  const { output } = await runSessionsCommand('sessions:list', [id], p.where, { ...p.deps, write: () => {} });
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+  assert.match(output, /2\. Second {2}\(working\)/);
+});
+
+test('why a queue made in the terminal is paused is true when the app was only opened, too', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  const deps = await restart(p);
+  watchQueues(p.where, deps)();
+  const { output } = await runSessionsCommand('sessions:list', [id], p.where, { ...p.deps, write: () => {} });
+  assert.match(output, /Queue paused: this was queued before acp or this computer last started/);
 });
 
 // ---- Restart, and nothing lost or sent twice ----
@@ -677,7 +743,7 @@ test('the background worker itself starts the next message, and acp follow stays
   await send(p, id, 'Second');
   const work = () => runSessionsCommand('sessions:work', [id], p.where, { ...p.deps, write: () => {} });
   let output = '';
-  const following = followSession(p.where, id, text => { output += text; }, givingUpAfter(60_000, p.deps));
+  const following = followSession(p.where, id, text => { output += text; }, { ...givingUpAfter(60_000, p.deps), startAfterMs: 60_000 });
   await work();
   assert.equal(p.started.length, 2);
   await work();

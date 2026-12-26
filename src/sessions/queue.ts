@@ -11,10 +11,12 @@ import { contextBlock, prepareTurnContext, resolveContext, toMessageContext, toT
 import type { ThreadQueue } from '../app/contracts.js';
 import { agentById, checkModelName } from '../providers/registry.js';
 import { NoRoom, NotNow, QueueChanged, type QueuedRef } from './queue-store.js';
-import { checkOpen, checkReady, find, projectOf, reconcile, sendFollowUp, sessionAgent, withStore, type SessionDeps, type Where } from './service.js';
+import { checkOpen, checkReady, find, projectOf, readOutput, reconcile, sendFollowUp, sessionAgent, withStore, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
 
 const MAX_TRIES = 3;
+/** How often the server, and acp follow, look for a message that may start. */
+const LOOK_EVERY_MS = 2000;
 
 /** One message as the person sent it. `context` is checked here, not by the caller. */
 export interface Message {
@@ -167,7 +169,7 @@ export async function startQueued(where: Where, deps: SessionDeps): Promise<void
  * holds the database that fails, and so does starting anything: both are
  * tried again at the next look.
  */
-export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000): () => void {
+export function watchQueues(where: Where, deps: SessionDeps, everyMs = LOOK_EVERY_MS): () => void {
   // No database yet: nothing was ever queued, and starting the server does not make one.
   const used = () => fs.existsSync(path.join(where.dataDir, 'acp.sqlite'));
   if (used()) try { withStore(where, store => reconcile(store, deps)); } catch { /* Tried again at the next look. */ }
@@ -179,4 +181,49 @@ export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000): ()
   }, everyMs);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+/**
+ * Prints the session's output and keeps printing as it grows, until the
+ * current turn and any queued message that may still start have ended.
+ * Returns the session as it ended.
+ *
+ * A worker starts the next message itself, but it may be gone: lost after it
+ * had the turn's result, or its thread was waiting for a slot that nothing
+ * has announced as free. With the app closed only this is left to start it,
+ * so it does once the thread has been idle for `startAfterMs`; until then
+ * the worker is given the chance, as it outlives a closed terminal.
+ */
+export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: SessionDeps & { startAfterMs?: number }): Promise<Session> {
+  const project = await projectOf(where.root);
+  const id = withStore(where, store => find(store, project, ref).id);
+  let offset = 0;
+  let idleSince: number | undefined;
+  const drain = () => {
+    const { text, next } = readOutput(where.dataDir, id, offset);
+    if (text) write(text);
+    offset = next;
+  };
+  for (;;) {
+    drain();
+    const { session, more } = withStore(where, store => {
+      reconcile(store, deps);
+      // The queue is read first: a message leaves it only as its turn opens,
+      // so one that starts in between shows as a working session.
+      const more = store.queue.next(id) !== undefined && !store.closed(id);
+      return { session: store.get(id)!, more };
+    });
+    if (session.status !== 'working' && !more) {
+      // The worker writes its last lines before it marks the turn ended.
+      drain();
+      return session;
+    }
+    if (session.status === 'working') idleSince = undefined;
+    else if (idleSince === undefined) idleSince = Date.now();
+    else if (Date.now() - idleSince >= (deps.startAfterMs ?? LOOK_EVERY_MS)) {
+      await startQueued(where, deps);
+      idleSince = undefined;
+    }
+    await new Promise(resolve => setTimeout(resolve, deps.pollMs ?? 500));
+  }
 }

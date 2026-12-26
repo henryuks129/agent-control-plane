@@ -181,8 +181,9 @@ export interface QueuedMessage {
 
 /**
  * Why nothing in the queue starts until the person resumes it. `failed`: the
- * last turn needs them; `stopped`: they stopped it; `restarted`: acp or the
- * computer restarted; `not-started`: the next message could not be started.
+ * last turn needs them; `stopped`: they stopped it; `restarted`: it was
+ * queued before acp's server or the computer last started; `not-started`: the
+ * next message could not be started.
  */
 export interface QueuePause {
   why: 'failed' | 'stopped' | 'restarted' | 'not-started';

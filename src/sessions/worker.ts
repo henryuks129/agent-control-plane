@@ -135,6 +135,8 @@ export interface TurnDeps {
   settle?: (agent?: number) => Promise<boolean>;
   /** How long to wait before asking `settle` again, in ms. */
   settleRetryMs?: number;
+  /** How long `settle` may take before the log says what is being waited for, in ms. */
+  settleNoteMs?: number;
 }
 
 const SETTLE_TRIES = 3;
@@ -311,7 +313,10 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // session stays working, and the next check (acp sessions, acp follow)
   // records the kept result once the worker and everything it started are gone.
   if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint });
-  if (!(await settled(deps, agentPid))) {
+  // Said while it goes on: the worker may wait for as long as it takes.
+  const note = setTimeout(() => { try { append(log, '\n· waiting for the agent, or something it started, to exit; ACP keeps checking\n'); } catch { /* Only a note. */ } }, deps.settleNoteMs ?? 15_000);
+  const gone = await settled(deps, agentPid).finally(() => clearTimeout(note));
+  if (!gone) {
     append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
     return;
   }

@@ -404,9 +404,11 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     reconcile(store, deps);
     const { id } = find(store, project, ref);
     // The queue is held first: a message about to start is either held here
-    // or already the open turn, which is then the one stopped.
+    // or already the open turn, which is then the one stopped. An earlier
+    // pause keeps its reason, which may say what to check before Resume:
+    // nothing has been stopped yet. The turn's end records the stop.
     const waiting = store.queue.next(id) !== undefined;
-    store.queue.pause(id, 'stopped');
+    store.queue.pause(id, 'stopped', null, { keep: true });
     const found = store.get(id)!;
     if (found.status !== 'working') {
       if (waiting) return found;
@@ -474,36 +476,4 @@ export function readOutput(dataDir: string, sessionId: string, from: number): { 
     fs.closeSync(handle);
   }
   return { text: buffer.toString('utf8'), next: size };
-}
-
-/**
- * Prints the session's output and keeps printing as it grows, until the
- * current turn and any queued message that may still start have ended.
- * Returns the session as it ended.
- */
-export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Checks & { pollMs?: number }): Promise<Session> {
-  const project = await projectOf(where.root);
-  const id = withStore(where, store => find(store, project, ref).id);
-  let offset = 0;
-  const drain = () => {
-    const { text, next } = readOutput(where.dataDir, id, offset);
-    if (text) write(text);
-    offset = next;
-  };
-  for (;;) {
-    drain();
-    const { session, more } = withStore(where, store => {
-      reconcile(store, deps);
-      // The queue is read first: a message leaves it only as its turn opens,
-      // so one that starts in between shows as a working session.
-      const more = store.queue.next(id) !== undefined && !store.closed(id);
-      return { session: store.get(id)!, more };
-    });
-    if (session.status !== 'working' && !more) {
-      // The worker writes its last lines before it marks the turn ended.
-      drain();
-      return session;
-    }
-    await new Promise(resolve => setTimeout(resolve, deps.pollMs ?? 500));
-  }
 }
