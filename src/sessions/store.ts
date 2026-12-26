@@ -246,19 +246,24 @@ export class SessionStore {
 
   /**
    * Puts right what no turn's end could: pauses every queue that waited
-   * through a restart (`restartedAt`), and settles messages whose turn an
-   * older ACP ended. Decided under the lock, so a Resume that has just been
+   * through a restart (`restartedAt`), settles messages whose turn an older
+   * ACP ended, and pauses what waited behind a turn it ended badly. Decided under the lock, so a Resume that has just been
    * given is not undone. Only reads when there is nothing to do.
    */
   settleQueues(restartedAt: number) {
     const time = new Date(restartedAt).toISOString();
-    if (this.queue.agreedBefore(time).length === 0 && this.queue.stranded().length === 0) return;
+    if (this.queue.agreedBefore(time).length === 0 && this.queue.stranded().length === 0 && this.queue.unheld().length === 0) return;
     this.locked(() => {
       for (const { sessionId, turn, outcome } of this.queue.stranded()) {
         // It ran, or the person stopped it: either way it is not sent again.
         if (outcome === 'done' || outcome === 'stopped') { this.queue.delivered(sessionId, turn); continue; }
         this.queue.putBack(sessionId, turn);
         this.queue.hold(sessionId, 'not-started', `An older acp ended turn ${turn}, which was for the first message here. Check whether it ran before you resume`);
+      }
+      // After the stranded ones, whose own note says more; before the restart,
+      // which says less than why the turn ended.
+      for (const { sessionId, outcome } of this.queue.unheld()) {
+        this.queue.hold(sessionId, outcome === 'stopped' ? 'stopped' : 'failed', this.get(sessionId)?.reason ?? null);
       }
       for (const id of this.queue.agreedBefore(time)) this.queue.hold(id, 'restarted');
     });

@@ -383,24 +383,70 @@ test('a worker left from an earlier launch cannot take, or run, the turn that ha
   assert.deepEqual(await p.texts(id), []);
 });
 
-// An older acp ends a turn without knowing about the queue.
-for (const [outcome, back] of [['needs you', true], ['done', false], ['stopped', false]] as const) {
-  test(`a message whose turn an older acp ended as ${outcome} ${back ? 'comes back, paused' : 'is not sent again'}`, async () => {
+/** Ends the open turn as an acp from before the queue does: it frees the thread, and says nothing about what waits. */
+function endedByOlderAcp(p: ReturnType<typeof setup>, id: string, outcome: string, reason: string | null = null) {
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  db.prepare('UPDATE session_turns SET ended_at=?,outcome=? WHERE session_id=? AND ended_at IS NULL').run(new Date().toISOString(), outcome, id);
+  db.prepare('UPDATE sessions SET status=?,reason=?,pid=NULL WHERE id=?').run(outcome, reason, id);
+  db.prepare('DELETE FROM session_workers WHERE session_id=?').run(id);
+  db.close();
+}
+/** Times are kept to the millisecond, so what comes next is certainly later. */
+const later = () => new Promise(resolve => setTimeout(resolve, 3));
+
+for (const [outcome, left, why] of [['needs you', ['Second', 'Third'], 'not-started'], ['stopped', ['Third'], 'stopped'], ['done', [], undefined]] as const) {
+  test(`a queued message whose turn an older acp ended as ${outcome}: ${why ? 'nothing starts until Resume' : 'the next one starts'}`, async () => {
     const p = setup();
     const { id } = await p.start();
     await send(p, id, 'Second');
+    await send(p, id, 'Third');
     await p.work(id);
-    const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
-    db.prepare('UPDATE session_turns SET ended_at=?,outcome=? WHERE session_id=? AND n=2').run(new Date().toISOString(), outcome, id);
-    db.prepare('UPDATE sessions SET status=?,pid=NULL WHERE id=?').run(outcome, id);
+    await later();
+    endedByOlderAcp(p, id, outcome);
     await startQueued(p.where, p.deps);
-    assert.deepEqual(await p.texts(id), back ? ['Second'] : []);
-    assert.equal(p.started.length, 2, 'nothing starts by itself');
-    if (back) assert.match(readQueue(p.where, id).paused!.detail!, /turn 2/i);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM session_queue WHERE state='starting'").get()!.n, 0);
-    db.close();
+    assert.deepEqual(await p.texts(id), left);
+    assert.equal(p.started.length, why ? 2 : 3);
+    assert.equal(readQueue(p.where, id).paused?.why, why);
+    if (outcome === 'needs you') assert.match(readQueue(p.where, id).paused!.detail!, /turn 2/i);
+    if (!why) return;
+    await resumeQueue(p.where, id, p.deps);
+    await startQueued(p.where, p.deps);
+    assert.equal(p.started.length, 3, 'Resume carries on');
+    assert.equal((await p.requests(id)).at(-1), left[0]);
+    assert.equal(readQueue(p.where, id).paused, null);
   });
 }
+
+for (const [outcome, why, reason] of [['stopped', 'stopped', null], ['needs you', 'failed', 'The agent asked a question']] as const) {
+  test(`an ordinary turn an older acp ended as ${outcome} pauses what waited behind it`, async () => {
+    const p = setup();
+    const { id } = await p.start();
+    await send(p, id, 'Second');
+    await later();
+    endedByOlderAcp(p, id, outcome, reason);
+    await startQueued(p.where, p.deps);
+    assert.equal(p.started.length, 1);
+    assert.deepEqual(readQueue(p.where, id).paused, { why, detail: reason });
+    await resumeQueue(p.where, id, p.deps);
+    assert.deepEqual(await p.requests(id), ['First', 'Second']);
+  });
+}
+
+test('a later turn that went well does not undo a stop an older acp left unsaid', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await later();
+  endedByOlderAcp(p, id, 'stopped');
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  const now = new Date().toISOString();
+  db.prepare("INSERT INTO session_turns(session_id,n,request,started_at,ended_at,outcome) VALUES(?,2,'Do this instead',?,?,'done')").run(id, now, now);
+  db.prepare("UPDATE sessions SET status='done' WHERE id=?").run(id);
+  db.close();
+  await startQueued(p.where, p.deps);
+  assert.equal(p.started.length, 1);
+  assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
+});
 
 test('Stop while a message is being started cancels that message and holds the rest', async () => {
   const p = setup();

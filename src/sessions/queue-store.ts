@@ -161,6 +161,21 @@ export class SessionQueue {
       WHERE q.state='starting' AND (t.n IS NULL OR t.ended_at IS NOT NULL)`).all() as Array<{ sessionId: string; turn: number; outcome: string | null }>;
   }
 
+  /**
+   * The sessions whose queue may go on although a turn was stopped, or needed
+   * the person, after a message in it was last agreed to; with the latest such
+   * outcome. This acp pauses the queue in the transaction that ends the turn,
+   * so only one from before the queue existed leaves this behind. A turn that
+   * went well since does not take the stop back.
+   */
+  unheld(): Array<{ sessionId: string; outcome: string }> {
+    return this.db.prepare(`SELECT t.session_id AS sessionId, t.outcome FROM session_turns t
+      WHERE t.session_id IN (SELECT session_id FROM session_queue WHERE state='waiting')
+        AND t.session_id NOT IN (SELECT session_id FROM session_queue_pauses)
+        AND t.n=(SELECT MAX(n) FROM session_turns WHERE session_id=t.session_id AND outcome IN ('stopped','needs you'))
+        AND t.ended_at>(SELECT MIN(touched_at) FROM session_queue WHERE session_id=t.session_id AND state='waiting')`).all() as Array<{ sessionId: string; outcome: string }>;
+  }
+
   resume(sessionId: string) {
     this.locked(() => {
       this.db.prepare('DELETE FROM session_queue_pauses WHERE session_id=?').run(sessionId);
