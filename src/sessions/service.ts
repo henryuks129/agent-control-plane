@@ -108,12 +108,15 @@ const handoff = (where: Pick<Where, 'dataDir'>) => ({ dataDir: where.dataDir });
  * longer each time (up to 30 s): a check releases a turn only once its
  * launcher has gone, so in a server that keeps running nothing else would.
  * The timer does not keep a command running; once it exits, the next check
- * releases the turn. `busyMs` and `retryMs` are shortened in tests.
+ * releases the turn. Every attempt waits for the lock only as long as the
+ * caller's own wait: in the server, where the retries share the thread that
+ * answers every request, that is the short SERVER_BUSY_MS. `retryMs` is
+ * shortened in tests.
  */
-export function releaseOwnLaunch(where: Pick<Where, 'dataDir'>, id: string, turn: number, options: { busyMs?: number; retryMs?: number } = {}) {
+export function releaseOwnLaunch(where: Pick<Where, 'dataDir' | 'busyMs'>, id: string, turn: number, options: { retryMs?: number } = {}) {
   const attempt = (delay: number) => {
     try {
-      withStore({ dataDir: where.dataDir, busyMs: options.busyMs }, store => store.releaseLaunch(id, turn, process.pid));
+      withStore(where, store => store.releaseLaunch(id, turn, process.pid));
     } catch {
       setTimeout(() => attempt(Math.min(delay * 2, 30_000)), delay).unref();
     }

@@ -562,3 +562,9 @@ test('a snippet shows the match even when lower case is longer than the text', (
   assert.match(snippet(text, 'needle'), /NEEDLE/);
   assert.match(snippet(`start ${'İ'.repeat(5)} the NEEDLE here`, 'needle'), /the NEEDLE here/);
 });
+
+test('a snippet folds the text as the search does, so a word-final sigma still matches either way', () => {
+  // Lower-cased whole, a final Σ becomes ς; one character at a time it would become σ.
+  assert.match(snippet(`${'x'.repeat(100)} ΟΣ`, 'ος'), /ΟΣ/);
+  assert.match(snippet(`${'x'.repeat(100)} ος`, 'ΟΣ'), /ος/);
+});

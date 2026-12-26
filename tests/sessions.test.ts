@@ -1258,7 +1258,7 @@ test('a turn whose release meets a lock outlasting both waits is released once t
   const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
   other.exec('BEGIN IMMEDIATE');
   // The release's own wait, then its first retry, both run out while the lock is held.
-  releaseOwnLaunch(project, first.id, 2, { busyMs: 20, retryMs: 30 });
+  releaseOwnLaunch({ dataDir: project.dataDir, busyMs: 20 }, first.id, 2, { retryMs: 30 });
   await new Promise(resolve => setTimeout(resolve, 60));
   other.exec('ROLLBACK');
   other.close();
@@ -1283,4 +1283,30 @@ test('a follow-up that starts a new conversation says so, for any agent', async 
   const result = await runSessionsCommand('sessions:send', ['fresh', 'continue'], where(project), { ...deps, write: () => {} });
   assert.match(result.output, /new Codex conversation/);
   assert.match(result.output, /earlier requests/);
+});
+
+test("a server's retried release waits only the server's short time for the lock, so other requests are not held up", async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(first.id, 'more', 3);
+  store.close();
+  const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  other.exec('BEGIN IMMEDIATE');
+  // How long the event loop, which answers every request, goes without a turn.
+  let longest = 0;
+  let last = Date.now();
+  const tick = setInterval(() => { const now = Date.now(); longest = Math.max(longest, now - last); last = now; }, 5);
+  try {
+    releaseOwnLaunch({ dataDir: project.dataDir, busyMs: 50 }, first.id, 2, { retryMs: 30 });
+    await new Promise(resolve => setTimeout(resolve, 400));
+  } finally {
+    clearInterval(tick);
+    other.exec('ROLLBACK');
+    other.close();
+  }
+  assert.ok(longest < 1000, `the event loop was held for ${longest} ms`);
 });

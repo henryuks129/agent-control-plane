@@ -111,20 +111,24 @@ export class ChatStore {
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
 export function snippet(source: string, query: string): string {
-  // Lower case can be longer than the text (İ becomes two characters), so
-  // the match is found in a folded copy built one character at a time, and
-  // each folded position remembers where in the text it came from.
+  // The match is found with the search's own fold, lower-casing the whole
+  // text, which reads context (a word-final Σ becomes ς). Lower case can be
+  // longer than the text (İ becomes two characters), so each folded position
+  // also remembers where in the text it came from, taken one character at a
+  // time: context changes which letter, not how many.
   const text = source.normalize('NFC');
-  let folded = '';
+  let perCharacter = '';
   const from: number[] = [];
   for (let i = 0; i < text.length;) {
     const char = String.fromCodePoint(text.codePointAt(i)!);
     const lower = char.toLowerCase();
     for (let k = 0; k < lower.length; k++) from.push(i);
-    folded += lower;
+    perCharacter += lower;
     i += char.length;
   }
-  const wanted = [...query.normalize('NFC')].map(char => char.toLowerCase()).join('');
+  const whole = fold(text);
+  const folded = whole.length === perCharacter.length ? whole : perCharacter;
+  const wanted = fold(query);
   const found = wanted ? folded.indexOf(wanted) : -1;
   const at = found < 0 ? 0 : from[found];
   // Through the end of the character the match's last folded character came
