@@ -6,7 +6,8 @@ import { AppStateProvider } from './state';
 import './tokens.css';
 import './app.css';
 
-void requestAccess().then(() => {
+void requestAccess().then(connected => {
+if (!connected) return;
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppStateProvider><App /></AppStateProvider>
