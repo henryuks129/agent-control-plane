@@ -168,7 +168,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
 
   if (command === 'sessions:follow') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
-    const session = await followSession(where, args[0], deps.write, deps);
+    const session = await followSession(where, args[0], deps.write, { ...deps, startNext: () => startQueued(where, deps) });
     return { output: `\n${ended(session)}`, exitCode: session.status === 'needs you' ? 1 : 0 };
   }
 

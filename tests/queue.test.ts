@@ -256,6 +256,18 @@ test('Stop between two turns holds the queue instead of finding nothing to stop'
   await assert.rejects(stopSession(p.where, id, p.deps), /nothing to stop/);
 });
 
+test('a stop that finds nothing to stop leaves the reason the queue is paused as it was', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  p.agent.fail = true;
+  await p.work(id);
+  const before = readQueue(p.where, id).paused;
+  assert.deepEqual(before, { why: 'failed', detail: 'Codex exited with code 1' });
+  await assert.rejects(stopSession(p.where, id, p.deps), /nothing to stop/);
+  assert.deepEqual(readQueue(p.where, id).paused, before);
+});
+
 // ---- Restart, and nothing lost or sent twice ----
 
 test('after a restart the queue is still there, paused, until Resume', async () => {
@@ -323,6 +335,26 @@ test('acp follow ends, rather than waiting for a queue a restart has paused', as
   await runTurn(p.where, id, { run: p.run });
   const session = await followSession(p.where, id, () => {}, givingUpAfter(5000, await restart(p)));
   assert.equal(session.status, 'done');
+});
+
+test('acp follow starts the next message when the worker that should have is gone', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  // The worker has a good result but cannot confirm that its agent exited, so
+  // it leaves the turn open, starts nothing and goes.
+  await runTurn(p.where, id, { run: p.run, settle: async () => false, settleRetryMs: 1 });
+  await startQueued(p.where, p.deps);
+  p.alive.clear();
+  const startWorker: SessionDeps['startWorker'] = (session, turn, launch) => {
+    const pid = p.deps.startWorker(session, turn, launch);
+    setTimeout(() => void p.work(session), 1);
+    return pid;
+  };
+  const result = await runSessionsCommand('sessions:follow', [id], p.where, { ...givingUpAfter(15_000, { ...p.deps, startWorker }), write: () => {} });
+  assert.match(result.output, /is done/);
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+  assert.deepEqual(await p.texts(id), []);
 });
 
 test('a queue resumed since the restart is not paused by a process that looked before', async () => {
