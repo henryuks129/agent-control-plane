@@ -615,7 +615,11 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           approvals = queued.catch(() => {});
           return json(response, 200, toSummary(await queued)), true;
         }
-        if (area === 'threads' && ref && action === 'stop') return json(response, 200, toSummary(await stopSession(where, ref, deps))), true;
+        if (area === 'threads' && ref && action === 'stop') {
+          const turn = input.turn;
+          if (typeof turn !== 'number' || !Number.isInteger(turn) || turn < 1) throw new HttpError(400, 'turn must be the number of the turn to stop');
+          return json(response, 200, toSummary(await stopSession(where, ref, deps, { turn }))), true;
+        }
         if (area === 'threads' && ref && action === 'decision') return json(response, 200, await decide(ref, input)), true;
         return false;
       }

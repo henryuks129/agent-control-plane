@@ -190,6 +190,15 @@ export interface NewThreadRequest {
   context?: MessageContext;
 }
 
+export interface StopRequest {
+  /**
+   * The turn the person saw running. Refused when another turn is running
+   * now, so a request resent after the browser renews its session cannot
+   * stop a turn nobody asked to stop.
+   */
+  turn: number;
+}
+
 export interface FollowUpRequest {
   text: string;
   context?: MessageContext;

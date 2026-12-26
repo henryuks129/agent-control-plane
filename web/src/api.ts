@@ -4,7 +4,7 @@ import { accessFetch, accessHeaders } from './access';
 import type {
   Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
-  SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
+  SlashEntry, StopRequest, StreamMessage, ThreadDetail, ThreadSummary,
   ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
 } from '../../src/app/contracts';
 
@@ -62,7 +62,8 @@ export const api = {
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),
   start: (request: NewThreadRequest) => post<ThreadSummary>('/threads', request),
   send: (id: string, text: string, context?: MessageContext, agent?: string) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text, context, agent } satisfies FollowUpRequest),
-  stop: (id: string) => post<ThreadSummary>(`/threads/${enc(id)}/stop`),
+  /** `turn` is the turn the person saw running; the server refuses to stop any other. */
+  stop: (id: string, turn: number) => post<ThreadSummary>(`/threads/${enc(id)}/stop`, { turn } satisfies StopRequest),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),
   fullDiff: (id: string, revision: string) => call<FullDiff>(`/threads/${enc(id)}/diff?revision=${enc(revision)}`),
   review: (id: string) => call<Review>(`/threads/${enc(id)}/review`),

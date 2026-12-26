@@ -360,12 +360,16 @@ async function gone(pid: number, deps: SessionDeps): Promise<boolean> {
 /** The session after a stop, with the turn the stop was for and how that turn ended. */
 export type StoppedSession = Session & { stop: { turn: number; outcome?: Turn['outcome'] } };
 
-export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<StoppedSession> {
+/** `turn`, when given, is the turn the caller meant: a different running turn is refused, not stopped. */
+export async function stopSession(where: Where, ref: string, deps: SessionDeps, options: { turn?: number } = {}): Promise<StoppedSession> {
   const project = await projectOf(where.root);
   const session = withStore(where, store => {
     reconcile(store, deps);
     const found = find(store, project, ref);
     if (found.status !== 'working') throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);
+    if (options.turn !== undefined && options.turn !== found.turns) {
+      throw new Error(`${found.name} is now working on turn ${found.turns}, not turn ${options.turn}, so nothing was stopped. Look at the thread again and stop it if you still want to.`);
+    }
     // Recorded before the wait: a check that finds the worker gone meanwhile,
     // or the worker finishing on its own, ends this turn as stopped.
     store.requestStop(found.id, found.turns);
