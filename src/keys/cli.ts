@@ -5,6 +5,7 @@
 // argument: arguments stay in the shell's history and show in the process
 // list.
 
+import { allowRouting, denyRouting } from './allow.js';
 import { forgetModelsAfterRemoval, saveModels } from './cache.js';
 import { testProvider, type FetchLike } from './client.js';
 import { providerModels } from './models.js';
@@ -16,6 +17,8 @@ export const KEYS_USAGE = `Key commands:
   acp keys add <service>        save a key (asked for at a hidden prompt) and test it
   acp keys remove <service>     forget the key
   acp keys test [<service>]     check each saved key with its service
+  acp keys allow                let this folder's .acp/routing.json choose API-key models
+  acp keys deny                 take that back
   acp models [<service>] [--refresh]
                                 each service's models, as service/model (kept for a day; --refresh asks now)
 Services: ${API_PROVIDERS.map(provider => provider.id).join(', ')}
@@ -27,6 +30,10 @@ export interface KeysDeps {
   /** Asks for a value without showing it. */
   readSecret: (prompt: string) => Promise<string>;
   now?: () => Date;
+  /** The folder `acp keys allow` and `deny` act on. Defaults to where acp started. */
+  root?: string;
+  /** Where the permission is kept. Defaults to ~/.acp. */
+  stateDir?: string;
 }
 
 type Result = { output: string; exitCode: number };
@@ -135,6 +142,18 @@ export async function runKeysCommand(command: string, args: string[], where: { d
     if (!named) return test(undefined, deps);
     const provider = apiProviderById(named);
     return provider ? test([provider], deps) : unknown(named);
+  }
+  if (command === 'keys:allow') {
+    try {
+      const real = allowRouting(deps.root ?? process.cwd(), deps.stateDir);
+      return { output: `${real}/.acp/routing.json may now choose API-key models, which use your saved keys and are paid per request. Take it back with: acp keys deny`, exitCode: 0 };
+    } catch (error) { return { output: `Could not allow it: ${error instanceof Error ? error.message : String(error)}`, exitCode: 1 }; }
+  }
+  if (command === 'keys:deny') {
+    try {
+      const real = denyRouting(deps.root ?? process.cwd(), deps.stateDir);
+      return { output: `${real}/.acp/routing.json can no longer choose API-key models. A model you name with --model still runs.`, exitCode: 0 };
+    } catch (error) { return { output: `Could not take it back: ${error instanceof Error ? error.message : String(error)}`, exitCode: 1 }; }
   }
   if (command === 'models:list') return models(args, where.dataDir, deps);
   return { output: KEYS_USAGE, exitCode: 1 };

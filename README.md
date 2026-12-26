@@ -146,9 +146,12 @@ for that.
 
 ### Settings
 
-Settings are optional and go in a `.env` file you create in the folder you
-start acp from. acp reads it from there only, even when you pick another
-project in the app. The Docker guide lists the settings. Verify that your `.env` is ignored and
+Settings are optional. Set them in your shell before starting acp. A
+`.env` in the folder you start acp from may set only `ACP_UI_PORT`,
+`ACP_SESSION_LIMIT`, `ACP_OLLAMA_URL` and `ACP_LMSTUDIO_URL`, since that
+folder may be someone else's repository; acp names any other acp setting,
+program setting or key it ignored there. Keys saved with `acp keys add` are
+still read from it. The Docker guide lists the settings. Verify that your `.env` is ignored and
 untracked before putting credentials in it.
 
 ### Coming from the old task engine

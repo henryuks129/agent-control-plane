@@ -110,7 +110,20 @@ tier (then `strong`); large ones use `strong` (then `standard`):
 The built-in list is in `src/routing/tiers.ts`, if you want to copy it
 and add to it.
 
-Routing skips a model whose key is not saved, and an edit when OpenCode is
+A routing file comes with the project, so it may be someone else's. Until
+you allow the project, routing skips every API-key model it lists, and
+`acp run --why` says so. Allow it from the project's folder:
+
+```bash
+acp keys allow
+```
+
+The permission is kept in `~/.acp`, not in the project, and names the
+folder by its real path: a copy of the folder is not allowed, and a link
+counts as the folder it leads to. `acp keys deny` takes it back. A model you
+name yourself with `--model` needs no permission.
+
+Routing also skips a model whose key is not saved, and an edit when OpenCode is
 not ready. `acp run --why "<request>"` shows the choice and what was passed
 over.
 

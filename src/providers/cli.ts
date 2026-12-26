@@ -6,7 +6,8 @@ import { renderFindings } from '../design/check.js';
 import { defaultTimeoutMinutes, runAgent } from './run.js';
 import { AGENTS, agentById, signInCommand, type AgentDefinition, type AgentId } from './registry.js';
 import { estimateSize, type SizeClass, type SizeEstimate } from '../routing/size.js';
-import { loadRouting } from '../routing/tiers.js';
+import { DEFAULT_ROUTING, loadRouting } from '../routing/tiers.js';
+import { routingAllowed } from '../keys/allow.js';
 import { chooseModel, describeChoice, type Available } from '../routing/route.js';
 import { unknownUsage, type UsageSource } from '../routing/usage.js';
 import type { RouteAgent } from '../routing/tiers.js';
@@ -105,9 +106,12 @@ async function connect(agentId: string | undefined, again: boolean, deps: { run:
 }
 
 /** Why each listed API-key model cannot run now, read once before routing. */
-async function apiProblems(models: string[], store: KeyStore): Promise<(model: string) => string | undefined> {
+async function apiProblems(models: string[], store: KeyStore, notAllowed = false): Promise<(model: string) => string | undefined> {
   const problems = new Map<string, string | undefined>();
   for (const model of new Set(models)) {
+    // The routing file may be someone else's: it does not spend the person's
+    // key until they allow this project. A model they name is not checked here.
+    if (notAllowed) { problems.set(model, "this project's .acp/routing.json chose it, and you have not allowed this project to use API-key models. Allow it with: acp keys allow"); continue; }
     const found = splitApiModel(model);
     if (!found) { problems.set(model, 'not a <service>/<model> name'); continue; }
     const { provider } = found;
@@ -132,6 +136,8 @@ export async function runAgentsCommand(
     /** Where API keys are read. Without it: the system keychain, then the project's .env. */
     keys?: KeyStore;
     fetch?: FetchLike;
+    /** Where the projects allowed to route to API-key models are kept. Defaults to ~/.acp. */
+    stateDir?: string;
   },
 ): Promise<{ output: string; exitCode: number }> {
   if (command === 'agents:list') {
@@ -185,7 +191,9 @@ export async function runAgentsCommand(
         const config = loadRouting(where.root);
         const choice = chooseModel({
           size: estimate, config, available, usage: deps.usage ?? unknownUsage,
-          apiProblem: await apiProblems(config.models.filter(entry => entry.agent === 'api').map(entry => entry.model), keys()),
+          apiProblem: await apiProblems(config.models.filter(entry => entry.agent === 'api').map(entry => entry.model), keys(),
+            // Only the project's own file lists API-key models; the built-in list has none.
+            config !== DEFAULT_ROUTING && !routingAllowed(where.root, deps.stateDir)),
           agent: agentId as RouteAgent | undefined, model, mode,
         });
         routeLine = describeChoice(choice);
