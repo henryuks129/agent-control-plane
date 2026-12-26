@@ -14,7 +14,8 @@ export const SESSIONS_USAGE = `Session commands:
                                   start a session: the agent works in the background in its own worktree
   acp sessions [--all]            this project's sessions (--all: every project's)
   acp sessions <session>          one session: its turns and its checkpoint
-  acp send <session> "<message>"  a follow-up, in the same agent conversation
+  acp send <session> "<message>"  a follow-up, in the same agent conversation once ACP has recorded it;
+                                  otherwise a new one, given the earlier requests
   acp send <session> --queue "<message>"
                                   the same, but wait in the session's queue while the agent works
   acp send <session> --resume     start a paused queue again
@@ -158,8 +159,10 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
       return { output: `Queued for ${session.name} (${plural(messages.length, 'message')} waiting).${paused ? ` The queue is paused: ${PAUSED[paused.why]}. Carry on with: acp send ${session.name} --resume` : ' It starts when the agent has finished what is before it.'}`, exitCode: 0 };
     }
     if (session.status === 'needs you') return { output: notStarted(session), exitCode: 1 };
-    const recovery = session.agent === 'claude' && !session.agentSessionId && session.turns > 1
-      ? 'A new Claude conversation will start with the earlier requests and ACP memory; the earlier replies are not restored.\n' : '';
+    // No conversation recorded (the first turn ended before ACP saw it, or
+    // the thread moved to another agent): the worker starts a new one.
+    const recovery = !session.agentSessionId && session.turns > 1
+      ? `A new ${agentName(session)} conversation will start with the earlier requests and ACP memory; the earlier replies are not restored.\n` : '';
     return { output: `${recovery}Sent to ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
   }
 

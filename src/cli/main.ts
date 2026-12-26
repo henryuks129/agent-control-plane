@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import os from 'node:os';
 import { loadSettings } from './config.js';
+import { protectAcpFolders } from './protect.js';
 import { runMemoryCommand } from '../memory/cli.js';
 import { runDesignCommand } from '../design/cli.js';
 import { runImportCommand } from '../skills/cli.js';
@@ -17,12 +18,15 @@ if(process.argv[2]==='purge-legacy-auth'){
 }
 
 function usage(){console.log(commandList(VERSION))}
+// acp's data and worktree folders are kept out of Git before anything is
+// written there; a list that cannot be written stops the command.
+async function prepared(){const settings=loadSettings();try{for(const line of await protectAcpFolders(process.cwd(),settings))console.error(`acp: ${line}`)}catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1)}return settings}
 // The typed form (`/memory show`) becomes ACP's own name for the command here,
 // once, so everything below reads one name per command.
 const {command,args}=resolveCommand(process.argv.slice(2));
 // Memory commands only read and write files in this project, so they need no
 // database and no model key.
-if(command.startsWith('memory:')){const result=runMemoryCommand(command,args,{root:process.cwd(),dataDir:loadSettings().dataDir});console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('memory:')){const result=runMemoryCommand(command,args,{root:process.cwd(),dataDir:(await prepared()).dataDir});console.log(result.output);process.exit(result.exitCode)}
 // Agent commands start the user's own tools; they also need no database and no model key.
 // Skill commands only read the shipped skills and this project's settings.
 if(command.startsWith('skills:')||command==='design:check'){const result=runDesignCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
@@ -30,18 +34,18 @@ if(command.startsWith('skills:')||command==='design:check'){const result=runDesi
 if(command.startsWith('import:')){const result=runImportCommand(args,{home:os.homedir(),root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Routing reads the plan readings `acp usage` stored. Loaded only for a run, so
 // listing agents does not open the database.
-if(command.startsWith('agents:')){const config=loadSettings();const usage=command==='agents:run'?(await import('../usage/service.js')).storedUsage(config.dataDir):undefined;const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,interactive:runInteractive,say:line=>console.log(line),usage});console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('agents:')){const config=(await prepared());const usage=command==='agents:run'?(await import('../usage/service.js')).storedUsage(config.dataDir):undefined;const result=await runAgentsCommand(command,args,{root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir},{run:runCommand,interactive:runInteractive,say:line=>console.log(line),usage});console.log(result.output);process.exit(result.exitCode)}
 // Usage opens only its own tables.
-if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:loadSettings().dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:(await prepared()).dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Session commands need the database, but no model key.
-if(command.startsWith('sessions:')){const config=loadSettings();const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('sessions:')){const config=(await prepared());const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 // Chats read the agents' own files and ACP's database; no model key.
-if(command==='chats:list'){const config=loadSettings();const [{runChatsCommand},{realChatDeps},{projectOf}]=await Promise.all([import('../chats/cli.js'),import('../chats/service.js'),import('../sessions/service.js')]);const root=await projectOf(process.cwd()).catch(()=>process.cwd());const result=await runChatsCommand(args,{root,dataDir:config.dataDir},realChatDeps());console.log(result.output);process.exit(result.exitCode)}
+if(command==='chats:list'){const config=(await prepared());const [{runChatsCommand},{realChatDeps},{projectOf}]=await Promise.all([import('../chats/cli.js'),import('../chats/service.js'),import('../sessions/service.js')]);const root=await projectOf(process.cwd()).catch(()=>process.cwd());const result=await runChatsCommand(args,{root,dataDir:config.dataDir},realChatDeps());console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.
-if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:loadSettings().dataDir});process.exit(0)}
+if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:(await prepared()).dataDir});process.exit(0)}
 if(command==='help'){usage();process.exit(0)}
 if(command==='doctor'){const settings=loadSettings();console.log(JSON.stringify({version:VERSION,node:process.version,...settings},null,2));process.exit(0)}
 // The server opens the database only when a request needs it.
-if(command==='ui'){const settings=loadSettings();const {startUi}=await import('./ui.js');startUi(settings,settings.uiPort,settings.uiHost);}
+if(command==='ui'){const settings=(await prepared());const {startUi}=await import('./ui.js');startUi(settings,settings.uiPort,settings.uiHost);}
 else {usage();process.exit(1)}
