@@ -1,0 +1,88 @@
+# Talk to acp
+
+Click the microphone in the message box, talk, and click it again. acp turns
+what you said into text at the cursor. Read it, change it if you like, then
+send it yourself. acp never sends it for you.
+
+| To | Do |
+|---|---|
+| Start or stop | Click the microphone |
+| Throw the recording away | Press Escape, or Cancel |
+| Change how long a silence ends listening | Settings → Voice (70 seconds unless you change it) |
+
+After a long silence acp turns the microphone off and asks "Were you still
+talking? Continue?". What you said so far is kept until you answer. One
+recording can be up to 5 minutes.
+
+## Set it up
+
+Voice needs two things on the computer that runs acp. acp does not install or
+download either one for you.
+
+### 1. The speech program
+
+acp uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT licence).
+
+- macOS: `brew install whisper.cpp`
+- Linux and Windows: build it or take a release from its page, and put
+  `whisper-cli` on your `PATH`. Restart acp afterwards.
+
+### 2. A speech model
+
+Pick one. Larger models make fewer mistakes, and need more memory and time.
+
+| Model | Download | Memory | Good for |
+|---|---|---|---|
+| `base.en` | 142 MiB | about 390 MB | English on an old or small computer |
+| `small.en` | 466 MiB | about 850 MB | English on most computers. **Start here** |
+| `small` | 466 MiB | about 850 MB | Other languages, or a mix |
+| `large-v3-turbo-q5_0` | 547 MiB | not published | Every language, on a Mac with Apple silicon or a computer with a strong graphics card. Slow without one |
+
+They come from <https://huggingface.co/ggerganov/whisper.cpp>. Put the file in
+`~/.acp/models/` and keep its name:
+
+```bash
+mkdir -p ~/.acp/models
+curl -L -o ~/.acp/models/ggml-small.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
+```
+
+There is no need to restart acp. With several models in the folder, acp uses
+the one added last.
+
+### Settings for unusual setups
+
+Set these in the environment or in `.env`, then restart acp.
+
+| Setting | What it does |
+|---|---|
+| `ACP_WHISPER_BIN` | Full path of the speech program, when it is not on `PATH` |
+| `ACP_WHISPER_MODEL` | Full path of the model to use |
+
+## What happens to your voice
+
+- The recording goes from your browser to acp, and from acp to the speech
+  program on the same computer. Nothing is sent anywhere else.
+- If you open acp on another computer, such as your own server, the recording
+  goes to that computer, because that is where acp runs.
+- The recording is held in memory only. It is never written to a file or a
+  log, so nothing is left behind, even after a crash. If turning it into text
+  fails, the page keeps it so you can try again, until you close the message,
+  record again or leave the page.
+- To spell names right, acp gives the speech program a short list of unusual
+  words from the project's memory (`.acp/knowledge.md` and `.acp/rules/`).
+  Lines about passwords, keys or tokens are skipped, and so are addresses,
+  paths and anything that looks like a key. Other programs on the same
+  computer can see this list while the speech program runs.
+
+## When it does not work
+
+| acp says | Do this |
+|---|---|
+| Voice needs a secure page | Browsers allow the microphone only on `https` and on `localhost`. Open acp at `http://localhost:4317` on the computer it runs on, or put it behind `https` |
+| The microphone is blocked | Allow it for the page in the browser. On a Mac, also allow the browser under System Settings → Privacy & Security → Microphone |
+| No microphone was found | Connect one, then try again |
+| acp did not hear anything | Check that the right microphone is chosen and not muted |
+| The speech program could not open the model | The download is incomplete or damaged. Download it again |
+| It took too long | Record a shorter part, or use a smaller model |
+
+The Docker image does not include the speech program, so voice is off there.

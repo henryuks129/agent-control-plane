@@ -6,6 +6,7 @@ import type {
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
   ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
+  TranscribeRequest, TranscribeResponse, VoiceStatus,
 } from '../../src/app/contracts';
 
 export type * from '../../src/app/contracts';
@@ -30,11 +31,12 @@ function scoped(path: string): string {
   return `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(project)}`;
 }
 
-async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+async function call<T>(path: string, init?: { method?: string; body?: unknown; signal?: AbortSignal }): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api/app${scoped(path)}`, {
       method: init?.method ?? 'GET',
+      signal: init?.signal,
       headers: { ...accessHeaders(), ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
@@ -52,6 +54,14 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
 
 const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: 'POST', body });
 const enc = encodeURIComponent;
+
+/** A file or recording as base64, the form acp's JSON-only writes take it in. */
+const base64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(',', 2)[1] ?? '');
+  reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
+  reader.readAsDataURL(blob);
+});
 
 export const api = {
   overview: () => call<Overview>('/overview'),
@@ -83,15 +93,12 @@ export const api = {
   browse: (path: string) => call<FolderListing>(`/folders?path=${enc(path)}`),
   /** Folders inside the current project, to add as context. */
   projectFolders: (path: string) => call<FolderListing>(`/folders?scope=project&path=${enc(path)}`),
-  upload: async (file: File): Promise<Attachment> => {
-    const data = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',', 2)[1] ?? '');
-      reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
-      reader.readAsDataURL(file);
-    });
-    return post<Attachment>('/attachments', { name: file.name, type: file.type || 'application/octet-stream', data });
-  },
+  upload: async (file: File): Promise<Attachment> =>
+    post<Attachment>('/attachments', { name: file.name, type: file.type || 'application/octet-stream', data: await base64(file) }),
+  voice: () => call<VoiceStatus>('/voice'),
+  /** Turns one recording into text on the computer running acp. Aborting stops the work there too. */
+  transcribe: async (wav: Uint8Array<ArrayBuffer>, signal: AbortSignal) =>
+    call<TranscribeResponse>('/voice/transcribe', { method: 'POST', body: { audio: await base64(new Blob([wav])) } satisfies TranscribeRequest, signal }),
 };
 
 /**

@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
+import { useVoice } from '../voice/Voice';
 import { AgentMark, Soon } from './ui';
 
 interface Props {
@@ -60,6 +61,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const [selected, setSelected] = useState(0);
   const [sending, setSending] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const voice = useVoice(area, setText);
 
   useEffect(() => { setText(initial); }, [initial]);
   // What was read for one project is not shown in another.
@@ -219,6 +221,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           </div>
         )}
         {plusError && <p className="xs" style={{ color: 'var(--danger)', margin: '0 0 6px' }}>{plusError}</p>}
+        {voice.panel}
         <label className="sr-only" htmlFor="ask">Message</label>
         <textarea id="ask" ref={area} rows={2} value={text} onChange={event => change(event.target.value)} onKeyDown={keys} onBlur={() => setTimeout(() => setMenu(current => (current === 'slash' || current === 'at' ? '' : current)), 120)}
           placeholder={placeholder ?? 'Ask acp to build, fix, or explore…'} disabled={sending} />
@@ -240,7 +243,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           )}
           <button className="quiet" disabled title="Plan first is not built yet"><Icon name="plan" /><span className="lbl">Plan first</span><Soon /></button>
           <span className="spacer" />
-          <button className="quiet icon-btn" disabled aria-label="Hold to talk (not built yet)" title="Voice is not built yet"><Icon name="mic" /></button>
+          {voice.button}
           {working && onStop && <button className="quiet icon-btn" onClick={onStop} aria-label="Stop the agent" title="Stop the agent"><Icon name="stop" /></button>}
           <button className="primary send" aria-label="Send" onClick={() => void send()} disabled={!text.trim() || sending || uploading > 0 || Boolean(blocked) || Boolean(working)}><Icon name="send" /></button>
         </div>

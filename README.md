@@ -169,6 +169,7 @@ safely.
 - [Memory](docs/guides/memory.md): the memory layers and how agents read them
 - [Import](docs/guides/import.md): bringing in skills and MCP servers from your other agents
 - [MCP](docs/guides/mcp.md): running acp as an MCP server for another agent
+- [Voice](docs/guides/voice.md): talking instead of typing, and what it needs
 - [Design skills](docs/guides/design-skills.md): the built-in design skills
 - [Docker](docs/guides/docker.md): running acp in Docker, and every setting
 
