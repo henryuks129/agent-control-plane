@@ -1,5 +1,6 @@
 # Run ACP in a container on your own computer.
-#   docker compose up -d      start it, then open http://127.0.0.1:4317
+#   docker compose up -d      start it
+#   docker compose exec acp acp open   open it in your browser (single-use address)
 #   docker compose logs -f    watch what it is doing
 #   docker compose down       stop it (your data stays in the acp-data volume)
 # Step-by-step guide: docs/guides/docker.md
@@ -23,6 +24,8 @@ services:
       ACP_WORKTREE_DIR: /var/lib/acp/worktrees
       ACP_UI_HOST: 0.0.0.0
       ACP_UI_PORT: "4317"
+      # What a browser is told to run: the container cannot see who connects.
+      ACP_OPEN_COMMAND: docker compose exec acp acp open
     volumes:
       - acp-data:/var/lib/acp
     read_only: true

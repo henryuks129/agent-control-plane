@@ -6,8 +6,8 @@ import { accessGate } from '../src/app/access.js';
 test('all API reads and writes need the instance token, including event streams', async () => {
   const token = 'test-instance-access-token';
   const gate = accessGate(token);
-  const server = http.createServer((request, response) => {
-    if (gate(request, response, new URL(request.url ?? '/', 'http://localhost'))) return;
+  const server = http.createServer(async (request, response) => {
+    if (await gate(request, response, new URL(request.url ?? "/", "http://localhost"))) return;
     response.end('private content');
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

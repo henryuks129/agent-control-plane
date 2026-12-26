@@ -43,5 +43,7 @@ if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd()
 if(command==='help'){usage();process.exit(0)}
 if(command==='doctor'){const settings=loadSettings();console.log(JSON.stringify({version:VERSION,node:process.version,...settings},null,2));process.exit(0)}
 // The server opens the database only when a request needs it.
+// Asks the running server for a single-use browser code; opens no database.
+if(command==='open'){const settings=loadSettings();const [{openAcp,systemLaunch,localBase},{apiToken}]=await Promise.all([import('./open.js'),import('../sessions/api.js')]);process.exit(await openAcp(localBase(settings.uiHost,settings.uiPort),apiToken(settings.dataDir),{say:line=>console.log(line),launch:systemLaunch()}))}
 if(command==='ui'){const settings=loadSettings();const {startUi}=await import('./ui.js');startUi(settings,settings.uiPort,settings.uiHost);}
 else {usage();process.exit(1)}

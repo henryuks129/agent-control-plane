@@ -46,7 +46,11 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   });
   // A configured public endpoint is never a local onboarding channel, even
   // when its reverse proxy rewrites Host and omits forwarding headers.
-  const authorize = accessGate(token, {local:localNames.includes(host) && !env.ACP_PUBLIC_BASE_URL?.trim() && !remoteNames});
+  const publicAddress = !!env.ACP_PUBLIC_BASE_URL?.trim() || remoteNames;
+  // A container binds 0.0.0.0 and cannot see who connects; its browsers use
+  // a code from `acp open`. A public address gets neither route.
+  const openCommand = env.ACP_OPEN_COMMAND?.trim() || 'acp open';
+  const authorize = accessGate(token, {local:localNames.includes(host) && !publicAddress, codes:!publicAddress, openCommand});
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
   const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token,trusted:origins,authorized:authorize.authorized});}return sessions(request,response,url);};
@@ -60,7 +64,7 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       if (wrongHost) return json(response,403,{error:wrongHost});
       if (request.method==='POST') { const refusal=writeRefusal(request,origins); if (refusal) return json(response,refusal[0],{error:refusal[1]}); }
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      if (authorize(request, response, url)) return;
+      if (await authorize(request, response, url)) return;
       if (await sessionsApi(request, response, url)) return;
       if (await appApi(request, response, url)) return;
       if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
@@ -75,6 +79,10 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
   });
-  server.listen(port, host, () => console.log(`acp: http://${host}:${port}`));
+  server.listen(port, host, () => {
+    console.log(`acp: http://${host}:${port}`);
+    // Where browsers cannot be matched to this user, say how to open one.
+    if (!publicAddress && (env.ACP_OPEN_COMMAND?.trim() || !['linux','darwin'].includes(process.platform) || !localNames.includes(host))) console.log(`acp: to open it in your browser, run: ${openCommand}`);
+  });
   return server;
 }

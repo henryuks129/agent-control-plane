@@ -92,7 +92,7 @@ acp start
 ```
 
 acp prints the address it listens on, `http://127.0.0.1:4317` unless you
-change it. Open it in your browser. Direct local browsers connect automatically. Docker, public and proxied instances open a read-only sample workspace without access to the host’s agents. `acp doctor` shows the settings in use, such as the data folder
+change it. Open it in your browser. A browser run by your own user account connects automatically. Where acp cannot show that (Windows for now, or Docker), the page tells you to run `acp open` (in Docker, `docker compose exec acp acp open`), which opens it with a single-use code. Public and proxied instances open a read-only sample workspace without access to the host’s agents. `acp doctor` shows the settings in use, such as the data folder
 and host.
 
 To run it in Docker instead, see [docs/guides/docker.md](docs/guides/docker.md):
@@ -135,7 +135,7 @@ Everyday commands are one word after `acp`; `acp help` lists them all.
 | `acp proposals` / `acp accept <name>` | Rules agents have proposed, and accepting one |
 | `acp import` / `acp import <name> --yes` | List the skills, commands and MCP servers your other agents have; import the ones you name |
 | `acp skills` / `acp check <files>` | Design skills a request would get; look for design mistakes |
-| `acp start` / `acp mcp` / `acp doctor` | Start ACP and print its URL, run it as an MCP server, show settings |
+| `acp start` / `acp open` / `acp mcp` / `acp doctor` | Start ACP and print its URL, open it in your browser, run it as an MCP server, show settings |
 
 In the app, typing `/` in the message box opens a menu of these words and
 your agents' skills and commands. Picking one only adds it to your message

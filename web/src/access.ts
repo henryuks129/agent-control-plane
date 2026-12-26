@@ -4,15 +4,30 @@ let instance: string | undefined;
 export const accessHeaders = (): Record<string, string> => instance ? {'x-acp-instance-id':instance} : {};
 let connecting: Promise<boolean> | undefined;
 let redirecting = false;
+// A single-use code from `acp open`. Used for the first request only.
+let openCode: string | undefined;
+
+function say(text: string) {
+  const note = document.createElement('p');
+  note.setAttribute('role', 'alert');
+  note.textContent = text;
+  document.getElementById('root')!.replaceChildren(note);
+}
 
 async function connect(): Promise<boolean> {
+  const code = openCode;
+  openCode = undefined;
   const response = await fetch('/api/access', {
-    method: 'POST', headers: {...accessHeaders(), 'content-type':'application/json'},
+    method: 'POST', headers: {...accessHeaders(), 'content-type':'application/json', ...(code ? {'x-acp-open-code':code} : {})},
     body: '{}', credentials: 'same-origin', cache: 'no-store',
   });
   if (response.status === 401 || response.status === 403) {
     redirecting = true;
-    location.replace('/preview/');
+    // acp could not show this browser is its user's: say what to run instead of showing the sample.
+    const refusal = await response.json().catch(() => ({})) as {error?: string; open?: string};
+    if (refusal.open) say(refusal.error ?? `To open this workspace, run \`${refusal.open}\` on the computer running acp.`);
+    else location.replace('/preview/');
+    return false;
   }
   const actual = response.headers.get('x-acp-instance-id');
   if (!response.ok || !actual || (instance && actual !== instance)) return false;
@@ -37,17 +52,17 @@ export async function accessFetch(input: string, init?: RequestInit): Promise<Re
 }
 
 export async function requestAccess(): Promise<boolean> {
-  // Clear old launch links without retaining their credential in browser history.
-  if (new URLSearchParams(location.hash.slice(1)).has('acp-token')) {
+  // Take codes (and old launch links) out of the address before anything else,
+  // so they stay out of history; the fragment never reached a server.
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  if (fragment.has('acp-code') || fragment.has('acp-token')) {
+    openCode = fragment.get('acp-code') ?? undefined;
     history.replaceState(null, '', location.pathname + location.search);
   }
   try {
     if (await ensureAccess()) return true;
   } catch { /* Keep the error useful when the server is temporarily unavailable. */ }
   if (redirecting) return false;
-  const note = document.createElement('p');
-  note.setAttribute('role', 'alert');
-  note.textContent = 'ACP could not connect. Check that ACP is running, then reload this page.';
-  document.getElementById('root')!.replaceChildren(note);
+  say('ACP could not connect. Check that ACP is running, then reload this page.');
   return false;
 }

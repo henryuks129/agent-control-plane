@@ -302,7 +302,7 @@ test('the app API lists, imports, shows and searches chats, behind the access to
   const gate = accessGate(token);
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-    if (gate(request, response, url)) return;
+    if (await gate(request, response, url)) return;
     if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

@@ -44,7 +44,7 @@ is missing from your copy, your copy predates the protection.
 
 | Attack | Protection | Where |
 |---|---|---|
-| Web page reads or drives the server | Every `/api/` request, including streams, requires a valid browser session or instance bearer token. Automatic browser sessions require a loopback-bound server, loopback peer and Host, an exact same Origin, and no forwarding headers. Cookies are HttpOnly, SameSite Strict and expire after eight hours. Remote visitors receive a labelled sample preview, not the owner's data. Host checks and same-origin JSON write checks remain additional protections. | `src/app/access.ts`, `src/cli/guard.ts` |
+| Web page reads or drives the server | Every `/api/` request, including streams, requires a valid browser session or instance bearer token. A browser session opens only for a POST from this server's own page: loopback Host, exact same Origin, no forwarding headers. On a loopback-bound server ACP then checks which system user owns the other end of that exact connection (both addresses and ports; `/proc/net/tcp` on Linux, `lsof` on macOS). This user is let in. Another user is refused. Where the owner cannot be shown (Windows for now, Docker, a check that fails or times out, a connection that closes during the check) only a single-use code from `acp open` opens the session. Codes are minted only with the instance token, last two minutes, are compared in constant time, and five wrong guesses spend them all. `acp open` hands the browser a page only this user can read, not a command line, and the code travels in the address fragment, which reaches no server log or Referer. Cookies are HttpOnly, SameSite Strict and expire after eight hours. Remote visitors receive a labelled sample preview, not the owner's data. Host checks and same-origin JSON write checks remain additional protections. | `src/app/access.ts`, `src/cli/guard.ts` |
 | Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/cli/config.ts`, `compose.yaml` |
 | Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/process/launch.ts` |
 | A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
@@ -63,9 +63,12 @@ These need a design decision and are tracked in the security review, not
 fixed by default:
 
 - **One local machine is one workspace trust boundary.** There are no separate
-  users or per-project permissions. A program or another OS account on the same
-  computer can establish a local browser session; automatic connection does not
-  isolate those callers. Use ACP on a trusted single-user computer. Bearer
+  users or per-project permissions. Another OS account on the same computer
+  cannot open a browser session: the owner check refuses it, and it cannot
+  read the token that mints `acp open` codes. Any program run by this same
+  user can, including a TCP forwarder (such as an SSH tunnel) that this user
+  runs for other people: ACP sees the forwarder, not the people behind it, so
+  do not forward ACP's port. Forwarding headers are still refused. Bearer
   credentials still grant programmatic control of one instance and must stay
   private. Browser sessions are held in memory and end when ACP restarts.
   A reverse proxy or public bind does not automatically grant browser access.

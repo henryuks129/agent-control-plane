@@ -6,43 +6,45 @@ import path from 'node:path';
 import { startUi } from '../src/cli/ui.js';
 import { accessGate, stillAuthorized } from '../src/app/access.js';
 
-test('only a direct local browser can establish a session', () => {
-  const gate = (accessGate as any)('synthetic-browser-access-token', {local:true});
+const sameUser = async () => 'same' as const;
+
+test('only a direct local browser can establish a session', async () => {
+  const gate = (accessGate as any)('synthetic-browser-access-token', {local:true, owner:sameUser});
   const headers: Record<string,string> = {};
   const response = {setHeader:(key:string,value:string)=>{headers[key]=value;},writeHead:(status:number)=>{response.status=status;},end:()=>{},status:0};
   const request = {method:'POST',headers:{host:'127.0.0.1:4317',origin:'http://127.0.0.1:4317'},socket:{remoteAddress:'127.0.0.1'}};
-  gate(request,response,new URL('http://127.0.0.1:4317/api/access'));
+  await gate(request,response,new URL('http://127.0.0.1:4317/api/access'));
   assert.equal(response.status,200);
   assert.match(headers['set-cookie'],/HttpOnly/);
 });
 
-test('browser sessions expire and non-local peers or public binds cannot open them', () => {
+test('browser sessions expire and non-local peers or public binds cannot open them', async () => {
   let now = 1000;
-  const gate = accessGate('synthetic-browser-access-token', {local:true,now:()=>now});
-  function call(changes: Record<string,unknown> = {}, selected = gate) {
+  const gate = accessGate('synthetic-browser-access-token', {local:true,owner:sameUser,now:()=>now});
+  async function call(changes: Record<string,unknown> = {}, selected = gate) {
     const headers: Record<string,string> = {};
     const response = {setHeader:(key:string,value:string)=>{headers[key]=value;},writeHead:(status:number)=>{response.status=status;},end:()=>{},status:0};
     const request = {method:'POST',headers:{host:'localhost:4317',origin:'http://localhost:4317'},socket:{remoteAddress:'127.0.0.1'},...changes};
-    selected(request as any,response as any,new URL('http://localhost:4317/api/access'));
+    await selected(request as any,response as any,new URL('http://localhost:4317/api/access'));
     return {headers,status:response.status,request};
   }
-  const opened = call();
+  const opened = await call();
   assert.equal(opened.status,200);
   const cookie = opened.headers['set-cookie'].split(';')[0];
-  assert.equal(call({method:'GET',headers:{host:'localhost:4317',cookie}}).status,200);
-  const stream = call({method:'GET',headers:{host:'localhost:4317',cookie}}).request;
+  assert.equal((await call({method:'GET',headers:{host:'localhost:4317',cookie}})).status,200);
+  const stream = (await call({method:'GET',headers:{host:'localhost:4317',cookie}})).request;
   assert.equal(stillAuthorized(stream as any),true);
   now += 28800 * 1000;
   assert.equal(stillAuthorized(stream as any),false);
-  const fresh = call().headers['set-cookie'].split(';')[0];
-  const evicted = call({method:'GET',headers:{host:'localhost:4317',cookie:fresh}}).request;
+  const fresh = (await call()).headers['set-cookie'].split(';')[0];
+  const evicted = (await call({method:'GET',headers:{host:'localhost:4317',cookie:fresh}})).request;
   assert.equal(stillAuthorized(evicted as any),true);
-  for (let i=0; i<128; i++) call();
+  for (let i=0; i<128; i++) await call();
   assert.equal(stillAuthorized(evicted as any),false);
-  assert.equal(call({method:'GET',headers:{host:'localhost:4317',cookie}}).status,401);
-  assert.equal(call({socket:{remoteAddress:'192.0.2.2'}}).status,401);
-  assert.equal(call({},accessGate('synthetic-browser-access-token',{local:false})).status,401);
-  const denied = call({headers:{host:'localhost:4317',origin:'http://outside.example'}});
+  assert.equal((await call({method:'GET',headers:{host:'localhost:4317',cookie}})).status,401);
+  assert.equal((await call({socket:{remoteAddress:'192.0.2.2'}})).status,401);
+  assert.equal((await call({},accessGate('synthetic-browser-access-token',{local:false,owner:sameUser}))).status,401);
+  const denied = await call({headers:{host:'localhost:4317',origin:'http://outside.example'}});
   assert.equal(denied.status,401);
   assert.equal(denied.headers['cache-control'],'no-store');
 });

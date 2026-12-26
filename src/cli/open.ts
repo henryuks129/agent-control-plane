@@ -1,0 +1,66 @@
+// `acp open`: opens the running acp in a browser with a single-use code, for
+// browsers acp cannot match to this user (Windows for now, Docker).
+//
+// The code never goes on a command line, where every account can read it
+// with `ps`. It is written to a page only this user can read, the browser is
+// given that page's path, and the page sends it on with the code in the
+// address's fragment, which browsers send to no server and no Referer.
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export type Launch = (file: string) => Promise<void>;
+
+export async function openAcp(base: string, token: string, deps: {say: (line: string) => void; launch?: Launch; linger?: number}): Promise<number> {
+  let response: Response;
+  try {
+    response = await fetch(`${base}/api/access/code`, {method:'POST', headers:{authorization:`Bearer ${token}`, 'content-type':'application/json'}, body:'{}', signal:AbortSignal.timeout(5000)});
+  } catch {
+    deps.say(`acp is not running at ${base}. Start it with \`acp start\`, then run \`acp open\` again.`);
+    return 1;
+  }
+  if (response.status === 401) { deps.say(`acp at ${base} refused the request: it was started with a different access token.`); return 1; }
+  if (response.status === 404) { deps.say(`acp at ${base} serves a public address, so it does not open browsers with a code.`); return 1; }
+  if (!response.ok) { deps.say(`acp at ${base} answered ${response.status}.`); return 1; }
+  const {code, expiresIn} = await response.json() as {code: string; expiresIn: number};
+  const address = `${base}/#acp-code=${code}`;
+  if (!deps.launch) {
+    deps.say(`Open this address in your browser within ${Math.round(expiresIn / 60)} minutes. It works once:\n${address}`);
+    return 0;
+  }
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-open-'));
+  try {
+    fs.chmodSync(folder, 0o700);
+    const file = path.join(folder, 'open.html');
+    fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Opening acp</title><script>location.replace(${JSON.stringify(address)})</script><p>Opening acp…</p>\n`, {mode:0o600, flag:'wx'});
+    try { await deps.launch(file); }
+    catch {
+      deps.say(`No browser could be opened. Open this address within ${Math.round(expiresIn / 60)} minutes. It works once:\n${address}`);
+      return 0;
+    }
+    deps.say('Opened acp in your browser.');
+    // Give the browser time to read the page before it is removed.
+    await new Promise(resolve => setTimeout(resolve, deps.linger ?? 15_000));
+    return 0;
+  } finally { fs.rmSync(folder, {recursive:true, force:true}); }
+}
+
+/** This system's own opener, by full path and without a shell; none in a container. */
+export function systemLaunch(env: NodeJS.ProcessEnv = process.env, platform = process.platform): Launch | undefined {
+  if (env.ACP_OPEN_COMMAND?.trim()) return undefined;
+  const opener = platform === 'darwin' ? '/usr/bin/open'
+    : platform === 'win32' ? path.join(env.SystemRoot ?? 'C:\\Windows', 'explorer.exe')
+    : ['/usr/bin/xdg-open', '/usr/local/bin/xdg-open', '/bin/xdg-open'].find(file => fs.existsSync(file));
+  if (!opener) return undefined;
+  return file => new Promise((resolve, reject) => execFile(opener, [file], {timeout:10_000, windowsHide:true}, error => {
+    // explorer.exe reports 1 even when it opened the page.
+    if (error && !(platform === 'win32' && error.code === 1)) reject(error); else resolve();
+  }));
+}
+
+/** Where a browser on this computer reaches the server, whatever address it listens on. */
+export function localBase(host: string, port: number): string {
+  const name = ['0.0.0.0', '::', ''].includes(host) ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host;
+  return `http://${name}:${port}`;
+}
