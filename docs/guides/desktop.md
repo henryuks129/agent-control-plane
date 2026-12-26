@@ -102,10 +102,11 @@ sandbox needs. The `.deb` adds a rule for acp alone; the AppImage cannot.
 
 | What you see | Why, and what to do |
 |---|---|
-| "That folder isn't a Git project" | The folder is not a repository, or Git is not installed. Run `git --version` in a terminal. If that fails, install Git and open acp again. Otherwise choose another folder with File, Open Project, or make this one a repository (above). |
-| A new thread fails with `ambiguous argument 'HEAD'` | The repository has no commit yet. Make one, then try again. |
+| "acp needs Git" | Git is not installed, or a Mac has only the stand-in that asks for Apple's command line tools. The page says how to install it. Then open the project again with File, Open Project. |
+| "That folder isn't a Git project" | Choose another folder with File, Open Project, or make this one a repository (above). |
+| "This repository has no commits yet" when you start a thread | A thread starts from a commit. Make the first one (above), then start the thread again. |
 | "No agents found", or one you have is missing | acp looks where a new terminal window looks, and in the usual install folders. If the agent starts in a new terminal, quit acp and open it again. If it does not, install it or fix its PATH first. |
-| Nothing opens on a Mac after you cancelled the folder question | acp is running without a window. Choose File, Open Project in the menu bar. |
+| No window on a Mac after you cancelled the folder question | acp is still running. Click its Dock icon and it asks for a folder again. |
 | "acp's server could not start" | Choose Show Log. Try Again starts it once more. |
 
 `acp start` in a terminal, or acp in Docker, can keep running: they use port
