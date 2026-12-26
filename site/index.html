@@ -27,7 +27,15 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 .term-box{width:1180px;max-width:100%;overflow-x:auto}
 .term-scale{width:1280px;transform:scale(.92);transform-origin:top left;height:760px}
 @media (max-width:720px){
-  .hero-title{font-size:42px}
+  .hero-title{font-size:clamp(32px,8vw,42px);line-height:1.1}
+  header,main>section:first-child,#start{padding-inline:18px!important}
+  header nav{gap:6px 16px!important;font-size:13px!important}
+  header nav a{display:inline-flex;align-items:center;min-height:44px}
+  main>section:first-child{padding-block:48px 32px!important}
+  section[aria-label="Try the app"]{padding-inline:10px!important}
+  iframe{height:clamp(520px,78svh,720px)!important}
+  .wrap>*{min-width:0}
+  #start{padding-block:72px!important}
   h2{font-size:28px}
   .wrap{padding-top:96px;padding-left:20px;padding-right:20px}
   .term-scale{transform:none;height:auto}
@@ -53,16 +61,16 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 <p style="margin: 22px auto 0; max-width: 560px; font-size: 18px; line-height: 1.5; color: #A1A1AA;">Bring Claude Code, Codex, free and local models. They plan together, work in parallel and hand off without losing the thread. You review every change before it lands.</p>
 <div style="margin-top: 32px; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;">
 <a class="btn" href="#start">Get started</a>
-<a class="btn-ghost" href="https://github.com/henryuks129/agent-control-plane">View on GitHub</a>
+<a class="btn-ghost" href="#preview">Try the web app preview</a>
 </div>
 <p class="mono" style="margin: 18px 0 0; font-size: 13px; color: #8A8A93;">or in a terminal: <span style="color: #EDEDEF;">docker compose up -d</span></p>
 </section>
 
 <section aria-label="Try the app" style="max-width: 1360px; margin: 0 auto; padding: 0 32px; box-sizing: border-box;">
 <div style="border: 1px solid #222227; border-radius: 16px; overflow: hidden; box-shadow: 0 40px 120px rgba(138,164,255,0.08);">
-<div style="overflow-x: auto;"><div style="min-width: 1180px;"><div id="app-demo" style="height: 900px; background: #09090A;"></div></div></div>
+<iframe sandbox="allow-scripts" title="ACP sample workspace" id="preview" srcdoc="&lt;!doctype html>&lt;html lang=en>&lt;head>&lt;meta charset=utf-8>&lt;meta http-equiv=Content-Security-Policy content=&quot;default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'&quot;>&lt;/head>&lt;body>&lt;aside class=sample-notice>Sample workspace · no live agents or saved changes&lt;/aside>&lt;div id=root>&lt;/div>&lt;script src=demo/assets/preview.js>&lt;/script>&lt;/body>&lt;/html>" loading="lazy" style="display:block;width:100%;height:780px;border:0;background:#09090A;"></iframe>
 </div>
-<p style="margin: 14px 0 0; text-align: center; font-size: 13px; color: #6B6B74;">This is clickable. Open a task, press Review, check plan limits in Agents, or open Project. It's an illustration: no agent runs here.</p>
+<p style="margin: 14px 0 0; text-align: center; font-size: 13px; color: #6B6B74;">Explore the current ACP interface with a sample project. Open the thread, Review, Agents or Memory. Sample data only · no agents run and no changes are saved.</p>
 </section>
 
 <section aria-labelledby="how" class="wrap">
@@ -76,7 +84,7 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 </ol>
 </section>
 
-<section aria-labelledby="limits" class="wrap" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 56px; align-items: center;">
+<section aria-labelledby="limits" class="wrap" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 56px; align-items: center;">
 <div>
 <p class="mono" style="margin: 0 0 10px; font-size: 13px; color: #FBBF24;">plan limits</p>
 <h2 id="limits">Work moves before a plan runs out.</h2>
@@ -96,7 +104,7 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 </div>
 </section>
 
-<section aria-labelledby="review" class="wrap" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 56px; align-items: start;">
+<section aria-labelledby="review" class="wrap" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 56px; align-items: start;">
 <div>
 <p class="mono" style="margin: 0 0 10px; font-size: 13px; color: #F0ABFC;">review and safety</p>
 <h2 id="review">Evidence first, opinions labelled.</h2>
@@ -205,6 +213,6 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 </div>
 </footer>
 
-<script src="app-demo.js"></script>
+
 </body>
 </html>

@@ -22,7 +22,7 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
     // process group to outlive it), so it keeps checking until its agent's
     // tree is confirmed gone; acp stop can still end it.
     settle: agent => process.platform === 'win32' ? holdUntilSettled(() => settleOwnGroup({ agent })) : settleOwnGroup({ agent }),
-    startWorker(sessionId, turn) {
+    startWorker(sessionId, turn, launch) {
       // The worker's own errors (not the agent's output) go to a file beside
       // the session's log, so a worker that fails can be diagnosed.
       const folder = path.join(where.dataDir, 'sessions', sessionId);
@@ -34,7 +34,7 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
         // stops the agent it started. execArgv carries a loader such as tsx
         // when ACP runs from its sources.
         // Without ACP_API_TOKEN: the token is for the person's own tools.
-        const child = spawnWorker(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId, ...(turn ? [String(turn)] : [])], {
+        const child = spawnWorker(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId, ...(turn ? [String(turn), ...(launch ? [launch] : [])] : [])], {
           cwd: where.root,
           env: agentEnv(),
           detached: true,
