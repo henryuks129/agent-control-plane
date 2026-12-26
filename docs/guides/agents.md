@@ -198,7 +198,7 @@ on every turn. It works with the agents below. Use `acp run` for the others.
 | Cline CLI | `cline --acp` | `plan` | `act` | not yet |
 | Goose | `goose acp` | not offered | `approve` | not yet |
 | Grok Build | `grok agent stdio` | not offered | the mode it starts in | not yet |
-| Kilo Code | `kilo acp` | `ask` | `code` | not yet |
+| Kilo Code | `kilo acp` | `ask` | `code` | yes |
 | Kimi Code | `kimi acp` | `plan` | `default` | not yet |
 | Mistral Vibe | `vibe-acp` | not offered | `accept-edits` | not yet |
 
@@ -208,10 +208,40 @@ stand-in, but has never finished a turn with the real agent.
 Except for Claude Code and Codex, ACP talks to these agents through the Agent
 Client Protocol, an open standard for driving coding agents. It selects the
 mode in the table before sending the request, and sends nothing if that does
-not take effect. When the agent asks before using a tool, ACP allows reading,
-and with `--edit` changing files, inside the session's worktree. It refuses
-commands and everything outside the worktree. What an agent does without
-asking follows that agent and your own settings for it.
+not take effect.
+
+### When an agent asks before using a tool
+
+Nobody is there to answer while a turn runs, so ACP does, and records the
+question and its answer in the thread:
+
+| The agent asks to | ACP's answer |
+|---|---|
+| read or search files in the worktree | allowed, except `.env` files |
+| change files in the worktree | allowed with `--edit`, except Git's own data, hook folders such as `.husky`, and agents' settings such as `.claude` or `opencode.json` |
+| do anything outside the worktree, also through a link | refused |
+| run a command | refused, and the thread says it was not run |
+| do something it does not describe | refused |
+
+**This limits only an agent that asks.** One that acts without asking is not
+stopped by it.
+
+What that means for OpenCode with its default settings, tried with 1.19.6:
+
+- **Runs without asking:** commands in the worktree, such as `npm test`,
+  `node` and `git status`. Some commands that only list files outside it, such
+  as `ls`, also run without asking.
+- **Now refused:** commands such as `cat` or `touch` on a path outside the
+  worktree, writing a file outside it, and reading `.env`. Sessions allowed
+  these before, because OpenCode was started with `--auto`.
+
+**Kilo Code asks before most commands, so in a thread it cannot run tests**
+with its default settings: `npm test` was refused when tried with 7.4.5.
+Commands that only read, and some such as `mkdir`, `cp` and `tsc`, run without
+asking.
+
+If an agent asks before a command you want it to run, allow that command in the
+agent's own settings.
 
 ## Not built yet
 

@@ -53,6 +53,16 @@ async function prompt(id: number, sessionId: string, text: string) {
       await permission({ toolCallId: 'g', kind: 'edit', locations: [{ path: `${cwd}/.git/hooks/x` }] });
       await permission({ toolCallId: 'h', kind: 'edit', locations: [{ path: `${cwd}/link/x` }] });
       return finish();
+    case 'asks-vaguely':
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'n', kind: 'execute', status: 'pending', rawInput: {} });
+      update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'n', kind: 'execute', status: 'in_progress' });
+      update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'n', kind: 'execute', status: 'in_progress', rawInput: { command: 'npm test' } });
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'r', kind: 'read', status: 'pending', locations: [{ path: `${cwd}/.env` }] });
+      await permission({ toolCallId: 'r', kind: 'read', locations: [], rawInput: {} });
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'x', kind: 'execute', status: 'pending', rawInput: {} });
+      await permission({ toolCallId: 'x', kind: 'other', locations: [{ path: `${cwd}/README.md` }], rawInput: { command: 'cat /etc/hosts' } });
+      say(sessionId, 'ok');
+      return finish();
     case 'crash': say(sessionId, 'half an ans'); setTimeout(() => process.exit(7), 20); return;
     case 'quiet-exit': setTimeout(() => process.exit(0), 20); return;
     case 'garbage': process.stdout.write('not json\n{"broken":\n[]\n42\nnull\n'); say(sessionId, 'fine'); return finish();

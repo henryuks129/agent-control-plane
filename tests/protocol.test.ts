@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openProgram, type ProgramOpener } from '../src/providers/open.js';
 import type { AgentLine } from '../src/sessions/agents.js';
+import type { ApprovalRequest } from '../src/sessions/protocol/permission.js';
 import { runProtocolTurn, type ProtocolAgent, type ProtocolTurn } from '../src/sessions/protocol/turn.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/protocol-agent.js', import.meta.url));
@@ -72,12 +73,48 @@ test('a conversation the agent no longer has is reported', async () => {
 
 test('edit approves files in the worktree once, and refuses commands and everything else', async () => {
   const { run, log } = setup('permissions');
-  const { outcome, text } = await run();
+  const { outcome, text, events } = await run();
   assert.equal(outcome.status, 'done');
   const answers = log().filter(entry => entry.permission).map(entry => entry.permission.optionId ?? entry.permission.outcome);
   assert.deepEqual(answers, ['yes', 'no', 'no', 'yes', 'no', 'cancelled', 'no', 'no']);
   assert.ok(!text.join('\n').includes('SECRET'));
-  assert.ok(text.some(line => line.startsWith('[refused]')));
+  // Every question and its answer is in the thread. A refusal is not folded away among the steps.
+  assert.deepEqual(events.filter(event => /^(\[allowed\]|Refused)/.test(event.text ?? '')).map(event => [event.kind, event.text]), [
+    ['action', '[allowed] [Edit] a.txt'],
+    ['error', "Refused: [Edit]. It was not done, because it reaches outside this thread's worktree."],
+    ['error', 'Refused: $ curl …. It was not run, because acp does not approve commands during a turn. If it was a test or a check, that has not been done.'],
+    ['action', '[allowed] [Read] README.md'],
+    ['error', 'Refused: [Edit]. It was not done, because it did not say which file.'],
+    ['error', 'Refused: [Edit] a.txt. It was not done, because the agent gave no way to allow it only this once.'],
+    ['error', "Refused: [Edit]. It was not done, because it is part of Git's own data."],
+    ['error', "Refused: [Edit]. It was not done, because it reaches outside this thread's worktree."],
+  ]);
+});
+
+test('what an agent said earlier about a call counts when it asks', async () => {
+  // OpenCode names the file first, then asks with no path and another kind.
+  const { run } = setup('asks-vaguely');
+  const { text } = await run();
+  assert.deepEqual(text, ['$ npm …', '[Read] .env', 'Refused: [Read] .env. It was not done, because it may hold secrets.', 'Refused: $ cat …. It was not run, because acp does not approve commands during a turn. If it was a test or a check, that has not been done.', 'ok']);
+});
+
+test('the decision can be replaced, can take its time, and is told no command arguments', async () => {
+  const { run, log } = setup('permissions');
+  const asked: ApprovalRequest[] = [];
+  const { text } = await run({ decide: async request => { asked.push(request); await new Promise(resolve => setTimeout(resolve, 5)); return request.action === 'command' ? { allow: true } : { allow: false, reason: 'you said no' }; } });
+  assert.equal(asked.length, 8);
+  assert.ok(!JSON.stringify(asked).includes('SECRET'));
+  assert.equal(asked[2].program, '$ curl …');
+  const answers = log().filter(entry => entry.permission).map(entry => entry.permission.optionId ?? entry.permission.outcome);
+  assert.deepEqual(answers.slice(0, 4), ['no', 'no', 'yes', 'no']);
+  assert.ok(text.includes('[allowed] $ curl …'));
+  assert.ok(text.includes('Refused: [Edit] a.txt. It was not done, because you said no.'));
+});
+
+test('a decision that fails refuses the request and ends the turn', async () => {
+  const { run, log } = setup('permissions');
+  await assert.rejects(run({ decide: () => { throw new Error('no answer'); } }), /no answer/);
+  assert.ok(!log().some(entry => entry.permission?.optionId === 'yes'));
 });
 
 test('ask selects the read-only mode and refuses every change', async () => {
