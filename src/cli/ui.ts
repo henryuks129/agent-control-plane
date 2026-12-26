@@ -47,6 +47,9 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
 
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
+    // Every answer names the desktop launch, so the app can refuse a page
+    // from another program that took the port after this server exited.
+    if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
     try {
       const wrongHost=hostRefusal(request.headers.host,allowedHosts);
       if (wrongHost) return json(response,403,{error:wrongHost});
@@ -57,10 +60,7 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       if (await appApi(request, response, url)) return;
       if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
       if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: settings.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:settings.dataDir})); }
-      if (url.pathname === '/healthz') {
-        if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
-        return json(response, 200, { status: 'ok' });
-      }
+      if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
       if (serveWeb(request, response, url)) return;
       return json(response, 404, { error: 'Not found' });
     } catch (error) {

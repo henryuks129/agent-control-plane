@@ -8,6 +8,7 @@ import { FullPage, NotBuiltPage, SettingsPage } from './pages/Other';
 import { ReviewDetailPage, ReviewQueuePage } from './pages/Review';
 import { ThreadPage } from './pages/Thread';
 import { segments, usePath } from './router';
+import { noProjectPage } from './no-project';
 import { useApp } from './state';
 
 function Route({ path }: { path: string }) {
@@ -34,7 +35,8 @@ export function App() {
     return <FullPage title="Can’t reach acp" text={loadError.offline ? 'acp’s local server is not running, or this page lost it. Start it from your project folder, then try again.' : loadError.message} command={loadError.offline ? 'acp ui' : undefined} onRetry={retry} busy={retrying} />;
   }
   if (overview && !overview.project.root) {
-    return <FullPage title="That folder isn’t a Git project" text="acp keeps each thread in its own Git worktree, so it needs Git. Start acp ui from a project folder, or make this folder a repository." command="git init" onRetry={retry} busy={retrying} />;
+    const page = noProjectPage(overview.project.problem, 'acpDesktop' in window);
+    return <FullPage title={page.title} text={page.text} command={page.command} onRetry={retry} busy={retrying} />;
   }
   if (!overview) return <div className="center" style={{ height: '100%' }}><span className="skel" style={{ width: 120, height: 14 }} aria-label="Loading" /></div>;
   return <Shell><Route path={path} /></Shell>;

@@ -9,7 +9,10 @@ import { runRunsCommand } from '../providers/runs-cli.js';
 import { runAgentsCommand } from '../providers/cli.js';
 import { runCommand, runInteractive } from '../providers/detect.js';
 import { resolveCommand, usage as commandList } from './command.js';
+import { prepareEnvironment } from '../process/search-path.js';
 
+// Desktop launches opt into discovery; terminal and service PATHs stay curated.
+prepareEnvironment();
 const VERSION='0.3.1';
 if(process.argv[2]==='purge-legacy-auth'){
  if(process.argv.slice(3).join(' ')!=='--confirm-stopped'){console.error('Stop every older ACP process first. This permanently deletes saved legacy GitHub credentials. Run acp purge-legacy-auth --confirm-stopped to confirm.');process.exit(1)}
@@ -43,5 +46,11 @@ if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd()
 if(command==='help'){usage();process.exit(0)}
 if(command==='doctor'){const settings=loadSettings();console.log(JSON.stringify({version:VERSION,node:process.version,...settings},null,2));process.exit(0)}
 // The server opens the database only when a request needs it.
-if(command==='ui'){const settings=loadSettings();const {startUi}=await import('./ui.js');startUi(settings,settings.uiPort,settings.uiHost);}
+if(command==='ui'){
+  const settings=loadSettings();const {startUi}=await import('./ui.js');const server=startUi(settings,settings.uiPort,settings.uiHost);
+  // Git writes an approval's files in a child that would outlive this process; stop only once it is done.
+  const {writesFinished}=await import('../app/decisions.js');
+  const stop=()=>{server.close();void writesFinished().then(()=>process.exit(0));};
+  process.once('SIGTERM',stop);process.once('SIGINT',stop);
+}
 else {usage();process.exit(1)}
