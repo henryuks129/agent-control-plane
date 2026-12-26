@@ -28,7 +28,7 @@ export const WORDS: readonly Word[] = [
   { word: 'remove', name: 'runs:remove', hint: '<run> [--force]', about: 'Remove one run (--force when it holds work)' },
   { word: 'new', name: 'sessions:new', hint: '<agent> [--name n] [--edit] [--model name] [--files a,b] [--timeout minutes] "<request>"', about: 'Start a session: an agent works in the background' },
   { word: 'sessions', name: 'sessions:list', hint: '[<session>] [--all]', about: 'Sessions in this project, or one with its checkpoint' },
-  { word: 'send', name: 'sessions:send', hint: '<session> "<message>"', about: 'A follow-up in the same agent conversation' },
+  { word: 'send', name: 'sessions:send', hint: '<session> "<message>"', about: 'A follow-up; a new conversation if none was recorded' },
   { word: 'follow', name: 'sessions:follow', hint: '<session>', about: "Print a session's output as the agent works" },
   { word: 'stop', name: 'sessions:stop', hint: '<session>', about: 'Stop a session; its worktree and branch are kept' },
   { word: 'chats', name: 'chats:list', hint: '[<chat>] [--import <chat...>|all] [--search "<text>"]', about: 'Past agent chats in this project: list, import, search' },
