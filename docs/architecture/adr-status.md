@@ -277,10 +277,11 @@ Added to `dev` after the first audit. Status in the ADR: Proposed.
 | §2 Continuing the agent's own conversation | Built for three agents | `src/sessions/agents.ts:25-33`; tests "Claude Code: ACP picks the session ID up front, then resumes it", "Codex and OpenCode name their own sessions, so ACP reads the ID from their events", "a follow-up without the agent session ID is refused, never sent to the latest conversation" | Other agents are refused and pointed to `acp run` |
 | §3 Status: working, needs you, done, stopped | Built | `src/sessions/store.ts:15`; test "a failed turn, a refused sign-in and a timeout each leave the session needing you, with the reason" | — |
 | §4 Background, follow, stop | Built | `src/sessions/worker.ts:1-6`; tests "follow prints what is there, keeps printing while the agent works, and stops when it ends", "stopping ends the worker and its agent, and a late finish does not undo the stop" | — |
-| §5 At most 3 working at once, refused not queued | Built; conflicts | `src/sessions/service.ts:46-54`; test "at most three sessions work at once unless the limit is changed" | ADR-0007 §2 says 4 (Q14) |
+| §5 At most 3 working at once; a new turn is refused, a queued message waits | Built; conflicts | `src/sessions/service.ts:46-54`; test "at most three sessions work at once unless the limit is changed" | ADR-0007 §2 says 4 (Q14) |
 | §6 Checkpoint built from recorded facts | Built | `src/sessions/checkpoint.ts:1-6, 50`; test "the checkpoint is short and names everything another agent needs to pick the work up" | The task layer of memory does not read it yet (see ADR-0008 §9g row) |
 | §7 Storage in acp's SQLite file, safe across processes | Built | `src/sessions/store.ts:1-7, 64-71`; test "two sessions run at the same time and each follow-up reaches its own conversation" | — |
 | §8 Server API, JSON only | Built | `src/sessions/api.ts:1-14`; tests "the API lists, starts, shows, follows and stops sessions as JSON", "the API will not start an agent for another website or a form post" | The page that shows it **(UI)** |
+| §9 A visible queue per session | Built | `src/sessions/queue.ts`, `src/sessions/queue-store.ts`, `web/src/components/Queue.tsx`; tests in `tests/queue.test.ts` | Editing and moving messages in the terminal |
 | Consequences: removing sessions; moving session flags into the registry | Not done | The ADR says removing sessions is not built; flags are still in `src/sessions/agents.ts` | Both |
 
 _Judgment:_ sessions are the first piece of ADR-0008 §10 milestone 3
@@ -516,5 +517,5 @@ Each question names what it blocks. None is decided here.
   engine; agent tiers in `src/routing/tiers.ts` (overridable by
   `.acp/routing.json`) serve `acp run`. Should ADR-0006 be amended to
   describe the agent tiers, or should the two become one registry?
-- **Q16 — ADR-0009 status.** ADR-0009 is still "Proposed" though all eight
+- **Q16 — ADR-0009 status.** ADR-0009 is still "Proposed" though all nine
   sections are built and tested. Accept it as written?
