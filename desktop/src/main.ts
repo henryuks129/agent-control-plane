@@ -15,7 +15,7 @@ import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
 import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict, requestAllowed } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
-import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone } from './core/server.js';
+import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
@@ -90,7 +90,7 @@ function acpRoot() { return app.isPackaged ? path.join(process.resourcesPath, 'a
 // may still show a page from one while the next starts; nothing answering
 // there now is acp, so its responses are refused.
 const retired = new Set<string>();
-let server: { process: UtilityProcess; origin: string; project: string; token: string; instance: string; exit?: string } | undefined;
+let server: { process: UtilityProcess; origin: string; project: string; token: string; instance: string; exit?: string; gone?: boolean } | undefined;
 let shellPath: Promise<string | undefined> | undefined;
 
 /** The login shell's PATH, asked once, never longer than five seconds. */
@@ -135,7 +135,15 @@ async function startServer(project: string) {
   server = current;
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
-  const exited = new Promise<string>(resolve => child.on('exit', code => { current.exit = `exited with code ${code}`; retired.add(origin); resolve(current.exit); }));
+  const said = errorTail();
+  child.stderr?.on('data', chunk => said.add(chunk));
+  // The exit can arrive before the last of stderr; wait for it (a second at most) so the message has the reason.
+  const errorsDone = new Promise<void>(resolve => { if (!child.stderr) resolve(); else { child.stderr.once('end', resolve); child.stderr.once('close', resolve); } });
+  const exited = new Promise<string>(resolve => child.on('exit', code => {
+    current.gone = true;
+    retired.add(origin);
+    void Promise.race([errorsDone, new Promise(done => setTimeout(done, 1000))]).then(() => { current.exit = said.exitMessage(code); resolve(current.exit); });
+  }));
   void closeLogWhenDone(log, [child.stdout, child.stderr], exited);
   await waitForHealth(origin, { exited: () => current.exit, instance });
   return current;
@@ -146,7 +154,7 @@ async function stopServer() {
   const current = server;
   server = undefined;
   if (current) retired.add(current.origin);
-  if (!current || current.exit) return;
+  if (!current || current.gone) return;
   await new Promise<void>(resolve => {
     // Asked first, so an approval Git is still writing finishes before the
     // server goes; ended after 10 seconds, killed after 15.

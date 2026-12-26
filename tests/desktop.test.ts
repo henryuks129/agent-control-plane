@@ -7,7 +7,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance, responseVerdict, requestAllowed } from '../desktop/src/core/policy.js';
 import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
-import { freePort, waitForHealth } from '../desktop/src/core/server.js';
+import { freePort, waitForHealth, errorTail } from '../desktop/src/core/server.js';
 import { serverEnvironment, serverLaunch, serverBootstrap, closeLogWhenDone } from '../desktop/src/core/server.js';
 import { parseShellPath, shellPathCommand } from '../desktop/src/core/shell-path.js';
 import { menuTemplate, type MenuItem } from '../desktop/src/core/menu.js';
@@ -127,6 +127,18 @@ test('a free port is found on 127.0.0.1 and is never 4317', async () => {
   assert.ok(port > 1024 && port !== 4317);
   // It really is free: something can listen on it.
   await new Promise<void>((resolve, reject) => { const server = net.createServer().once('error', reject).listen(port, '127.0.0.1', () => server.close(() => resolve())); });
+});
+
+test('a server that exits before it is ready says why, in its own words, not only its exit code', () => {
+  const tail = errorTail(200);
+  tail.add(Buffer.from('noise\n'.repeat(100)));
+  tail.add(Buffer.from("acp could not add its folders to Git's ignore list, /p/.git/info/exclude (EACCES).\nMake that file writable\n"));
+  const message = tail.exitMessage(1);
+  assert.match(message, /^exited with code 1/);
+  assert.match(message, /could not add its folders to Git's ignore list/);
+  assert.match(message, /Make that file writable/);
+  assert.ok(message.length < 400, 'only the end of a long output');
+  assert.equal(errorTail().exitMessage(0), 'exited with code 0');
 });
 
 test('waitForHealth returns once /healthz answers', async () => {
