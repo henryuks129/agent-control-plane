@@ -1,6 +1,7 @@
 # Desktop app: builds unsigned installers for every OS and architecture on
 # each pull request, starts each built app once, and uploads the installers
-# to the workflow run. Nothing is released or signed here (ADR-0010 §4, §5).
+# to the workflow run. Nothing is released or signed here (ADR-0010 §4, §5);
+# release.yml calls this workflow for its builds.
 name: Desktop
 
 on:
@@ -12,7 +13,10 @@ on:
       - package.json
       - package-lock.json
       - .github/workflows/desktop.yml
+      - .github/workflows/release.yml
+      - .github/scripts/release-files.cjs
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -68,6 +72,12 @@ jobs:
         # state or secrets). See desktop/src/core/release.ts.
         working-directory: desktop
         run: node scripts/check-release.mjs
+      - name: Check the app's signature is whole (macOS)
+        # The app is signed only by itself, not by a known developer. macOS
+        # lets a person open that; if the signature does not match the files,
+        # it calls the downloaded app damaged and offers no way to open it.
+        if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict desktop/release/mac*/acp.app
       - name: Install the deb and start it (Linux, stock settings)
         # The deb installs an AppArmor profile, so it must start with Ubuntu
         # 24.04's own restriction on user namespaces still in place.
@@ -109,3 +119,30 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
           path: desktop/release/smoke-*.png
+
+  # What a release would hold: every installer under its fixed name, and the
+  # checksums. Run on pull requests too, so a missing or renamed file shows
+  # there and not on release day. Skipped when any build failed.
+  release-files:
+    name: Release files
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: acp-desktop-*
+          path: built
+      - run: node .github/scripts/release-files.cjs built release-files
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: acp-release-files
+          if-no-files-found: error
+          retention-days: 3
+          # Installers are compressed already.
+          compression-level: 0
+          path: release-files
