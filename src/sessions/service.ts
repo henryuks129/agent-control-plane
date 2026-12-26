@@ -4,6 +4,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import { promisify } from 'node:util';
 import { attachSkills, CHOSEN_SCOPE } from '../design/skills.js';
 import { GitManager } from '../git/worktrees.js';
@@ -21,8 +22,8 @@ const exec = promisify(execFile);
 
 export interface SessionDeps {
   run: CommandRunner;
-  /** Starts the background worker for the session's current turn and returns its process ID. */
-  startWorker(sessionId: string, turn?: number): number | undefined;
+  /** Starts the background worker for the session's current turn, opened as `launch`, and returns its process ID. */
+  startWorker(sessionId: string, turn?: number, launch?: string): number | undefined;
   /** Ends a worker and the agent it started; `force` when asking politely did not work. */
   stopProcess(pid: number, force?: boolean): void;
   /** True while the worker or anything it started is still running. */
@@ -35,9 +36,16 @@ export interface SessionDeps {
   pollMs?: number;
   /** How long a worker gets to end after each request to stop, in ms. */
   stopGraceMs?: number;
-  /** When this computer started, in ms since 1970. Defaults to asking the system. */
-  bootedAt?(): number;
+  /**
+   * When what runs acp last started, in ms since 1970: work queued before that
+   * waits for Resume. Defaults to when this computer started; the server
+   * gives its own start.
+   */
+  restartedAt?(): number;
 }
+
+/** What tells whether recorded work is still going on. */
+export type Checks = Pick<SessionDeps, 'isAlive' | 'isRunning' | 'restartedAt'>;
 
 export interface Where {
   /** The project's folder. */
@@ -140,8 +148,12 @@ export async function projectOf(root: string): Promise<string> {
  * A session still marked working whose worker is gone will never finish: say
  * so. An unrecorded worker stays occupied: elapsed time cannot establish
  * that a detached process never started.
+ *
+ * Also where a restart pauses the queues: every command, request and worker
+ * comes through here before it looks at a queue or opens a turn, so none of
+ * them can start what waited through the restart.
  */
-export function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'>) {
+export function reconcile(store: SessionStore, deps: Checks) {
   const running = deps.isRunning ?? processRunning;
   for (const session of store.working()) {
     // Nothing recorded a worker, and the process that was to start one is
@@ -161,7 +173,11 @@ export function reconcile(store: SessionStore, deps: Pick<SessionDeps, 'isAlive'
       else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns, session.pid);
     }
   }
+  store.settleQueues((deps.restartedAt ?? computerStart)());
 }
+
+/** When this computer started, in ms since 1970. */
+export const computerStart = () => Date.now() - os.uptime() * 1000;
 
 /** Whether one process is running. EPERM: it is, as another account's. */
 function processRunning(pid: number): boolean {
@@ -195,7 +211,7 @@ function launch(store: SessionStore, session: Session, deps: SessionDeps): Sessi
   let pid: number | undefined;
   let why = '';
   try {
-    pid = deps.startWorker(session.id, session.turns);
+    pid = deps.startWorker(session.id, session.turns, session.launch);
   } catch (error) {
     why = `: ${error instanceof Error ? error.message : String(error)}`;
   }
@@ -331,7 +347,7 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     return withStore(handoff(where), store => {
       if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
       if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
-      const pid = deps.startWorker(opened.id, opened.turns);
+      const pid = deps.startWorker(opened.id, opened.turns, opened.launch);
       if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
       if (!store.claimTurn(opened.id, opened.turns, pid)) {
         deps.stopProcess(pid);
@@ -411,7 +427,7 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
   });
 }
 
-export async function listSessions(where: Where, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'>, options: { all?: boolean } = {}): Promise<Session[]> {
+export async function listSessions(where: Where, deps: Checks, options: { all?: boolean } = {}): Promise<Session[]> {
   const project = options.all ? undefined : await projectOf(where.root);
   return withStore(where, store => {
     reconcile(store, deps);
@@ -419,7 +435,7 @@ export async function listSessions(where: Where, deps: Pick<SessionDeps, 'isAliv
   });
 }
 
-export async function showSession(where: Where, ref: string, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'>): Promise<{ session: Session; turns: Turn[] }> {
+export async function showSession(where: Where, ref: string, deps: Checks): Promise<{ session: Session; turns: Turn[] }> {
   const project = await projectOf(where.root);
   return withStore(where, store => {
     reconcile(store, deps);
@@ -449,7 +465,7 @@ export function readOutput(dataDir: string, sessionId: string, from: number): { 
  * current turn and any queued message that may still start have ended.
  * Returns the session as it ended.
  */
-export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Pick<SessionDeps, 'isAlive' | 'isRunning'> & { pollMs?: number }): Promise<Session> {
+export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Checks & { pollMs?: number }): Promise<Session> {
   const project = await projectOf(where.root);
   const id = withStore(where, store => find(store, project, ref).id);
   let offset = 0;

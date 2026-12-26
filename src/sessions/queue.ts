@@ -6,10 +6,9 @@
 // worker. They may all try at once: the database lets one of them open the turn.
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { contextBlock, prepareTurnContext, resolveContext, toTurnContext } from '../app/context.js';
-import type { MessageContext, ThreadQueue } from '../app/contracts.js';
+import { contextBlock, prepareTurnContext, resolveContext, toMessageContext, toTurnContext } from '../app/context.js';
+import type { ThreadQueue } from '../app/contracts.js';
 import { agentById, checkModelName } from '../providers/registry.js';
 import { NoRoom, NotNow, QueueChanged, type QueuedRef } from './queue-store.js';
 import { checkOpen, checkReady, find, projectOf, reconcile, sendFollowUp, sessionAgent, withStore, type SessionDeps, type Where } from './service.js';
@@ -59,7 +58,7 @@ export async function sendOrQueue(where: Where, ref: string, message: Message, d
     const waiting = withStore(where, store => {
       // Without a choice it goes to whoever has the thread by then: the agent of the last message before it.
       const agent = chosen?.id ?? store.queue.waiting(current.id).at(-1)?.agent ?? store.get(current.id)!.agent;
-      const added = store.enqueue(current.id, { text, agent, model: message.model, context: context ? message.context as MessageContext : undefined, shown: context ? toTurnContext(context) : undefined });
+      const added = store.enqueue(current.id, { text, agent, model: message.model, context: context ? toMessageContext(context) : undefined, shown: context ? toTurnContext(context) : undefined });
       return added ? store.get(current.id)! : undefined;
     });
     if (waiting) {
@@ -78,6 +77,10 @@ export async function sendOrQueue(where: Where, ref: string, message: Message, d
 
 export function readQueue(where: Pick<Where, 'dataDir' | 'busyMs'>, sessionId: string): ThreadQueue {
   return withStore(where, store => ({
+    // Read before the rest: a change that lands in between is then shown
+    // under a version too low, which the next look puts right, and never
+    // under one too high, which a page would hold on to.
+    version: store.queue.version(sessionId),
     messages: store.queue.waiting(sessionId).map(row => ({
       id: row.id,
       revision: row.revision,
@@ -133,7 +136,6 @@ const isLocked = (error: unknown) => (error as { errcode?: number }).errcode ===
  * waits for that turn. Safe to call at any time and from several processes.
  */
 export async function startQueued(where: Where, deps: SessionDeps): Promise<void> {
-  const booted = deps.bootedAt?.() ?? Date.now() - os.uptime() * 1000;
   const tries = new Map<string, number>();
   for (;;) {
     const next = withStore(where, store => {
@@ -144,12 +146,6 @@ export async function startQueued(where: Where, deps: SessionDeps): Promise<void
     });
     if (!next) return;
     const { session, message } = next;
-    // The computer restarted since anyone looked at this queue or its thread
-    // worked: that is a pause too, though no server was there to record it.
-    if (Date.parse(message.touchedAt) < booted && Date.parse(session.updatedAt) < booted) {
-      withStore(where, store => store.queue.pause(session.id, 'restarted', null, { keep: true }));
-      continue;
-    }
     const tried = (tries.get(session.id) ?? 0) + 1;
     tries.set(session.id, MAX_TRIES);
     try {
@@ -164,29 +160,20 @@ export async function startQueued(where: Where, deps: SessionDeps): Promise<void
   }
 }
 
-/** What waited through a restart of the server starts only when the person says so. */
-export function pauseAfterRestart(where: Pick<Where, 'dataDir' | 'busyMs'>): void {
-  // No database yet: nothing was ever queued, and starting the server does not make one.
-  if (!fs.existsSync(path.join(where.dataDir, 'acp.sqlite'))) return;
-  withStore(where, store => store.queue.pauseAll('restarted'));
-}
-
 /**
- * Looks every `everyMs` for a message that may start. Returns what ends the
- * watch. `restarted`: the server has just started, so every queue is paused
- * first. While another process holds the database that is tried again, and
- * nothing is started from here until it is done.
+ * Looks at once, and then every `everyMs`, for a message that may start.
+ * Returns what ends the watch. The first look only checks, which pauses what
+ * waited through the server's restart (see reconcile). While another process
+ * holds the database that fails, and so does starting anything: both are
+ * tried again at the next look.
  */
-export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000, options: { restarted?: boolean } = {}): () => void {
+export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000): () => void {
+  // No database yet: nothing was ever queued, and starting the server does not make one.
+  const used = () => fs.existsSync(path.join(where.dataDir, 'acp.sqlite'));
+  if (used()) try { withStore(where, store => reconcile(store, deps)); } catch { /* Tried again at the next look. */ }
   let busy = false;
-  let unpaused = Boolean(options.restarted);
-  const pause = () => {
-    try { pauseAfterRestart(where); unpaused = false; } catch { /* Tried again at the next look. */ }
-  };
-  if (unpaused) pause();
   const timer = setInterval(() => {
-    if (unpaused) { pause(); return; }
-    if (busy || !fs.existsSync(path.join(where.dataDir, 'acp.sqlite'))) return;
+    if (busy || !used()) return;
     busy = true;
     startQueued(where, deps).catch(() => { /* Tried again at the next look. */ }).finally(() => { busy = false; });
   }, everyMs);

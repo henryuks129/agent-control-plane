@@ -1,7 +1,7 @@
 // The review queue and one change: deterministic evidence apart from the
 // agent's own words, the files and the diff, then approve or reject.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, type FullDiff, type Review } from '../api';
+import { api, ApiError, subscribe, type FullDiff, type Review } from '../api';
 import { Page, Top } from '../components/Shell';
 import { AgentMark, Banner, Empty, Skeleton, STATUS_LABEL, timeAgo } from '../components/ui';
 import { Icon } from '../icons';
@@ -72,6 +72,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState('');
   const [goal, setGoal] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     try { const [next, detail] = await Promise.all([api.review(id), api.thread(id)]); setReview(next); setGoal(detail.turnsList[0]?.request ?? null); setError(null); } catch (failure) { noteOffline(failure); setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure))); }
@@ -82,10 +83,16 @@ export function ReviewDetailPage({ id }: { id: string }) {
   const listed = threads?.find(thread => thread.id === id);
   const seen = useRef<string | null>(null);
   useEffect(() => {
-    const key = listed ? `${listed.status}|${listed.updatedAt}` : null;
+    const key = listed ? `${listed.status}|${listed.updatedAt}|${listed.decided}` : null;
     if (seen.current !== null && key !== seen.current) void load();
     seen.current = key;
   }, [listed, load]);
+  // Queueing a message changes neither the changes nor the thread's state, and
+  // the person must see what a decision leaves unsent before they make it.
+  useEffect(() => {
+    setWaiting(null);
+    return subscribe(id, message => { if (message.type === 'thread') setWaiting(message.queue.messages.length); }, () => {});
+  }, [id]);
   useEffect(() => { if (review) document.title = `acp · Review ${review.thread.name}`; }, [review]);
 
   const back = <Link className="nav-item" to="/review" style={{ width: 'auto', border: '1px solid var(--line)', fontSize: 12 }}><Icon name="back" />Queue</Link>;
@@ -93,6 +100,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
   if (!review) return <><Top crumb="Review" title="Loading…" actions={back} /><div className="body"><section className="main scroll"><div className="page"><Skeleton rows={4} /></div></section></div></>;
 
   const { thread, changes, evidence, decision } = review;
+  const queued = waiting ?? review.queued;
   const decide = async (verdict: 'approved' | 'rejected') => {
     if (!changes.revision) return;
     setBusy(true); setActionError(null);
@@ -128,7 +136,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
           </Banner>
         )}
         {!decision && evidence.blockedBy && <Banner tone={failed.length ? 'bad' : 'warn'} icon="alert">{evidence.blockedBy}. Approval is off until that changes.</Banner>}
-        {review.queued > 0 && <Banner tone="warn" icon="alert">{`${review.queued} queued ${review.queued === 1 ? 'message' : 'messages'} ${decision ? `${review.queued === 1 ? 'was' : 'were'} not sent` : 'will not be sent if you approve or reject'}. The text stays in the thread.`}</Banner>}
+        {queued > 0 && <Banner tone="warn" icon="alert">{`${queued} queued ${queued === 1 ? 'message' : 'messages'} ${decision ? `${queued === 1 ? 'was' : 'were'} not sent` : 'will not be sent if you approve or reject'}. The text stays in the thread.`}</Banner>}
         {actionError && <Banner tone="bad" icon="alert">{actionError}</Banner>}
         <div className="page-head">
           <div className="row"><AgentMark agent={thread.agent} name={thread.agentName} size="lg" /><div><h2>{thread.name}</h2>

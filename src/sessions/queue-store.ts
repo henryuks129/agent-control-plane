@@ -28,7 +28,7 @@ export interface NewQueued {
 export interface QueuedRow extends NewQueued, QueuedRef {
   sessionId: string;
   addedAt: string;
-  /** When the person last added, changed or resumed it. */
+  /** When the person last said it may start: when they added it, or resumed the queue. */
   touchedAt: string;
 }
 
@@ -51,7 +51,18 @@ export class SessionQueue {
       CREATE TABLE IF NOT EXISTS session_queue_pauses (
         session_id TEXT PRIMARY KEY, why TEXT NOT NULL, detail TEXT
       );
+      CREATE TABLE IF NOT EXISTS session_queue_versions (session_id TEXT PRIMARY KEY, version INTEGER NOT NULL);
     `);
+    // Counted by the database, so no way of changing a queue can forget to.
+    for (const [table, event, row] of [['session_queue', 'INSERT', 'NEW'], ['session_queue', 'UPDATE', 'NEW'], ['session_queue', 'DELETE', 'OLD'], ['session_queue_pauses', 'INSERT', 'NEW'], ['session_queue_pauses', 'DELETE', 'OLD']]) {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_${event.toLowerCase()} AFTER ${event} ON ${table} BEGIN
+        INSERT INTO session_queue_versions VALUES(${row}.session_id,1) ON CONFLICT(session_id) DO UPDATE SET version=version+1; END`);
+    }
+  }
+
+  /** Goes up with every change to the session's queue. */
+  version(sessionId: string): number {
+    return (this.db.prepare('SELECT version FROM session_queue_versions WHERE session_id=?').get(sessionId) as { version: number } | undefined)?.version ?? 0;
   }
 
   /** In the order they will start. A message whose turn is open is not waiting any more. */
@@ -88,7 +99,7 @@ export class SessionQueue {
     this.locked(() => {
       const row = this.find(sessionId, ref.id);
       if (row.revision !== ref.revision) throw new QueueChanged('This message has changed since you opened it. Look at it again');
-      this.db.prepare('UPDATE session_queue SET text=?,revision=revision+1,touched_at=? WHERE id=?').run(text, new Date().toISOString(), ref.id);
+      this.db.prepare('UPDATE session_queue SET text=?,revision=revision+1 WHERE id=?').run(text, ref.id);
     });
   }
 
@@ -130,8 +141,24 @@ export class SessionQueue {
     this.db.prepare(`INSERT OR ${options.keep ? 'IGNORE' : 'REPLACE'} INTO session_queue_pauses(session_id,why,detail) VALUES(?,?,?)`).run(sessionId, why, detail);
   }
 
-  pauseAll(why: QueuePause['why']) {
-    this.locked(() => { for (const id of this.ready()) this.hold(id, why); });
+  /**
+   * The sessions whose queue may go on although a message in it was last
+   * agreed to before `time`. Only the messages count: a turn that ran since
+   * says nothing about work that was waiting already.
+   */
+  agreedBefore(time: string): string[] {
+    return (this.db.prepare(`SELECT DISTINCT session_id AS id FROM session_queue
+      WHERE state='waiting' AND touched_at<? AND session_id NOT IN (SELECT session_id FROM session_queue_pauses)`).all(time) as Array<{ id: string }>).map(row => row.id);
+  }
+
+  /**
+   * Messages marked as starting for a turn that has ended. ACP before the
+   * queue existed ends a turn without knowing that a message belongs to it.
+   */
+  stranded(): Array<{ sessionId: string; turn: number; outcome: string | null }> {
+    return this.db.prepare(`SELECT q.session_id AS sessionId, q.turn, t.outcome FROM session_queue q
+      LEFT JOIN session_turns t ON t.session_id=q.session_id AND t.n=q.turn
+      WHERE q.state='starting' AND (t.n IS NULL OR t.ended_at IS NOT NULL)`).all() as Array<{ sessionId: string; turn: number; outcome: string | null }>;
   }
 
   resume(sessionId: string) {

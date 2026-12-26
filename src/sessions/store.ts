@@ -6,6 +6,7 @@
 // instead of failing, and the checks that must not race (the limit, a unique
 // name, one turn at a time) run inside one write transaction.
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -45,6 +46,11 @@ export interface Session {
    * the turn can be released.
    */
   launcher?: number;
+  /**
+   * Names the opening of the current turn. A turn taken back gives its number
+   * to the next one, so a worker is matched by this and not by the number.
+   */
+  launch?: string;
   createdAt: string;
   updatedAt: string;
   turns: number;
@@ -68,7 +74,7 @@ export interface PendingResult { exitCode: number | null; status: Exclude<Sessio
 /** How a turn was ended, as written. */
 export interface TurnEnd { status: Exclude<SessionStatus, 'working'>; reason?: string }
 
-export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' | 'launcher' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
+export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' | 'launcher' | 'launch' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
 
 export class SessionStore {
   private db: DatabaseSync;
@@ -121,9 +127,8 @@ export class SessionStore {
     const sessionColumns = columns('sessions');
     if (!sessionColumns.includes('stopping')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'));
     if (!sessionColumns.includes('launcher')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN launcher INTEGER'));
+    if (!sessionColumns.includes('launch')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN launch TEXT'));
     // A turn's result kept while its worker confirms the agent has exited.
-    // The turn came from the queue, so only one worker may take it (see adopt).
-    if (!columns('session_turns').includes('queued')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN queued INTEGER'));
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
     // Ownership is kept apart from status: an older worker can clear the old
     // PID column before its descendants have released the worktree. Workers
@@ -178,10 +183,10 @@ export class SessionStore {
     return this.locked(() => {
       this.checkRoom(limit);
       if (this.nameTaken(session.project, session.name)) throw new Error(`A session called "${session.name}" already exists in this project.`);
-      this.db.prepare(`INSERT INTO sessions(id,name,project,agent,model,mode,files,timeout_minutes,worktree,branch,base,agent_session_id,status,launcher,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'working',?,?,?)`).run(
+      this.db.prepare(`INSERT INTO sessions(id,name,project,agent,model,mode,files,timeout_minutes,worktree,branch,base,agent_session_id,status,launcher,launch,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'working',?,?,?,?)`).run(
         session.id, session.name, session.project, session.agent, session.model ?? null, session.mode, JSON.stringify(session.files),
-        session.timeoutMinutes ?? null, session.worktree, session.branch, session.base, session.agentSessionId ?? null, launcher, now, now);
+        session.timeoutMinutes ?? null, session.worktree, session.branch, session.base, session.agentSessionId ?? null, launcher, newLaunch(), now, now);
       this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,1,?,?,?)').run(session.id, request, now, session.agent);
       return this.get(session.id)!;
     });
@@ -206,8 +211,8 @@ export class SessionStore {
       if (session.status === 'working') throw new NotNow(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
       this.checkRoom(limit, id);
       if (queued) this.queue.take(id, queued, session.turns + 1, session);
-      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent,queued) VALUES(?,?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent, queued ? 1 : null);
-      this.db.prepare("UPDATE sessions SET status='working',reason=NULL,pid=NULL,launcher=?,updated_at=? WHERE id=?").run(launcher, now, id);
+      this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent);
+      this.db.prepare("UPDATE sessions SET status='working',reason=NULL,pid=NULL,launcher=?,launch=?,updated_at=? WHERE id=?").run(launcher, newLaunch(), now, id);
       if (change.agent) this.db.prepare('UPDATE sessions SET agent=?,model=?,agent_session_id=NULL WHERE id=?').run(change.agent, change.model ?? null, id);
       // Another model of the same agent carries on the same conversation.
       else if (change.model) this.db.prepare('UPDATE sessions SET model=? WHERE id=?').run(change.model, id);
@@ -236,6 +241,26 @@ export class SessionStore {
       if (this.get(id)?.status !== 'working' && !this.queue.next(id)) return false;
       this.queue.add(id, message);
       return true;
+    });
+  }
+
+  /**
+   * Puts right what no turn's end could: pauses every queue that waited
+   * through a restart (`restartedAt`), and settles messages whose turn an
+   * older ACP ended. Decided under the lock, so a Resume that has just been
+   * given is not undone. Only reads when there is nothing to do.
+   */
+  settleQueues(restartedAt: number) {
+    const time = new Date(restartedAt).toISOString();
+    if (this.queue.agreedBefore(time).length === 0 && this.queue.stranded().length === 0) return;
+    this.locked(() => {
+      for (const { sessionId, turn, outcome } of this.queue.stranded()) {
+        // It ran, or the person stopped it: either way it is not sent again.
+        if (outcome === 'done' || outcome === 'stopped') { this.queue.delivered(sessionId, turn); continue; }
+        this.queue.putBack(sessionId, turn);
+        this.queue.hold(sessionId, 'not-started', `An older acp ended turn ${turn}, which was for the first message here. Check whether it ran before you resume`);
+      }
+      for (const id of this.queue.agreedBefore(time)) this.queue.hold(id, 'restarted');
     });
   }
 
@@ -362,21 +387,15 @@ export class SessionStore {
    * meanwhile, for example released because its launcher died: the agent
    * must then not start.
    *
-   * A turn from the queue can have two workers: one whose launcher died
-   * before recording it, so the message went back and was started again as
-   * the same turn. The first to get here takes the message, and the other
-   * finds it gone.
+   * `launch` is the one the worker read the turn's request with. A worker
+   * whose launcher died can outlive its turn: the message goes back, may be
+   * edited, and starts again under the same number. That is another launch,
+   * and the old worker must neither take it nor run the words it holds.
    */
-  adopt(id: string, n: number, pid: number): boolean {
+  adopt(id: string, n: number, pid: number, launch: string | undefined): boolean {
     return this.locked(() => {
-      if (!this.turnOpen(id, n)) return false;
-      const { queued } = this.db.prepare('SELECT queued FROM session_turns WHERE session_id=? AND n=?').get(id, n) as { queued: number | null };
-      if (queued) {
-        if (!this.queue.starting(id, n)) return false;
-        this.queue.delivered(id, n);
-        this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND status='working'").run(pid, id);
-        return true;
-      }
+      if (!this.turnOpen(id, n) || this.get(id)?.launch !== launch) return false;
+      this.queue.delivered(id, n);
       this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND pid IS NULL AND status='working'").run(pid, id);
       return true;
     });
@@ -442,7 +461,8 @@ export class SessionStore {
       const turn = n ?? Number(current?.turns);
       // No worker took this turn, so its message never reached the agent: it
       // goes back to the queue rather than being shown as a failed turn. One
-      // the person stopped stays in the thread, as any stopped turn does.
+      // the person stopped is cancelled: it stays in the thread, as any
+      // stopped turn does, and Resume carries on with the ones after it.
       const before = outcome === 'stopped' ? undefined : this.queue.starting<Session>(id, turn);
       if (before && this.turnOpen(id, turn)) {
         this.undoTurn(before, reason);
@@ -513,6 +533,8 @@ export class SessionStore {
   }
 }
 
+const newLaunch = () => randomBytes(8).toString('hex');
+
 function toSession(row: any): Session {
   return {
     id: row.id,
@@ -532,6 +554,7 @@ function toSession(row: any): Session {
     pid: row.pid ?? undefined,
     stopping: row.stopping ?? undefined,
     launcher: row.launcher ?? undefined,
+    launch: row.launch ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     turns: Number(row.turns),

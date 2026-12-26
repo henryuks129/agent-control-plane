@@ -186,7 +186,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
     const turn = args[1] === undefined ? undefined : Number(args[1]);
     if (turn !== undefined && (!Number.isInteger(turn) || turn < 1)) throw new Error('A worker turn must be a positive integer');
-    await runTurn(where, args[0], deps, turn);
+    await runTurn(where, args[0], deps, turn, args[2]);
     await startQueued(where, deps);
     return { output: '', exitCode: 0 };
   }

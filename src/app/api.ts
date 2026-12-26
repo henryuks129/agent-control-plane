@@ -355,9 +355,11 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result: current.result, before }));
           // From here follow-ups are refused; one that started before must not be running.
           const { session } = await showSession(where, ref, deps);
-          if (session.status === 'working') {
+          // A queued turn can also have run whole since the changes were read:
+          // the thread would close with its work left out.
+          if (session.status === 'working' || session.turns !== current.thread.turns) {
             withDecisions(where.dataDir, store => store.drop(id));
-            throw new HttpError(409, 'The agent started working again. Review its new changes when it finishes');
+            throw new HttpError(409, 'The agent has worked again since you reviewed this. Review its new changes when it finishes');
           }
           let failure: unknown;
           try { await applyToProject(session.project, current.patch); } catch (error) { failure = error; }

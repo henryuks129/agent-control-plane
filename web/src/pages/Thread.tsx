@@ -2,6 +2,7 @@
 // stream in, how each turn ended, and the agent panel.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
+import { newerQueue } from '../../../src/app/queue-view';
 import { Composer } from '../components/Composer';
 import { Queue } from '../components/Queue';
 import { Top } from '../components/Shell';
@@ -107,6 +108,10 @@ function AgentPanel({ thread, agent, changes, onClose }: { thread: ThreadDetail;
   );
 }
 
+/** `next` with the newer of the queue the page shows and `queue`. */
+const withQueue = (shown: ThreadDetail | null, next: ThreadDetail, queue: ThreadQueue): ThreadDetail =>
+  ({ ...next, queue: shown?.id === next.id ? newerQueue(shown.queue, queue) : queue });
+
 export function ThreadPage({ id }: { id: string }) {
   const { overview, agents, reloadThreads, noteOffline } = useApp();
   const [thread, setThread] = useState<ThreadDetail | null>(null);
@@ -127,7 +132,7 @@ export function ThreadPage({ id }: { id: string }) {
     try {
       const next = await api.thread(id);
       if (!latest()) return;
-      setThread(next);
+      setThread(current => withQueue(current, next, next.queue));
       setError(null);
       api.changes(id).then(found => { if (latest()) setChanges(found); }, () => { if (latest()) setChanges(null); });
     } catch (failure) {
@@ -146,7 +151,7 @@ export function ThreadPage({ id }: { id: string }) {
         setEvents(current => (current.some(event => event.seq === message.event.seq) ? current : [...current, message.event]));
       } else {
         const key = `${message.thread.status}|${message.thread.turns}`;
-        setThread(current => (current ? { ...current, ...message.thread, queue: message.queue } : current));
+        setThread(current => current && withQueue(current, { ...current, ...message.thread }, message.queue));
         if (lastStatus && key !== lastStatus) { void load(); void reloadThreads(); }
         lastStatus = key;
       }
@@ -183,12 +188,12 @@ export function ThreadPage({ id }: { id: string }) {
   // By the time it starts, the thread is with the agent of the message before it.
   const target = nextAgent ?? (waits ? queue.messages.at(-1)?.agent : undefined) ?? thread.agent;
   const targetName = agents?.agents.find(candidate => candidate.id === target)?.name ?? thread.agentName;
-  const setQueue = (next: ThreadQueue) => setThread(current => (current ? { ...current, queue: next } : current));
+  const setQueue = (next: ThreadQueue) => setThread(current => (current?.id === thread.id ? withQueue(current, current, next) : current));
   const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
     try {
       const { queued: _queued, ...next } = await api.send(id, text, context, waits || target !== thread.agent ? target : undefined);
-      setThread(current => (current ? { ...current, ...next } : current));
+      setThread(current => (current?.id === thread.id ? withQueue(current, { ...current, ...next }, next.queue) : current));
       setNextAgent(null);
       void reloadThreads();
       return true;
@@ -199,7 +204,7 @@ export function ThreadPage({ id }: { id: string }) {
     }
   };
   const stop = async () => {
-    try { setThread({ ...thread, ...(await api.stop(id)) }); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
+    try { const next = await api.stop(id); setThread(current => (current?.id === thread.id ? { ...current, ...next } : current)); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
   };
 
   return (

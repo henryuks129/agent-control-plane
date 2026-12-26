@@ -190,6 +190,8 @@ export interface QueuePause {
 }
 
 export interface ThreadQueue {
+  /** Goes up with every change, so a page can tell which of two answers is newer. */
+  version: number;
   /** In the order they will start. */
   messages: QueuedMessage[];
   paused: QueuePause | null;

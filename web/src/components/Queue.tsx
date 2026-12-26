@@ -1,6 +1,7 @@
 // The messages waiting for the agent to finish, above the message box: what
 // will start, in what order, and why nothing starts while the queue is paused.
 import { useState } from 'react';
+import { savedDraft, type Draft } from '../../../src/app/queue-view';
 import { api, type QueuedMessage, type ThreadDetail, type ThreadQueue } from '../api';
 import { Icon } from '../icons';
 import { AgentMark, ContextChips } from './ui';
@@ -12,8 +13,6 @@ const PAUSED = {
   'not-started': 'Paused: the next message could not start.',
 };
 
-interface Draft { id: string; revision: number; text: string }
-
 export function Queue({ thread, onQueue }: { thread: ThreadDetail; onQueue: (queue: ThreadQueue) => void }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,22 +23,24 @@ export function Queue({ thread, onQueue }: { thread: ThreadDetail; onQueue: (que
   const lost = draft && !messages.some(message => message.id === draft.id) ? draft : null;
   if (messages.length === 0 && !lost) return null;
 
-  const act = async (work: () => Promise<ThreadQueue>): Promise<boolean> => {
+  const act = async (work: () => Promise<ThreadQueue>): Promise<ThreadQueue | null> => {
     setBusy(true);
     setError(null);
     try {
-      onQueue(await work());
-      return true;
+      const next = await work();
+      onQueue(next);
+      return next;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
-      return false;
+      return null;
     } finally {
       setBusy(false);
     }
   };
   const save = async () => {
     if (!draft || busy || !draft.text.trim()) return;
-    if (await act(() => api.editQueued(thread.id, draft.id, { text: draft.text, revision: draft.revision }))) setDraft(null);
+    const saved = await act(() => api.editQueued(thread.id, draft.id, { text: draft.text, revision: draft.revision }));
+    if (saved) setDraft(current => savedDraft(current, draft, saved));
   };
   const copy = async (id: string, text: string) => {
     try { await navigator.clipboard.writeText(text); setCopied(id); } catch { setError('Your browser did not allow copying. Select the text instead.'); }

@@ -19,7 +19,7 @@ import { accessGate } from '../app/access.js';
 
 import { realSessionDeps } from '../sessions/process.js';
 import { watchQueues } from '../sessions/queue.js';
-import { SERVER_BUSY_MS } from '../sessions/service.js';
+import { computerStart, SERVER_BUSY_MS } from '../sessions/service.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { allowedHostNames, hostRefusal, trustedOrigins, writeRefusal } from './guard.js';
@@ -41,11 +41,14 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   const origins=trustedOrigins(env);
   const token = apiToken(settings.dataDir, env);
   const authorize = accessGate(token);
+  // For every way into the server, so none can start what was queued before it.
+  let startedAt = 0;
+  const sessionDeps = (where: Parameters<typeof realSessionDeps>[0]) => ({ ...realSessionDeps(where), restartedAt: () => Math.max(computerStart(), startedAt) });
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token,trusted:origins});}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,sessionDeps(where),{token,trusted:origins});}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
-  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where),origins);}return app(request,response,url);};
+  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir,version:version()};app=createAppApi(where,sessionDeps(where),origins);}return app(request,response,url);};
 
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
@@ -72,8 +75,9 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   server.listen(port, host, () => {
     console.log(`acp: http://${host}:${port}`);
     // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
+    startedAt = Date.now();
     const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };
-    server.on('close', watchQueues(where, realSessionDeps(where), undefined, { restarted: true }));
+    server.on('close', watchQueues(where, sessionDeps(where)));
   });
   return server;
 }
