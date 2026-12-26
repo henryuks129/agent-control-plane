@@ -4,7 +4,7 @@ import { cleanRuns, holdsWork, listRuns, removeRun, type RunInfo } from './runs.
 
 export const RUNS_USAGE = `Run commands:
   acp runs                        show every agent run still on this computer and what it holds
-  acp clean                       remove the runs that changed nothing (runs that hold work are kept)
+  acp clean                       remove the runs that are over and changed nothing (working runs and runs that hold work are kept)
   acp remove <run> [--force]      remove one run; --force is needed when it holds work`;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -42,7 +42,10 @@ async function runs(command: string, args: string[], where: { root: string }): P
   if (command === 'runs:clean') {
     const { removed, kept } = await cleanRuns(where.root);
     const lines = [removed.length ? `Removed ${plural(removed.length, 'run')} with no changes: ${removed.join(', ')}` : 'No runs without changes to remove.'];
-    if (kept.length) lines.push(`Kept ${plural(kept.length, 'run')} that hold${kept.length === 1 ? 's' : ''} work: ${kept.map(run => run.id).join(', ')}`);
+    const busy = kept.filter(run => run.state !== 'finished');
+    const work = kept.filter(run => run.state === 'finished');
+    if (work.length) lines.push(`Kept ${plural(work.length, 'run')} that hold${work.length === 1 ? 's' : ''} work: ${work.map(run => run.id).join(', ')}`);
+    for (const run of busy) lines.push(`Kept ${run.id}: ${run.state === 'working' ? 'still working' : 'may still be working'} (${run.why}).`);
     return { output: lines.join('\n'), exitCode: 0 };
   }
 

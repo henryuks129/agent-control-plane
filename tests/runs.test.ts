@@ -24,14 +24,20 @@ function tempRepo(): { root: string; worktreeDir: string; git: (...args: string[
   return { root, worktreeDir: path.join(root, 'worktrees'), git };
 }
 
+/** Leaves the mark a run that acp ran to its end leaves. */
+async function finished(worktree: string): Promise<string> {
+  await (await markRunLive(worktree)).end();
+  return worktree;
+}
+
 /** Three runs: one that changed nothing, one with an unsaved file, one with a commit. */
 async function threeRuns() {
   const repo = tempRepo();
   const manager = new GitManager(repo.root, repo.worktreeDir);
-  await manager.ensureWorktree('run-empty');
-  const edited = await manager.ensureWorktree('run-edited');
+  await finished(await manager.ensureWorktree('run-empty'));
+  const edited = await finished(await manager.ensureWorktree('run-edited'));
   fs.writeFileSync(path.join(edited, 'notes.txt'), 'work\n');
-  const committed = await manager.ensureWorktree('run-committed');
+  const committed = await finished(await manager.ensureWorktree('run-committed'));
   fs.writeFileSync(path.join(committed, 'done.txt'), 'work\n');
   execFileSync('git', ['add', '-A'], { cwd: committed });
   execFileSync('git', ['commit', '-q', '-m', 'work'], { cwd: committed });
@@ -198,9 +204,9 @@ test('clean keeps a finished run whose only output is in ignored files', async (
   repo.git('add', '-A');
   repo.git('commit', '-q', '-m', 'ignore');
   const manager = new GitManager(repo.root, repo.worktreeDir);
-  const output = await manager.ensureWorktree('run-output');
+  const output = await finished(await manager.ensureWorktree('run-output'));
   fs.writeFileSync(path.join(output, 'report.log'), 'the only result\n');
-  const deps = await manager.ensureWorktree('run-deps');
+  const deps = await finished(await manager.ensureWorktree('run-deps'));
   // Folders a package manager rebuilds, ACP's own skill copy and system
   // clutter are not work.
   fs.mkdirSync(path.join(deps, 'node_modules', 'left-pad'), { recursive: true });
@@ -244,4 +250,29 @@ test('runs:remove refuses a working run even with --force, and warns before remo
   assert.equal(removed.exitCode, 0);
   assert.match(removed.output, /may still be working/);
   assert.equal(fs.existsSync(unknown), false);
+});
+
+test('a run with no mark is kept while it is new: it may have been created a moment ago, or by an older acp that is still running it', async () => {
+  const repo = tempRepo();
+  await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-new');
+  const [run] = await listRuns(repo.root);
+  assert.equal(run.state, 'unknown');
+  assert.match(run.why ?? '', /no running mark/);
+  assert.deepEqual((await cleanRuns(repo.root)).removed, []);
+});
+
+test('a run with no mark that has been idle for more than a day and holds nothing is removed', async () => {
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-old');
+  const days = new Date(Date.now() - 2 * 86_400_000);
+  const gitDir = gitDirOf(worktree);
+  for (const file of [...fs.readdirSync(gitDir), path.join('logs', 'HEAD')]) if (fs.existsSync(path.join(gitDir, file))) fs.utimesSync(path.join(gitDir, file), days, days);
+  assert.equal(await stateOf(repo.root, 'run-old'), 'finished');
+  assert.deepEqual((await cleanRuns(repo.root)).removed, ['run-old']);
+});
+
+test('runs:clean says why it kept a run that may still be working', async () => {
+  const repo = tempRepo();
+  await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-fresh');
+  assert.match((await runRunsCommand('runs:clean', [], repo)).output, /Kept run-fresh: may still be working \(it has no running mark/);
 });

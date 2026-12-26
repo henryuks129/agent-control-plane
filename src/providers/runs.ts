@@ -105,20 +105,40 @@ export async function markRunLive(worktree: string): Promise<{ end(): Promise<vo
   // Without a start time a reused number could pass for this process; the
   // mark still says the run is not known to be over.
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, started: started ?? null }));
-  // A run that throws before its own `end` still clears the mark when acp exits.
-  const clear = () => { try { fs.rmSync(file, { force: true }); } catch { /* the worktree may already be gone */ } };
-  process.once('exit', clear);
-  return { end: async () => { process.removeListener('exit', clear); clear(); } };
+  // The mark stays once the run is over and says so: a worktree with no mark
+  // at all may be one acp created a moment ago and has not marked yet. A run
+  // that throws before its own `end` is marked over when acp exits.
+  const over = () => { try { fs.writeFileSync(file, JSON.stringify({ finished: true })); } catch { /* the worktree may already be gone */ } };
+  process.once('exit', over);
+  return { end: async () => { process.removeListener('exit', over); over(); } };
+}
+
+// A worktree with no mark is either brand new (acp marks it just after Git
+// creates it) or from an acp before marks, which may still be running it. It
+// counts as over only when nothing in its Git folder has changed for longer
+// than any run is expected to take.
+const UNMARKED_IDLE_MS = 86_400_000;
+
+function idleFor(gitDir: string): number {
+  let newest = 0;
+  // `index` is left out: `git status`, as `listRuns` runs it, rewrites it.
+  // A commit or checkout moves `HEAD` or appends to `logs/HEAD`.
+  const files = [...fs.readdirSync(gitDir).filter(name => name !== 'index'), path.join('logs', 'HEAD')];
+  for (const name of files) {
+    try { newest = Math.max(newest, fs.statSync(path.join(gitDir, name)).mtimeMs); } catch { /* not there */ }
+  }
+  return Date.now() - newest;
 }
 
 function stateOf(markPath: string): Pick<RunInfo, 'state' | 'why'> {
-  let mark: { pid?: unknown; started?: unknown };
+  let mark: { pid?: unknown; started?: unknown; finished?: unknown };
   try { mark = JSON.parse(fs.readFileSync(markPath, 'utf8')); }
   catch (error) {
-    // No mark: the run ended and cleared it, or an acp from before marks made it.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'finished' };
-    return { state: 'unknown', why: 'its running mark cannot be read' };
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { state: 'unknown', why: 'its running mark cannot be read' };
+    if (idleFor(path.dirname(markPath)) > UNMARKED_IDLE_MS) return { state: 'finished' };
+    return { state: 'unknown', why: 'it has no running mark and changed in the last day, so it may have just started or be run by an older acp' };
   }
+  if (mark.finished === true) return { state: 'finished' };
   const pid = typeof mark.pid === 'number' ? mark.pid : NaN;
   const now = processStarted(pid);
   if (now === undefined) return { state: 'unknown', why: 'the system could not say whether the acp running it is still running' };
