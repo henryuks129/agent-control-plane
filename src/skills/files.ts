@@ -2,6 +2,7 @@
 // and by `attachSkills`, so a file import leaves behind is never shown to an
 // agent some other way.
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -60,7 +61,8 @@ export function replaceFile(file: string, text: string) {
   // person cannot write is left alone, as a write in place would leave it.
   if (mode !== undefined) fs.accessSync(file, fs.constants.W_OK);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const staged = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  // From a secure source, so no one can guess the name and plant a file there first.
+  const staged = `${file}.${process.pid}.${randomBytes(16).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(staged, text, { flag: 'wx', mode: mode ?? 0o644 });
     if (mode !== undefined) fs.chmodSync(staged, mode);
