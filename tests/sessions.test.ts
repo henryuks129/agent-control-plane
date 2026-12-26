@@ -14,7 +14,7 @@ import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { holdUntilSettled, parseWindowsTree, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
-import { followSession, listSessions, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
+import { followSession, listSessions, readOutput, releaseOwnLaunch, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn, gitState } from '../src/sessions/worker.js';
 
@@ -1243,4 +1243,70 @@ test('on Windows what is ended is named with its start time, so a reused process
   const asked: Array<Array<{ pid: number; created: string }>> = [];
   await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => rows, end: found => { asked.push(found.map(({ pid, created }) => ({ pid, created }))); rows = []; } });
   assert.deepEqual(asked, [[{ pid: 502, created: '42' }]]);
+});
+
+test('a turn whose release meets a lock outlasting both waits is released once the lock clears', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  // A follow-up this process opened, whose worker was never recorded.
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(first.id, 'more', 3);
+  store.close();
+  const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  other.exec('BEGIN IMMEDIATE');
+  // The release's own wait, then its first retry, both run out while the lock is held.
+  releaseOwnLaunch({ dataDir: project.dataDir, busyMs: 20 }, first.id, 2, { retryMs: 30 });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  other.exec('ROLLBACK');
+  other.close();
+  let status = 'working';
+  for (let waited = 0; status === 'working' && waited < 3000; waited += 20) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const check = new SessionStore(project.dataDir);
+    status = check.get(first.id)!.status;
+    check.close();
+  }
+  assert.equal(status, 'needs you', 'released while this process still runs');
+});
+
+test('a follow-up that starts a new conversation says so, for any agent', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'first', name: 'fresh', mode: 'ask' }, deps);
+  // The first turn ended before ACP recorded Codex's conversation.
+  const store = new SessionStore(project.dataDir);
+  store.needsYou(session.id, 'interrupted', 1);
+  store.close();
+  const result = await runSessionsCommand('sessions:send', ['fresh', 'continue'], where(project), { ...deps, write: () => {} });
+  assert.match(result.output, /new Codex conversation/);
+  assert.match(result.output, /earlier requests/);
+});
+
+test("a server's retried release waits only the server's short time for the lock, so other requests are not held up", async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(first.id, 'more', 3);
+  store.close();
+  const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  other.exec('BEGIN IMMEDIATE');
+  // How long the event loop, which answers every request, goes without a turn.
+  let longest = 0;
+  let last = Date.now();
+  const tick = setInterval(() => { const now = Date.now(); longest = Math.max(longest, now - last); last = now; }, 5);
+  try {
+    releaseOwnLaunch({ dataDir: project.dataDir, busyMs: 50 }, first.id, 2, { retryMs: 30 });
+    await new Promise(resolve => setTimeout(resolve, 400));
+  } finally {
+    clearInterval(tick);
+    other.exec('ROLLBACK');
+    other.close();
+  }
+  assert.ok(longest < 1000, `the event loop was held for ${longest} ms`);
 });
