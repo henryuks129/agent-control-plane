@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { wavSeconds } from '../src/voice/recording.js';
 import type { VoiceStatus } from '../src/app/contracts.js';
 import { insertAt, loudness, toWav } from '../web/src/voice/audio.js';
-import { createRecorder, type Mic, type RecorderDeps } from '../web/src/voice/recorder.js';
+import { openMic } from '../web/src/voice/mic.js';
+import { createRecorder, isBusy, type Mic, type RecorderDeps } from '../web/src/voice/recorder.js';
 
 const READY: VoiceStatus = { state: 'ready', model: 'small.en', setup: [], maxSeconds: 300 };
 const RATE = 16000;
@@ -263,6 +264,73 @@ test('a failed recording can be tried again without saying it all again', async 
   // Used once, then forgotten.
   await s.recorder.retry();
   assert.equal(tries, 2);
+});
+
+test('cancel tells an opening microphone to let go at once', async () => {
+  let given!: AbortSignal;
+  const s = setup({ openMic: (_onLost, signal) => { given = signal; return new Promise(() => {}); } });
+  void s.recorder.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(given.aborted, false);
+  s.recorder.cancel();
+  assert.equal(given.aborted, true);
+});
+
+test('a microphone is released on cancel while the browser still holds the sound back', async t => {
+  const track = { onended: null, stopped: false, stop() { this.stopped = true; } };
+  let closed = false;
+  const before = { navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'), AudioContext: Object.getOwnPropertyDescriptor(globalThis, 'AudioContext') };
+  t.after(() => { for (const [name, was] of Object.entries(before)) { if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name); } });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } } });
+  Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: class { state = 'suspended'; resume() { return new Promise(() => {}); } close() { closed = true; return Promise.resolve(); } } });
+  const cancel = new AbortController();
+  const opening = openMic(() => {}, cancel.signal);
+  opening.catch(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  cancel.abort();
+  assert.equal(track.stopped, true);
+  assert.equal(closed, true);
+  await assert.rejects(opening);
+});
+
+/** Two parts with the question between them; the part numbered `bad` cannot be read. */
+async function twoParts(bad: number, change: Partial<RecorderDeps> = {}) {
+  const s = setup(change);
+  const spoil = (n: number) => { if (n === bad) s.mics[n].finish = async () => { throw new Error('decode'); }; };
+  await s.recorder.toggle();
+  spoil(0);
+  await s.pass(5, TALK);
+  await s.pass(71, HUSH);
+  const asking = s.recorder.state();
+  await s.recorder.resume();
+  spoil(1);
+  await s.pass(3, TALK);
+  await s.recorder.toggle();
+  return { ...s, asking };
+}
+
+for (const bad of [0, 1]) {
+  test(`a part that cannot be read is said, and the other part is still used: part ${bad + 1}`, async () => {
+    const s = await twoParts(bad);
+    assert.deepEqual(s.inserted, ['hello there']);
+    const state = s.recorder.state();
+    assert.ok(state.phase === 'idle' && /could not read part/.test(state.notice?.text ?? ''), JSON.stringify(state));
+    if (bad === 0) assert.ok(s.asking.phase === 'asking' && /could not read part/.test(s.asking.problem ?? ''), JSON.stringify(s.asking));
+  });
+}
+
+test('the warning about a lost part survives a failed first try', async () => {
+  let tries = 0;
+  const s = await twoParts(0, { transcribe: async () => { if (++tries === 1) throw new Error('busy'); return 'ok'; } });
+  await s.recorder.retry();
+  const state = s.recorder.state();
+  assert.ok(state.phase === 'idle' && /could not read part/.test(state.notice?.text ?? ''), JSON.stringify(state));
+});
+
+test('a message is not sent while a recording could still add to it', () => {
+  assert.equal(isBusy({ phase: 'idle', notice: null }), false);
+  assert.equal(isBusy({ phase: 'idle', notice: { tone: 'bad', text: 'x', retry: true } }), false);
+  for (const state of [{ phase: 'starting' }, { phase: 'listening', seconds: 0, level: 0 }, { phase: 'asking', heard: true }, { phase: 'writing' }] as const) assert.equal(isBusy(state), true);
 });
 
 test('no words found is said, not inserted', async () => {

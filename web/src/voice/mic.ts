@@ -1,7 +1,7 @@
 // The browser's side of a recording: the microphone, its loudness, and the
 // sound as 16 kHz samples. Only browser built-ins, and nothing is stored.
-import { loudness, SAMPLE_RATE } from './audio';
-import type { Mic } from './recorder';
+import { loudness, SAMPLE_RATE } from './audio.js';
+import type { Mic } from './recorder.js';
 
 /** Browsers offer the microphone only on https and on this computer's own address. */
 export function recordingProblem(): string | null {
@@ -12,18 +12,27 @@ export function recordingProblem(): string | null {
   return null;
 }
 
-export async function openMic(onLost: () => void): Promise<Mic> {
+/** Aborting `signal` while it opens turns the microphone off at once. */
+export async function openMic(onLost: () => void, signal: AbortSignal): Promise<Mic> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   let context: AudioContext | undefined;
   const release = () => {
     for (const track of stream.getTracks()) { track.onended = null; track.stop(); }
     if (context && context.state !== 'closed') void context.close();
   };
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    const cancel = () => { release(); reject(new DOMException('Cancelled', 'AbortError')); };
+    if (signal.aborted) cancel(); else signal.addEventListener('abort', cancel, { once: true });
+  });
+  // Only listened to while waiting below; a cancel after that has nothing left to stop here.
+  cancelled.catch(() => {});
   // From here the microphone is on, so any failure has to turn it off again.
   try {
+    if (signal.aborted) await cancelled;
     context = new AudioContext();
-    // Safari starts it paused when the click was a moment ago.
-    if (context.state === 'suspended') await context.resume();
+    // Browsers start it paused when the click was a while ago, and may never
+    // answer, so a cancel has to get through while this waits.
+    if (context.state === 'suspended') await Promise.race([context.resume(), cancelled]);
     const meter = context.createAnalyser();
     meter.fftSize = 2048;
     context.createMediaStreamSource(stream).connect(meter);

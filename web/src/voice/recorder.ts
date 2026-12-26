@@ -18,8 +18,8 @@ export interface RecorderDeps {
   /** Why this page cannot record at all, or null. */
   unsupported(): string | null;
   status(): Promise<VoiceStatus>;
-  /** `onLost` is called if the microphone goes away, for example when unplugged. */
-  openMic(onLost: () => void): Promise<Mic>;
+  /** `onLost` is called if the microphone goes away, for example when unplugged. `signal` stops it while it opens. */
+  openMic(onLost: () => void, signal: AbortSignal): Promise<Mic>;
   transcribe(wav: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<string>;
   insert(text: string): void;
   silenceSeconds(): number;
@@ -48,6 +48,11 @@ const ABOVE_NOISE = 3;
 /** The end of a word can be quiet, so this much is kept after the last loud moment. */
 const KEEP_AFTER_SPEECH_MS = 2000;
 
+const LOST_PART = 'acp could not read part of the recording, so some words may be missing.';
+
+/** While this is true a recording can still add text, so the message is not finished. */
+export const isBusy = (state: RecorderState) => state.phase !== 'idle';
+
 const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function micProblem(error: unknown): string {
@@ -69,7 +74,10 @@ export function createRecorder(deps: RecorderDeps) {
   let parts: Float32Array[] = [];
   let finishing: Promise<void> = Promise.resolve();
   let request: AbortController | null = null;
-  let unsent: Uint8Array<ArrayBuffer> | null = null;
+  let unsent: { wav: Uint8Array<ArrayBuffer>; after: Notice | null } | null = null;
+  let opening = new AbortController();
+  // A part of this recording that the browser could not read back.
+  let lostPart = false;
   // The part being recorded now: when it began, when a voice was last heard, and the room's own noise.
   let began = 0;
   let spokeAt: number | null = null;
@@ -81,6 +89,9 @@ export function createRecorder(deps: RecorderDeps) {
 
   function forget() {
     run++;
+    opening.abort();
+    opening = new AbortController();
+    lostPart = false;
     mic?.release();
     mic = null;
     request?.abort();
@@ -92,7 +103,7 @@ export function createRecorder(deps: RecorderDeps) {
   function cancel() { forget(); idle(); }
 
   async function listen(current: number) {
-    const opened = await deps.openMic(() => { if (current === run && mic === opened) void stop({ tone: 'warn', text: 'The microphone was disconnected, so acp stopped there.' }); });
+    const opened = await deps.openMic(() => { if (current === run && mic === opened) void stop({ tone: 'warn', text: 'The microphone was disconnected, so acp stopped there.' }); }, opening.signal);
     if (current !== run) { opened.release(); return; }
     mic = opened;
     began = deps.now();
@@ -134,6 +145,10 @@ export function createRecorder(deps: RecorderDeps) {
     finishing = open.finish().then(samples => {
       // Speech engines make up words for long silences, so the silence is cut off.
       if (current === run) parts.push(samples.subarray(0, Math.ceil(heardUntil * SAMPLE_RATE)));
+    }, () => {
+      if (current !== run) return;
+      lostPart = true;
+      if (state.phase === 'asking') set({ ...state, problem: LOST_PART });
     });
   }
 
@@ -143,7 +158,7 @@ export function createRecorder(deps: RecorderDeps) {
     const level = mic.loudness();
     // Follows the quietest moments at once and rises slowly, so a fan counts as
     // silence and a voice does not. It has a ceiling, so long talking cannot raise it far.
-const floor = Math.min(noise, 0.02);
+    const floor = Math.min(noise, 0.02);
     noise = level < floor ? level : floor + (level - floor) * 0.002;
     if (level > Math.max(QUIET, noise * ABOVE_NOISE)) spokeAt = now;
     const seconds = kept() + (now - began) / 1000;
@@ -160,7 +175,7 @@ const floor = Math.min(noise, 0.02);
   async function write(wav: Uint8Array<ArrayBuffer>, after: Notice | null) {
     const current = run;
     request = new AbortController();
-    unsent = wav;
+    unsent = { wav, after };
     set({ phase: 'writing' });
     try {
       const text = await deps.transcribe(wav, request.signal);
@@ -179,17 +194,16 @@ const floor = Math.min(noise, 0.02);
     const current = run;
     closePart();
     set({ phase: 'writing' });
-    try { await finishing; } catch {
-      finishing = Promise.resolve();
-      if (current === run && !parts.length) return idle({ tone: 'bad', text: 'The browser could not read the recording. Try again.' });
-    }
+    await finishing;
     if (current !== run) return;
+    if (lostPart && !parts.length) return idle({ tone: 'bad', text: 'The browser could not read the recording. Try again.' });
     const all = new Float32Array(Math.min(parts.reduce((sum, part) => sum + part.length, 0), maxSeconds * SAMPLE_RATE));
     let at = 0;
     for (const part of parts) { all.set(part.subarray(0, all.length - at), at); at = Math.min(all.length, at + part.length); }
     parts = [];
     if (!all.length) return idle({ tone: 'warn', text: 'acp did not hear anything. Check that the right microphone is chosen and not muted.' });
-    await write(toWav(all), after);
+    const missing: Notice | null = lostPart ? { tone: 'warn', text: after ? `${LOST_PART} ${after.text}` : LOST_PART } : after;
+    await write(toWav(all), missing);
   }
 
   /** After the question: listens again and adds to what was said. */
@@ -198,13 +212,13 @@ const floor = Math.min(noise, 0.02);
     const current = run;
     const { heard } = state;
     set({ phase: 'starting' });
-    await finishing.catch(() => { finishing = Promise.resolve(); });
+    await finishing;
     if (current !== run) return;
     try { await listen(current); } catch (error) { if (current === run) set({ phase: 'asking', heard, problem: micProblem(error) }); }
   }
 
   async function retry() {
-    if (state.phase === 'idle' && unsent) await write(unsent, null);
+    if (state.phase === 'idle' && unsent) await write(unsent.wav, unsent.after);
   }
 
   return {

@@ -1,7 +1,9 @@
 // The first speech engine: a whisper.cpp program the person installed.
 //
 // The recording goes in on standard input and is never written to disk, so
-// there is no temporary audio to delete, not even after a crash. acp never
+// there is no temporary audio to delete, not even after a crash. The options,
+// which hold words from project memory, go in a file only this person can
+// read: every program on the computer can see a command line. acp never
 // installs the program or downloads a model; it says how to.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,6 +18,8 @@ export interface WhisperOptions {
   platform?: NodeJS.Platform;
   /** How long a recording of so many seconds may take. */
   timeoutMs?: (seconds: number) => number;
+  /** Where the options file goes while the program runs. */
+  temp?: string;
 }
 
 // Current builds, then the name older packages used.
@@ -43,7 +47,7 @@ export function cleanTranscript(output: string): string {
     .trim();
 }
 
-export function whisperEngine({ env = process.env, home = os.homedir(), platform = process.platform, timeoutMs = defaultTimeout }: WhisperOptions = {}): SpeechEngine {
+export function whisperEngine({ env = process.env, home = os.homedir(), platform = process.platform, timeoutMs = defaultTimeout, temp = os.tmpdir() }: WhisperOptions = {}): SpeechEngine {
   const modelsDir = path.join(home, '.acp', 'models');
   // The program uses every core it is given and gigabytes of memory with a large model.
   let busy = false;
@@ -61,7 +65,8 @@ export function whisperEngine({ env = process.env, home = os.homedir(), platform
     if (env.ACP_WHISPER_MODEL) return isFile(env.ACP_WHISPER_MODEL) ? env.ACP_WHISPER_MODEL : null;
     let names: string[] = [];
     try { names = fs.readdirSync(modelsDir); } catch { /* none yet */ }
-    // The one added last: putting a new model there is how a person switches.
+    // The one changed last, so a freshly downloaded model is used. One still
+    // downloading has another ending (docs/guides/voice.md) and is passed over.
     return names.filter(name => /^ggml-.+\.bin$/.test(name)).map(name => path.join(modelsDir, name)).filter(isFile)
       .map(file => ({ file, added: fs.statSync(file).mtimeMs }))
       .sort((a, b) => b.added - a.added)[0]?.file ?? null;
@@ -112,7 +117,7 @@ export function whisperEngine({ env = process.env, home = os.homedir(), platform
         if (stopped) return reject(stopped);
         // Its own output is left out: it can hold what was said.
         if (code === 3) return reject(new VoiceError(500, 'The speech program could not open the model. Download it again.'));
-        if (code !== 0) return reject(new VoiceError(500, 'The speech program stopped with an error. Run it by hand to see why.'));
+        if (code !== 0) return reject(new VoiceError(500, 'The speech program stopped with an error. It has to be version 1.6 or newer. Run it by hand to see why.'));
         resolve(cleanTranscript(Buffer.concat(chunks).toString('utf8')));
       });
       // A program that ends before reading everything closes the pipe; its exit code says why.
@@ -132,7 +137,18 @@ export function whisperEngine({ env = process.env, home = os.homedir(), platform
     const args = ['-m', model, '-f', '-', '-l', /\.en\b/.test(path.basename(model)) ? 'en' : 'auto', '-nt', '-np'];
     if (hints.length) args.push('--prompt', `Words used here: ${hints.join(', ')}.`);
     busy = true;
-    try { return await run(program, args, wav, timeoutMs(seconds), signal); } finally { busy = false; }
+    let folder: string | undefined;
+    try {
+      // The folder mkdtemp makes is closed to other accounts, and so is the file.
+      folder = fs.mkdtempSync(path.join(temp, 'acp-voice-'));
+      const options = path.join(folder, 'options');
+      // The program reads one option per line, so a line break would start another.
+      fs.writeFileSync(options, args.map(arg => arg.replace(/[\r\n]+/g, ' ')).join('\n'), { mode: 0o600 });
+      return await run(program, [`@${options}`], wav, timeoutMs(seconds), signal);
+    } finally {
+      busy = false;
+      if (folder) fs.rmSync(folder, { recursive: true, force: true });
+    }
   }
 
   return { status, transcribe };

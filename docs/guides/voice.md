@@ -21,7 +21,8 @@ download either one for you.
 
 ### 1. The speech program
 
-acp uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT licence).
+acp uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT licence),
+version 1.6 or newer.
 
 - macOS: `brew install whisper.cpp`
 - Linux and Windows: build it or take a release from its page, and put
@@ -43,11 +44,16 @@ They come from <https://huggingface.co/ggerganov/whisper.cpp>. Put the file in
 
 ```bash
 mkdir -p ~/.acp/models
-curl -L -o ~/.acp/models/ggml-small.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
+curl -fL -o ~/.acp/models/ggml-small.en.bin.part https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin \
+  && mv ~/.acp/models/ggml-small.en.bin.part ~/.acp/models/ggml-small.en.bin
 ```
 
+The `.part` name keeps acp from using the file before it is complete. If you
+download it another way, move it into the folder when it is done.
+
 There is no need to restart acp. With several models in the folder, acp uses
-the one added last.
+the most recently modified one. A moved file keeps its old date; run `touch`
+on it to choose it.
 
 ### Settings for unusual setups
 
@@ -56,7 +62,7 @@ Set these in the environment or in `.env`, then restart acp.
 | Setting | What it does |
 |---|---|
 | `ACP_WHISPER_BIN` | Full path of the speech program, when it is not on `PATH` |
-| `ACP_WHISPER_MODEL` | Full path of the model to use |
+| `ACP_WHISPER_MODEL` | Full path of the model to use, instead of choosing from the folder |
 
 ## What happens to your voice
 
@@ -67,12 +73,13 @@ Set these in the environment or in `.env`, then restart acp.
 - The recording is held in memory only. It is never written to a file or a
   log, so nothing is left behind, even after a crash. If turning it into text
   fails, the page keeps it so you can try again, until you close the message,
-  record again or leave the page.
+  record again, choose another project or leave the page.
 - To spell names right, acp gives the speech program a short list of unusual
   words from the project's memory (`.acp/knowledge.md` and `.acp/rules/`).
-  Lines about passwords, keys or tokens are skipped, and so are addresses,
-  paths and anything that looks like a key. Other programs on the same
-  computer can see this list while the speech program runs.
+  Lines about passwords, keys, tokens or sign-in are skipped, and so are web
+  and email addresses, paths and text that looks like a key. The list is
+  passed in a temporary file only your account can read, deleted when the
+  speech program ends.
 
 ## When it does not work
 

@@ -1,11 +1,11 @@
 // The microphone in the message box and what it shows while in use. The
 // rules live in ./recorder.ts; this file only draws its state.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { api } from '../api';
+import { api, currentProject } from '../api';
 import { Icon } from '../icons';
 import { insertAt } from './audio';
 import { openMic, recordingProblem } from './mic';
-import { createRecorder, type Notice } from './recorder';
+import { createRecorder, isBusy, type Notice } from './recorder';
 import { setSilenceSeconds, SILENCE_CHOICES, silenceSeconds } from './settings';
 
 const LOOKS_PER_SECOND = 10;
@@ -20,7 +20,7 @@ function Meter({ level, seconds }: { level: number; seconds: number }) {
   return <span className="wave" aria-hidden="true">{recent.current.map((value, i) => <i key={i} style={{ height: 3 + Math.round(value * 15) }} />)}</span>;
 }
 
-function NoticePanel({ notice, onRetry, onClose }: { notice: Notice; onRetry: () => void; onClose: () => void }) {
+function NoticePanel({ notice, onRetry, off, onClose }: { notice: Notice; onRetry: () => void; off: boolean; onClose: () => void }) {
   return (
     <div className={`voice-note ${notice.tone}`} role={notice.tone === 'bad' ? 'alert' : 'status'}>
       <Icon name="alert" />
@@ -28,14 +28,18 @@ function NoticePanel({ notice, onRetry, onClose }: { notice: Notice; onRetry: ()
         {notice.text}
         {notice.setup && <ol>{notice.setup.map(step => <li key={step.text}>{step.text}{step.command && <> <code className="cmd">{step.command}</code></>}</li>)}</ol>}
       </div>
-      {notice.retry && <button onClick={onRetry}>Try again</button>}
+      {notice.retry && <button onClick={onRetry} disabled={off}>Try again</button>}
       <button className="quiet icon-btn" onClick={onClose} aria-label="Close this message"><Icon name="close" /></button>
     </div>
   );
 }
 
-/** Voice for one message box: a button for its bar and a panel to show above its text. */
-export function useVoice(area: RefObject<HTMLTextAreaElement | null>, setText: (text: string) => void): { button: ReactNode; panel: ReactNode } {
+/**
+ * Voice for one message box: a button for its bar and a panel to show above
+ * its text. Sending and talking take turns, so words are never lost between
+ * them: `sending` holds voice back, and `busy` tells the box to hold Send.
+ */
+export function useVoice(area: RefObject<HTMLTextAreaElement | null>, setText: (text: string) => void, sending: boolean): { button: ReactNode; panel: ReactNode; busy: boolean } {
   const latest = useRef(setText);
   latest.current = setText;
   const [recorder] = useState(() => createRecorder({
@@ -57,8 +61,10 @@ export function useVoice(area: RefObject<HTMLTextAreaElement | null>, setText: (
   const state = useSyncExternalStore(recorder.subscribe, recorder.state);
   const { phase } = state;
 
-  // Leaving the page turns the microphone off and forgets the recording.
-  useEffect(() => () => recorder.cancel(), [recorder]);
+  // Leaving the page, or choosing another project in it, turns the microphone
+  // off and forgets the recording: it was meant for the project it began in.
+  const project = currentProject();
+  useEffect(() => () => recorder.cancel(), [recorder, project]);
   useEffect(() => {
     if (phase !== 'listening') return;
     const timer = setInterval(recorder.tick, 1000 / LOOKS_PER_SECOND);
@@ -74,12 +80,12 @@ export function useVoice(area: RefObject<HTMLTextAreaElement | null>, setText: (
 
   const listening = phase === 'listening';
   const button = (
-    <button type="button" className={`quiet icon-btn ${listening ? 'on' : ''}`} aria-pressed={listening} disabled={phase !== 'idle' && !listening}
+    <button type="button" className={`quiet icon-btn ${listening ? 'on' : ''}`} aria-pressed={listening} disabled={sending || (phase !== 'idle' && !listening)}
       aria-label={listening ? 'Stop and turn into text' : 'Talk instead of typing'} title={listening ? 'Stop and turn into text' : 'Talk instead of typing'} onClick={() => void recorder.toggle()}>
       <Icon name="mic" />
     </button>
   );
-  const panel = state.phase === 'idle' ? state.notice && <NoticePanel notice={state.notice} onRetry={() => void recorder.retry()} onClose={recorder.cancel} /> : (
+  const panel = state.phase === 'idle' ? state.notice && <NoticePanel notice={state.notice} onRetry={() => void recorder.retry()} off={sending} onClose={recorder.cancel} /> : (
     <div className="voice-live">
       {state.phase === 'listening' && <span className="rec" aria-hidden="true" />}
       <span role="status">
@@ -93,7 +99,7 @@ export function useVoice(area: RefObject<HTMLTextAreaElement | null>, setText: (
       </span>
     </div>
   );
-  return { button, panel };
+  return { button, panel, busy: isBusy(state) };
 }
 
 /** The Settings row for how long a silence ends listening. */

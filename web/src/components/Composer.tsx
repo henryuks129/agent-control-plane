@@ -62,7 +62,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const [selected, setSelected] = useState(0);
   const [sending, setSending] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
-  const voice = useVoice(area, setText);
+  const voice = useVoice(area, setText, sending);
 
   useEffect(() => { setText(initial); }, [initial]);
   // What was read for one project is not shown in another.
@@ -116,7 +116,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
 
   const send = async () => {
     const message = text.trim();
-    if (!message || sending || blocked || uploading) return;
+    if (!message || sending || blocked || uploading || voice.busy) return;
     setSending(true);
     try {
       if (await onSend(message, context())) { setText(''); setFiles([]); setFolders([]); setSkills([]); setMcp([]); }
@@ -246,11 +246,11 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           <span className="spacer" />
           {voice.button}
           {working && onStop && <button className="quiet icon-btn" onClick={onStop} aria-label="Stop the agent" title="Stop the agent"><Icon name="stop" /></button>}
-          <button className="primary send" aria-label={working ? 'Add to the queue' : 'Send'} title={working ? 'Add to the queue' : 'Send'} onClick={() => void send()} disabled={!text.trim() || sending || uploading > 0 || Boolean(blocked)}><Icon name="send" /></button>
+          <button className="primary send" aria-label={working ? 'Add to the queue' : 'Send'} title={working ? 'Add to the queue' : 'Send'} onClick={() => void send()} disabled={!text.trim() || sending || uploading > 0 || Boolean(blocked) || voice.busy}><Icon name="send" /></button>
         </div>
       </div>
       <div className="hint">
-        <span>{blocked ?? (working ? 'The agent is working. Your message waits in the queue.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
+        <span>{blocked ?? (voice.busy ? 'Finish or cancel the recording, then send.' : working ? 'The agent is working. Your message waits in the queue.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
         <span className="row" style={{ gap: 4 }}><Icon name="lock" className="xs" />Changes need your approval</span>
       </div>
     </div>
