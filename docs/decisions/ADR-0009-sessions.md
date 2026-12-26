@@ -239,7 +239,9 @@ it starts.
 **Going back to an older version.** An ACP from before the queue neither shows
 nor starts queued messages; they are there again after the next upgrade. If it
 ended a turn that was opened for a queued message, the message comes back
-paused, with a note to check whether it ran. A turn it finished or stopped is
+paused, with a note to check whether it ran. That note is kept with the
+message: it stays beside any newer reason for the pause until the person
+resumes the queue or removes the message. A turn it finished or stopped is
 not sent again. If it stopped a turn, or ended one that needed the person,
 what waited behind that turn stays paused until Resume.
 

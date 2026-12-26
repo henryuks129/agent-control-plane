@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { MessageContext, QueuePause, TurnContext } from '../app/contracts.js';
 import type { AgentId } from '../providers/registry.js';
+import { shorten } from './checkpoint.js';
 
 /** Which version of which message a turn is being opened for. */
 export interface QueuedRef { id: string; revision: number }
@@ -46,7 +47,7 @@ export class SessionQueue {
       CREATE TABLE IF NOT EXISTS session_queue (
         id TEXT PRIMARY KEY, session_id TEXT NOT NULL, position INTEGER NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL,
         text TEXT NOT NULL, agent TEXT NOT NULL, model TEXT, context TEXT, shown TEXT,
-        turn INTEGER, before TEXT, added_at TEXT NOT NULL, touched_at TEXT NOT NULL
+        turn INTEGER, before TEXT, added_at TEXT NOT NULL, touched_at TEXT NOT NULL, may_have_run INTEGER
       );
       CREATE TABLE IF NOT EXISTS session_queue_pauses (
         session_id TEXT PRIMARY KEY, why TEXT NOT NULL, detail TEXT
@@ -70,9 +71,17 @@ export class SessionQueue {
     return (this.db.prepare("SELECT * FROM session_queue WHERE session_id=? AND state='waiting' ORDER BY position").all(sessionId) as any[]).map(toRow);
   }
 
+  /**
+   * With every warning that a waiting message may have run already. That is
+   * kept with the message, not the pause: a newer reason for the pause must
+   * not hide it, and it goes when the message does.
+   */
   paused(sessionId: string): QueuePause | null {
     const row = this.db.prepare('SELECT why, detail FROM session_queue_pauses WHERE session_id=?').get(sessionId) as { why: QueuePause['why']; detail: string | null } | undefined;
-    return row ? { why: row.why, detail: row.detail } : null;
+    if (!row) return null;
+    const warnings = (this.db.prepare("SELECT text, may_have_run AS turn FROM session_queue WHERE session_id=? AND state='waiting' AND may_have_run IS NOT NULL ORDER BY position").all(sessionId) as Array<{ text: string; turn: number }>)
+      .map(({ text, turn }) => `An older acp ended turn ${turn}, which was for "${shorten(text.split('\n')[0], 60)}". Check whether it ran before you resume`);
+    return { why: row.why, detail: [row.detail, ...warnings].filter(Boolean).join('. ') || null };
   }
 
   /** The message that starts next, or undefined when none waits or the queue is paused. */
@@ -180,7 +189,7 @@ export class SessionQueue {
     this.locked(() => {
       this.db.prepare('DELETE FROM session_queue_pauses WHERE session_id=?').run(sessionId);
       // The person has seen the queue now, which is what a restart of the computer asks for.
-      this.db.prepare("UPDATE session_queue SET touched_at=? WHERE session_id=? AND state='waiting'").run(new Date().toISOString(), sessionId);
+      this.db.prepare("UPDATE session_queue SET touched_at=?,may_have_run=NULL WHERE session_id=? AND state='waiting'").run(new Date().toISOString(), sessionId);
     });
   }
 
@@ -200,6 +209,12 @@ export class SessionQueue {
   /** Inside the lock: the message of a turn that never reached the agent goes back to its place, first. */
   putBack(sessionId: string, turn: number) {
     this.db.prepare("UPDATE session_queue SET state='waiting',turn=NULL,before=NULL WHERE session_id=? AND state='starting' AND turn=?").run(sessionId, turn);
+  }
+
+  /** `putBack`, for a turn an older ACP ended: whether the agent got the message is not known. */
+  putBackUnsure(sessionId: string, turn: number) {
+    this.db.prepare("UPDATE session_queue SET may_have_run=turn WHERE session_id=? AND state='starting' AND turn=?").run(sessionId, turn);
+    this.putBack(sessionId, turn);
   }
 
   /** Inside the lock: the turn owns its message now. */

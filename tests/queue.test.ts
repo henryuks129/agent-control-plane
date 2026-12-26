@@ -510,6 +510,63 @@ for (const [outcome, why, reason] of [['stopped', 'stopped', null], ['needs you'
   });
 }
 
+/** A queue whose first message, "Second", may have run already: an older acp ended the turn it was for. */
+async function mayHaveRun() {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await send(p, id, 'Third');
+  await p.work(id);
+  await later();
+  endedByOlderAcp(p, id, 'needs you');
+  await startQueued(p.where, p.deps);
+  assert.match(readQueue(p.where, id).paused!.detail!, CHECK);
+  return { p, id };
+}
+const CHECK = /turn 2, which was for "Second"\. Check whether it ran before you resume/;
+
+for (const [how, why, end] of [
+  ['fails', 'failed', async (p, id) => { p.agent.fail = true; await p.work(id); p.agent.fail = false; }],
+  ['is stopped', 'stopped', async (p, id) => { await stopSession(p.where, id, p.deps); }],
+] as Array<[string, string, (p: ReturnType<typeof setup>, id: string) => Promise<void>]>) {
+  test(`the warning that a message may have run stays when another turn ${how}, until Resume`, async () => {
+    const { p, id } = await mayHaveRun();
+    await send(p, id, 'Do this instead');
+    await end(p, id);
+    const { paused } = readQueue(p.where, id);
+    assert.equal(paused!.why, why);
+    assert.match(paused!.detail!, CHECK);
+    if (why === 'failed') assert.match(paused!.detail!, /exited with code 1/, 'the newer reason is shown with it');
+    await resumeQueue(p.where, id, p.deps);
+    await stopSession(p.where, id, p.deps);
+    assert.deepEqual(readQueue(p.where, id).paused, { why: 'stopped', detail: null });
+  });
+}
+
+test('the warning that a message may have run goes with that message, and with no other', async () => {
+  const { p, id } = await mayHaveRun();
+  const [second, third] = readQueue(p.where, id).messages;
+  await send(p, id, 'Do this instead');
+  await stopSession(p.where, id, p.deps);
+  await moveQueued(p.where, id, second.id, 'down');
+  assert.match(readQueue(p.where, id).paused!.detail!, CHECK, 'it names the message, wherever that is now');
+  await removeQueued(p.where, id, second.id);
+  assert.deepEqual(readQueue(p.where, id).messages.map(message => message.id), [third.id]);
+  assert.deepEqual(readQueue(p.where, id).paused, { why: 'stopped', detail: null });
+});
+
+test('a queue made before messages could carry a warning is brought up to date', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  db.exec('ALTER TABLE session_queue DROP COLUMN may_have_run');
+  db.close();
+  assert.deepEqual(await p.texts(id), ['Second']);
+  await p.work(id);
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+});
+
 test('a later turn that went well does not undo a stop an older acp left unsaid', async () => {
   const p = setup();
   const { id } = await p.start();
