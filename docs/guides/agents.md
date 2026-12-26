@@ -125,7 +125,7 @@ This table is for single runs (`acp run`). For threads, see
 | Goose | not offered: its mode is set in its own settings, not per run | `goose run -i -` in the mode you set |
 | Pi | only its `read,grep,find,ls` tools | its default tools |
 | Aider | `--chat-mode ask` | its default code mode, with `--no-auto-commits` |
-| Grok Build | sessions only (see below) | sessions only |
+| Grok Build | not offered, in runs or sessions | sessions only (see below) |
 | Kilo Code | its `ask` agent | its `code` agent with `--auto` |
 | Kimi Code | not offered: its print mode cannot be combined with plan mode | print mode (`--prompt`), which runs its tools without asking |
 | Mistral Vibe | only its `read_file` and `grep` tools | `--approval-policy accept-edits`: anything else needing approval is denied |
@@ -203,7 +203,8 @@ on every turn. It works with the agents below. Use `acp run` for the others.
 | Mistral Vibe | `vibe-acp` | not offered | `accept-edits` | not yet |
 
 "Not yet" means acp follows the maker's documentation and is tested with a
-stand-in, but has never finished a turn with the real agent.
+stand-in, but has never finished a turn with the real agent. Kilo Code was tried with a
+free model from another provider set up in it, not with Kilo's own sign-in.
 
 Except for Claude Code and Codex, ACP talks to these agents through the Agent
 Client Protocol, an open standard for driving coding agents. It selects the

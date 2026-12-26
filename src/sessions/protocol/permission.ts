@@ -66,21 +66,39 @@ function real(target: string, links = 0): string {
   }
 }
 
-/** The real path relative to the worktree, or undefined when it is outside. */
-function within(worktree: string, target: string): string | undefined {
+/** The path as the system would open it: each `..` leaves the folder a link led to, not the one the link is in. */
+function asOpened(worktree: string, target: string): string {
+  const full = path.isAbsolute(target) ? target : `${worktree}${path.sep}${target}`;
+  let at = path.parse(full).root;
+  for (const part of full.slice(at.length).split(path.sep === '\\' ? /[\\/]/ : '/')) {
+    if (part === '..') at = path.dirname(real(at));
+    else if (part && part !== '.') at = path.join(at, part);
+  }
+  return at;
+}
+
+/**
+ * The real path relative to the worktree, or undefined when it is outside. A
+ * `..` after a link leads elsewhere when the path is tidied first, and acp
+ * cannot tell which the agent does, so both must be inside.
+ */
+function within(worktree: string, target: string): string[] | undefined {
   // The agent, or a shell it uses, could read these as somewhere else.
   if (target.startsWith('~') || /^[a-z][a-z\d+.-]+:/i.test(target)) return undefined;
-  let relative: string;
-  try { relative = path.relative(real(worktree), real(path.resolve(worktree, target))); } catch { return undefined; }
-  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? undefined : relative;
+  let readings: string[];
+  try {
+    const root = real(worktree);
+    readings = [path.resolve(worktree, target), asOpened(worktree, target)].map(reading => path.relative(root, real(reading)));
+  } catch { return undefined; }
+  return readings.some(relative => relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) ? undefined : readings;
 }
 
 const parts = (relative: string) => relative.toLowerCase().split(/[\\/]/);
 
 /** The path relative to the worktree, or undefined when it is outside it or inside Git's data. */
 export function insideWorktree(worktree: string, target: string): string | undefined {
-  const relative = within(worktree, target);
-  return relative === undefined || parts(relative).includes('.git') ? undefined : relative;
+  const readings = within(worktree, target);
+  return readings === undefined || readings.some(relative => parts(relative).includes('.git')) ? undefined : readings[0];
 }
 
 function pathArguments(value: unknown, named = false, depth = 0): string[] {
@@ -122,11 +140,11 @@ export function decideByMode({ mode, worktree, action, paths }: ApprovalRequest)
   if (action === 'change' && mode === 'ask') return no('this thread is read-only');
   if (paths.length === 0) return no('it did not say which file');
   for (const target of paths) {
-    const relative = within(worktree, target);
-    if (relative === undefined) return no('it reaches outside this thread\'s worktree');
+    const readings = within(worktree, target);
+    if (readings === undefined) return no('it reaches outside this thread\'s worktree');
     // The name as given counts as well: a hook folder can itself be a link.
     const given = path.relative(worktree, path.resolve(worktree, target));
-    const names = [...parts(relative), ...(given.startsWith('..') ? [] : parts(given))];
+    const names = [...readings.flatMap(parts), ...(given.startsWith('..') ? [] : parts(given))];
     if (names.includes('.git')) return no('it is part of Git\'s own data');
     if (action === 'change' && names.some(name => RUNS_THINGS.has(name))) return no('it can decide what runs on this computer. Change it yourself if you want it');
     if (action === 'read' && names.some(name => /^\.env(?:\.|$)/.test(name) && !name.endsWith('.example'))) return no('it may hold secrets');
