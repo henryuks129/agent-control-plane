@@ -1,11 +1,12 @@
 // An agent that speaks the Agent Client Protocol, for tests. It is started as
-// a real program: `node protocol-agent.js <scenario> <state file>`. Its
-// conversations live in the state file, so a second process can return to one.
+// a real program: `node protocol-agent.js <scenario> <state file> [<modes>]`.
+// Its conversations live in the state file, so a second process can return to
+// one. Modes are separated by commas; the conversation starts in the first.
 
 import fs from 'node:fs';
 import readline from 'node:readline';
 
-const [scenario, stateFile] = process.argv.slice(2);
+const [scenario, stateFile, modeList = 'build,plan'] = process.argv.slice(2);
 type State = { conversations: Record<string, string[]>; log: unknown[] };
 const load = (): State => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')) as State; } catch { return { conversations: {}, log: [] }; } };
 const save = (change: (state: State) => void) => { const state = load(); change(state); fs.writeFileSync(stateFile, JSON.stringify(state)); };
@@ -14,7 +15,8 @@ const send = (message: object) => process.stdout.write(`${JSON.stringify({ jsonr
 const update = (sessionId: string, body: object) => send({ method: 'session/update', params: { sessionId, update: body } });
 const say = (sessionId: string, text: string, messageId?: string) => update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } });
 
-let mode = 'build';
+const modes = modeList.split(',').filter(value => scenario !== 'no-ask-mode' || value !== 'plan');
+let mode = modes[0];
 let model = 'free/one';
 let cwd = '';
 let nextId = 100;
@@ -23,7 +25,7 @@ const ask = (method: string, params: object) => new Promise<any>(resolve => { co
 
 const options = () => [
   { id: 'model', category: 'model', type: 'select', currentValue: model, options: [{ group: 'g', name: 'Group', options: [{ value: 'free/one', name: 'One' }, { value: 'free/two', name: 'Two' }] }] },
-  { id: 'mode', category: 'mode', type: 'select', currentValue: mode, options: ['build', ...(scenario === 'no-ask-mode' ? [] : ['plan'])].map(value => ({ value, name: value })) },
+  { id: 'mode', category: 'mode', type: 'select', currentValue: mode, options: modes.map(value => ({ value, name: value })) },
 ];
 
 const choices = [

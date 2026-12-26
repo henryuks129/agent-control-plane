@@ -503,8 +503,8 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
   const { run, calls } = fakeAgents();
   const { deps } = fakeDeps(run);
   await assert.rejects(
-    startSession(where(project), { agent: 'gemini', request: 'x', mode: 'ask' }, deps),
-    /Sessions work with claude, codex, opencode for now\. Use acp run gemini/,
+    startSession(where(project), { agent: 'amp', request: 'x', mode: 'edit' }, deps),
+    /Sessions work with claude, codex, opencode, .* for now\. Use acp run amp/,
   );
   assert.equal(calls.length, 0);
 });

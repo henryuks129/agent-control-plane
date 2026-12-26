@@ -43,12 +43,25 @@ type Conversation =
   /** Starts a process per turn that prints what it does; see agents.ts. */
   | { by: 'lines'; joinMessages: boolean }
   /** Speaks the Agent Client Protocol; see protocol/turn.ts. */
-  | { by: 'protocol'; agent: ProtocolAgent };
+  | { by: 'protocol'; agent: ProtocolAgent; notYetTried?: true };
 
+// Commands and modes are the ones each maker documents. `notYetTried` goes
+// once the real agent has finished a turn on the maintainer's computer.
 const CONVERSATIONS: Partial<Record<AgentId, Conversation>> = {
   claude: { by: 'lines', joinMessages: true },
   codex: { by: 'lines', joinMessages: false },
   opencode: { by: 'protocol', agent: { args: ['acp'], askMode: 'plan', editMode: 'build' } },
+  gemini: { by: 'protocol', agent: { args: ['--acp'], askMode: 'plan', editMode: 'autoEdit' }, notYetTried: true },
+  // Qwen Code offers its `plan` mode only outside the protocol.
+  qwen: { by: 'protocol', agent: { args: ['--acp'], editMode: 'acceptEdits' }, notYetTried: true },
+  copilot: { by: 'protocol', agent: { args: ['--acp', '--stdio'] }, notYetTried: true },
+  cline: { by: 'protocol', agent: { args: ['--acp'], askMode: 'plan', editMode: 'act' }, notYetTried: true },
+  goose: { by: 'protocol', agent: { args: ['acp'], editMode: 'approve' }, notYetTried: true },
+  // Grok Build has an `ask` mode, but nothing says it cannot change files.
+  grok: { by: 'protocol', agent: { args: ['agent', 'stdio'] }, notYetTried: true },
+  kilo: { by: 'protocol', agent: { args: ['acp'], askMode: 'ask', editMode: 'code' }, notYetTried: true },
+  kimi: { by: 'protocol', agent: { args: ['acp'], askMode: 'plan', editMode: 'default' }, notYetTried: true },
+  vibe: { by: 'protocol', agent: { binary: 'vibe-acp', args: [], editMode: 'accept-edits' }, notYetTried: true },
 };
 
 /** The agents a session may use, in the order they are defined. */
@@ -59,6 +72,12 @@ export function canConverse(id: AgentId, mode: RunMode): boolean {
   const conversation = CONVERSATIONS[id];
   if (!conversation) return false;
   return mode === 'edit' || (conversation.by === 'protocol' ? conversation.agent.askMode !== undefined : agentById(id)!.readOnly);
+}
+
+/** True when nobody has finished a real turn with this agent through acp yet, so the person can be told. */
+export function notYetTried(id: AgentId): boolean {
+  const conversation = CONVERSATIONS[id];
+  return conversation?.by === 'protocol' && conversation.notYetTried === true;
 }
 
 const needsYou = (reason: string, exitCode: number | null = null): AdapterResult => ({ exitCode, status: 'needs you', reason });

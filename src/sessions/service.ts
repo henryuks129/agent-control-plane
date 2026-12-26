@@ -211,7 +211,7 @@ function sessionAgent(id: string, mode: RunMode) {
   // A follow-up has to reach the same conversation (see adapters.ts).
   if (!SESSION_AGENTS.includes(agent.id)) throw new Error(`Sessions work with ${SESSION_AGENTS.join(', ')} for now. Use acp run ${agent.id} for a single request.`);
   // A question promises that nothing changes, as in runAgent.
-  if (!canConverse(agent.id, mode)) throw new Error(`${agent.name} has no read-only mode. Let it edit in its own worktree instead; nothing is merged without you.`);
+  if (!canConverse(agent.id, mode)) throw new Error(`${agent.name} has no read-only mode in a session. Let it edit in its own worktree instead; nothing is merged without you.`);
   return agent;
 }
 

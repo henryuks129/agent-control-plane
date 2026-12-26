@@ -49,7 +49,7 @@ import { listAgents, type AgentStatus } from '../providers/detect.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
-import { SESSION_AGENTS } from '../sessions/adapters.js';
+import { canConverse, notYetTried, SESSION_AGENTS } from '../sessions/adapters.js';
 import { listSessions, projectOf, SERVER_BUSY_MS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { readEvents, type SessionEvent } from '../sessions/worker.js';
@@ -157,6 +157,8 @@ function toAgent(status: AgentStatus, usage: AgentUsage | undefined): AgentInfo 
     detail: status.detail,
     models: status.models ?? null,
     canStartThreads: status.ready && SESSION_AGENTS.includes(status.id),
+    threadModes: (['ask', 'edit'] as const).filter(mode => canConverse(status.id, mode)),
+    notYetTried: notYetTried(status.id),
     next: status.next ?? null,
     install: definition.install,
     connectCommand: `acp connect ${status.id}`,

@@ -10,11 +10,14 @@ import { AgentError, Connection, ConnectionError } from './connection.js';
 import { allowed, insideWorktree, permissionAnswer, toolPaths } from './permission.js';
 
 export interface ProtocolAgent {
+  /** The program that speaks the protocol, when it is not the agent's usual one. */
+  binary?: string;
   /** Arguments that start the agent as a protocol server. */
   args: string[];
   /** The mode its maker documents as making no changes. Without one, only edits are offered. */
   askMode?: string;
-  editMode: string;
+  /** Its documented mode for edits. Without one it stays in the mode it starts in, which its maker documents as asking first. */
+  editMode?: string;
 }
 
 export interface ProtocolTurn {
@@ -161,7 +164,7 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
   const { startMs, cancelMs, exitMs, lineBytes } = { ...LIMITS, ...limits };
   const wantedMode = turn.mode === 'ask' ? agent.askMode : agent.editMode;
   // A question promises that nothing changes; see runAgent in providers/run.ts.
-  if (!wantedMode) throw new Error(`${turn.name} has no read-only mode.`);
+  if (turn.mode === 'ask' && !wantedMode) throw new Error(`${turn.name} has no read-only mode.`);
 
   let sessionId = turn.conversationId;
   let prompting = false;
@@ -204,7 +207,7 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
     },
   }, lineBytes);
 
-  const program = open(turn.binary, agent.args, { cwd: turn.cwd, onStdout: chunk => connection.receive(chunk) });
+  const program = open(agent.binary ?? turn.binary, agent.args, { cwd: turn.cwd, onStdout: chunk => connection.receive(chunk) });
   if (program.pid !== undefined) turn.onSpawn?.(program.pid);
   let missing = false;
   const exited = program.exited.then(exit => {
@@ -252,7 +255,7 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
     };
     if (turn.model) await choose('model', turn.model, `${turn.name} does not offer the model ${turn.model}`);
     // Last, so nothing set after it can change what the agent may do.
-    await choose('mode', wantedMode, `${turn.name} could not be put in its "${wantedMode}" mode, so the request was not sent`);
+    if (wantedMode) await choose('mode', wantedMode, `${turn.name} could not be put in its "${wantedMode}" mode, so the request was not sent`);
   };
 
   const sendRequest = async (): Promise<TurnOutcome> => {
