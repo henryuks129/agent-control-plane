@@ -46,10 +46,12 @@ import { listProposals } from '../memory/local.js';
 import { resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { listAgents, type AgentStatus } from '../providers/detect.js';
+import { localModels } from './local-models.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
-import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { canConverse, notYetTried, SESSION_AGENTS } from '../sessions/adapters.js';
+import { listSessions, projectOf, SERVER_BUSY_MS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
@@ -61,7 +63,7 @@ import { availableSkills } from '../design/skills.js';
 import { loadMcp, loadRecord } from '../skills/import.js';
 import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
-  API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
+  API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type LocalModels, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
@@ -156,6 +158,8 @@ function toAgent(status: AgentStatus, usage: AgentUsage | undefined): AgentInfo 
     detail: status.detail,
     models: status.models ?? null,
     canStartThreads: status.ready && SESSION_AGENTS.includes(status.id),
+    threadModes: (['ask', 'edit'] as const).filter(mode => canConverse(status.id, mode)),
+    notYetTried: notYetTried(status.id),
     next: status.next ?? null,
     install: definition.install,
     connectCommand: `acp connect ${status.id}`,
@@ -194,9 +198,12 @@ const AGENTS_FRESH_MS = 60_000;
  * (src/cli/guard.ts); the Host check itself runs in the server before this.
  */
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
+/** What is on this computer. Asked for once and kept for a while. */
+interface Found { list: AgentStatus[]; local: LocalModels }
+
 interface Shared {
   chats: ChatDeps;
-  statuses(refresh: boolean): Promise<AgentStatus[]>;
+  statuses(refresh: boolean): Promise<Found>;
   checkedAt(): number;
   trusted: Set<string>;
 }
@@ -209,9 +216,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   let approvals: Promise<unknown> = Promise.resolve();
 
   async function agents(refresh: boolean): Promise<AgentsResponse> {
-    const [list, report] = [await statuses(refresh), usageReport({ dataDir: where.dataDir })];
+    const [{ list, local }, report] = [await statuses(refresh), usageReport({ dataDir: where.dataDir })];
     const usage = new Map(report.agents.map(agent => [agent.id, agent]));
-    return { checkedAt: new Date(shared.checkedAt()).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
+    return { checkedAt: new Date(shared.checkedAt()).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))), local };
   }
 
   async function overview(): Promise<Overview> {
@@ -629,13 +636,13 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
 export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
   // Requests are answered on one thread: never wait long for a session lock.
   const where: AppWhere = { busyMs: SERVER_BUSY_MS, ...given };
-  let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
+  let agentsCache: { at: number; statuses: Promise<Found> } | undefined;
   const shared: Shared = {
     chats,
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
-        const statuses = listAgents(deps.run);
+        const statuses = Promise.all([listAgents(deps.run), localModels(deps.run)]).then(([list, local]) => ({ list, local }));
         agentsCache = { at: Date.now(), statuses };
         statuses.catch(() => { agentsCache = undefined; });
       }

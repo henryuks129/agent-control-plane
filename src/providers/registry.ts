@@ -11,7 +11,7 @@
 // checked against the maker's own documentation or the tool's real output;
 // the source is in each entry's `docs`.
 
-export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'gemini' | 'qwen' | 'amp' | 'kiro' | 'copilot' | 'cline' | 'goose' | 'pi' | 'aider' | 'grok';
+export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'gemini' | 'qwen' | 'amp' | 'kiro' | 'copilot' | 'cline' | 'goose' | 'pi' | 'aider' | 'grok' | 'kilo' | 'kimi' | 'vibe';
 
 /**
  * How much the agent may do on one run.
@@ -33,6 +33,8 @@ export interface Model {
   id: string;
   /** True when the tool's own price list says it costs nothing. */
   free: boolean;
+  /** True when the model runs on this computer. */
+  local?: boolean;
 }
 
 export interface AgentDefinition {
@@ -66,7 +68,7 @@ export interface AgentDefinition {
   signInSteps?: string;
   /** True when the tool has a documented mode that reads without changing files. */
   readOnly: boolean;
-  /** Set when ACP cannot start this tool yet, and why. */
+  /** Set when ACP cannot start this tool for a single run yet, and why. Sessions have their own way to start it; see sessions/adapters.ts. */
   cannotRun?: string;
   /**
    * Arguments for one non-interactive run in `cwd`.
@@ -104,6 +106,19 @@ export function checkModelName(model: string): string {
   // Claude Code documents a `[1m]` suffix for its long-context models.
   if (!/^[A-Za-z0-9][\w.:/@+-]*(?:\[1m\])?$/.test(model)) throw new Error(`"${model}" is not a model name. Use letters, digits and . _ - : / @ +, starting with a letter or digit.`);
   return model;
+}
+
+/** Ollama also lists models that run on its own servers, under names such as `gpt-oss:120b-cloud`. */
+export const isOllamaCloud = (name: string) => /[:-]cloud$/.test(name);
+
+/** Programs that serve models on the computer they are installed on. */
+const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio']);
+
+function runsLocally(id: string, address: string | undefined): boolean {
+  if (isOllamaCloud(id)) return false;
+  // OpenCode leaves the address empty for a provider from its settings file.
+  if (LOCAL_PROVIDERS.has(id.split('/')[0])) return true;
+  return address !== undefined && URL.canParse(address) && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(address).hostname);
 }
 
 const withModel = (model?: string) => (model ? ['--model', checkModelName(model)] : []);
@@ -199,9 +214,13 @@ const opencode: AgentDefinition = {
     const models: Model[] = [];
     for (const match of stripColour(output).replace(/\r\n/g, '\n').matchAll(/^(\S+\/\S+)\n(\{[\s\S]*?\n\})$/gm)) {
       try {
-        const cost = (JSON.parse(match[2]) as { cost?: { input?: number; output?: number } }).cost;
-        // A model with no price listed is not assumed to be free.
-        models.push({ id: match[1], free: cost?.input === 0 && cost?.output === 0 });
+        const { cost, api } = JSON.parse(match[2]) as { cost?: { input?: number; output?: number }; api?: { url?: string } };
+        const id = match[1];
+        // A model with no price listed is not assumed to be free. OpenCode
+        // shows zero for a provider from its settings, whatever it costs, so
+        // that says nothing about a model on Ollama's servers.
+        const free = cost?.input === 0 && cost?.output === 0 && !(id.startsWith('ollama/') && isOllamaCloud(id));
+        models.push({ id, free, ...(runsLocally(id, api?.url) ? { local: true } : {}) });
       } catch {
         // One entry OpenCode printed differently must not hide the others.
       }
@@ -294,9 +313,9 @@ const amp: AgentDefinition = {
   },
 };
 
-// The Cursor CLI became Grok Build. Its documentation only shows the request
-// as an argument, which every user of the computer can read, so ACP finds
-// and signs it in but does not start it until standard input is confirmed.
+// The Cursor CLI became Grok Build. A single run does not read its request
+// from standard input, and an argument can be read by every user of the
+// computer, so ACP starts it only for sessions.
 const grok: AgentDefinition = {
   id: 'grok',
   name: 'Grok Build, formerly Cursor CLI',
@@ -306,7 +325,7 @@ const grok: AgentDefinition = {
   docs: 'https://docs.grok.com/build/cli/headless-scripting',
   signInArgs: ['login'],
   readOnly: false,
-  cannotRun: 'its documentation does not say it reads a request from standard input, and acp never puts a request on the command line, where other users of this computer could read it',
+  cannotRun: 'it does not read a single request from standard input, and acp never puts a request on the command line, where other users of this computer could read it',
   runArgs(_mode, cwd, model) {
     return ['--cwd', cwd, '--no-auto-update', ...withModel(model)];
   },
@@ -436,8 +455,59 @@ const aider: AgentDefinition = {
   },
 };
 
+// Kilo Code's CLI is built from OpenCode, and prints its sign-ins and models
+// in the same format.
+const kilo: AgentDefinition = {
+  ...opencode,
+  id: 'kilo',
+  name: 'Kilo Code',
+  binary: 'kilo',
+  install: 'npm install -g @kilocode/cli',
+  docs: 'https://kilo.ai/docs/code-with-ai/platforms/cli',
+  signInSteps: 'Choose Kilo Gateway or another provider and follow it. Kilo Code keeps the sign-in; acp never sees it.',
+  runArgs(mode, _cwd, model) {
+    // `ask` is the agent Kilo Code denies writes and changing commands.
+    return ['run', '--agent', ...(mode === 'edit' ? ['code', '--auto'] : ['ask']), ...withModel(model)];
+  },
+};
+
+// Kimi Code's print mode approves its tools by itself and cannot be combined
+// with plan mode, so a single run is only for edits. Its sessions can ask.
+const kimi: AgentDefinition = {
+  id: 'kimi',
+  name: 'Kimi Code',
+  binary: 'kimi',
+  versionArgs: ['--version'],
+  install: 'curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash',
+  docs: 'https://moonshotai.github.io/kimi-code/en/reference/kimi-command',
+  signInArgs: ['login'],
+  readOnly: false,
+  runArgs(_mode, _cwd, model) {
+    return [...withModel(model), '--output-format', 'text', '--prompt', '--stdin'];
+  },
+};
+
+const vibe: AgentDefinition = {
+  id: 'vibe',
+  name: 'Mistral Vibe',
+  binary: 'vibe',
+  versionArgs: ['--version'],
+  install: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash',
+  docs: 'https://github.com/mistralai/mistral-vibe/blob/main/docs/programmatic-mode.md',
+  signInArgs: [],
+  signInSteps: 'Mistral Vibe opens. Sign in with your Mistral account or an API key, then quit it.',
+  readOnly: true,
+  runArgs(mode, _cwd, model) {
+    // Naming tools turns off all others, so a question can only read. With
+    // no text after it, `--prompt` reads the request from standard input; it
+    // goes last so it cannot take the next argument as that text.
+    const limits = mode === 'edit' ? ['--approval-policy', 'accept-edits'] : ['--enabled-tools', 'read_file', '--enabled-tools', 'grep'];
+    return [...limits, ...withModel(model), '--prompt'];
+  },
+};
+
 /** In the order they are shown to the user. */
-export const AGENTS: AgentDefinition[] = [claude, codex, opencode, antigravity, gemini, qwen, amp, kiro, copilot, cline, goose, pi, aider, grok];
+export const AGENTS: AgentDefinition[] = [claude, codex, opencode, antigravity, gemini, qwen, amp, kiro, copilot, cline, goose, pi, aider, grok, kilo, kimi, vibe];
 
 export function agentById(id: string): AgentDefinition | undefined {
   return AGENTS.find(agent => agent.id === id);

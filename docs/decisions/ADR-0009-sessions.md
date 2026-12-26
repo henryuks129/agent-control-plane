@@ -61,6 +61,10 @@ first.
 | Codex | `codex exec --json ... -` | `codex exec resume --json -c sandbox_mode="..." <id> -` | The first JSON event, `{"type":"thread.started","thread_id":...}` |
 | OpenCode | `opencode run --format json ...` | `opencode run --format json --session <id> ...` | The `sessionID` field on every JSON event |
 
+OpenCode sessions have since moved to the Agent Client Protocol (ADR-0011).
+Conversations started with `opencode run` carry on there: both use the same
+conversation ID.
+
 The request is still sent on standard input, never as an argument (the
 reason is in `src/providers/registry.ts`). `codex exec resume` takes no
 `--sandbox` or `-C`, so a follow-up is started inside the worktree and the
