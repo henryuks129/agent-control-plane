@@ -155,7 +155,9 @@ function looksSecret(value: string, quoted: boolean): boolean {
   if (PLACEHOLDER.test(value)) return false;
   const letters = /[A-Za-z]/.test(value);
   const digits = /\d/.test(value);
-  if (!quoted) return letters && digits;
+  // Bare: letters with digits, or the characters base64 keys use (a value
+  // starting with / is a file path), or a run too long for a name.
+  if (!quoted) return (letters && digits) || (/[/+=]/.test(value) && !value.startsWith('/')) || value.length >= 32;
   // A quoted word such as "Password" or "access-token" is a label; a mix of
   // letters with digits or symbols, or a long run, is not.
   return (letters && digits) || /[^A-Za-z0-9_-]/.test(value) || value.length >= 20;

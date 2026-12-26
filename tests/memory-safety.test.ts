@@ -208,3 +208,9 @@ test('a project reached through a linked parent folder still reads its own memor
   fs.symlinkSync(real, linkedParent);
   assert.equal(loadProjectMemory(linkedParent).knowledge, 'Ship small changes.');
 });
+
+test('a bare value with key characters is found, a file path is not', () => {
+  assert.deepEqual(findSecrets('token=abcd/efghijklmnopqrstuv'), ['assigned secret']);
+  assert.deepEqual(findSecrets('secret: /etc/secrets/database'), []);
+  assert.deepEqual(findSecrets('token: someLongVariableName,'), []);
+});
