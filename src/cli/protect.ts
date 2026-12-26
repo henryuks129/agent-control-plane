@@ -46,6 +46,18 @@ async function repositoryLock(root: string): Promise<(() => void) | null> {
   }
 }
 
+/** Whether Git ignores a file in folder `shown` (relative to `top`), by its rules alone: whether a file there is tracked does not count. */
+async function ignored(top: string, shown: string): Promise<boolean> {
+  try {
+    await exec('git', ['check-ignore', '-q', '--no-index', '--', `${shown}/acp-probe`], { cwd: top });
+    return true;
+  } catch (error) {
+    // 1: not ignored. Anything else is a failure to ask, which proves nothing either way.
+    if ((error as { code?: number }).code === 1) return false;
+    throw new Error(`acp could not ask Git whether ${shown}/ is ignored (${error instanceof Error ? error.message : String(error)}), so it did not start.`);
+  }
+}
+
 const quoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
 /**
@@ -84,6 +96,28 @@ export async function protectAcpFolders(root: string, folders: { dataDir: string
         + `Make that file writable, or add these lines to it yourself:\n${lines.map(line => `  ${line}`).join('\n')}\n`
         + 'or set ACP_DATA_DIR and ACP_WORKTREE_DIR to folders outside this project.');
     } finally { release?.(); }
+  }
+
+  // The project's own .gitignore outranks info/exclude: a rule there such as
+  // `!/.*` brings the folders back. Git is asked whether each folder is really
+  // ignored; if not, a list inside acp's own folder, which outranks the
+  // project's, ignores everything in it. The project's .gitignore is not
+  // touched. If even that does not hold, acp stops.
+  for (const relative of [...new Set(inside)]) {
+    const shown = relative.split(path.sep).join('/');
+    if (await ignored(top, shown)) continue;
+    const own = path.join(top, relative, '.gitignore');
+    try {
+      fs.mkdirSync(path.dirname(own), { recursive: true });
+      addIgnoreLine(own, '*');
+    } catch (error) {
+      throw new Error(`The project's .gitignore lets Git see acp's folder ${shown}/, and acp could not add ${own} (${error instanceof Error ? error.message : String(error)}), so acp did not start.\n`
+        + `Change the .gitignore rule that brings ${shown}/ back, or set ACP_DATA_DIR and ACP_WORKTREE_DIR to folders outside this project.`);
+    }
+    if (!(await ignored(top, shown))) {
+      throw new Error(`Git does not ignore acp's folder ${shown}/ even with ${own} in it, so acp did not start: Git would offer acp's API token, logs and worktrees as files to commit.\n`
+        + `Change the .gitignore rule that brings ${shown}/ back, or set ACP_DATA_DIR and ACP_WORKTREE_DIR to folders outside this project.`);
+    }
   }
 
   // Ignoring a file does not untrack it. Only the names are read; nothing is

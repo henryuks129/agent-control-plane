@@ -160,3 +160,23 @@ test('a token Git already tracks is reported with what to do, without showing it
   assert.doesNotMatch(warnings, /secret-token-for-the-test/);
   assert.deepEqual(git(root, 'ls-files', '.data').split('\n').filter(Boolean), ['.data/api-token'], 'the index is left as it was');
 });
+
+test("a project .gitignore that brings dot folders back does not expose acp's folders, and is left as it was", async () => {
+  // Git reads the project's .gitignore before info/exclude, so these undo an exclude line alone.
+  for (const rules of ['*.log\n!/.*\n', '*\n!.*\n!.*/**\n', '!.data/\n!worktrees/\n']) {
+    const root = repo();
+    fs.writeFileSync(path.join(root, '.gitignore'), rules);
+    git(root, 'add', '.gitignore');
+    git(root, 'commit', '-q', '-m', 'rules');
+    const folders = { dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') };
+    await protectAcpFolders(root, folders);
+    writeAcpFiles(folders.dataDir, folders.worktreeDir);
+    fs.writeFileSync(path.join(root, 'mine.txt'), 'the person\'s own file\n');
+    const added = staged(root).filter(name => name !== 'mine.txt');
+    assert.deepEqual(added, [], JSON.stringify(rules));
+    assert.equal(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), rules);
+    git(root, 'reset', '-q');
+    git(root, 'clean', '-fd');
+    assert.ok(fs.existsSync(path.join(folders.dataDir, 'api-token')), JSON.stringify(rules));
+  }
+});
