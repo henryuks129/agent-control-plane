@@ -19,6 +19,7 @@ import { GitManager } from '../git/worktrees.js';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { agentStatus, type CommandRunner } from './detect.js';
+import { markRunLive } from './runs.js';
 import { AGENTS, agentById, checkModelName, signInCommand, type RunMode } from './registry.js';
 
 const exec = promisify(execFile);
@@ -113,6 +114,8 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
   if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
 
   const worktree = await new GitManager(input.root, input.worktreeDir).ensureWorktree(input.runId);
+  // `acp clean` must not remove the run while it works (see runs.ts).
+  const live = await markRunLive(worktree);
 
   // Memory is read from the project folder, not the worktree, so rules the
   // user has written but not committed yet still apply.
@@ -169,6 +172,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
   }
 
   const changed = result.refused ? [] : await changedFiles(worktree);
+  await live.end();
 
   return {
     hint,

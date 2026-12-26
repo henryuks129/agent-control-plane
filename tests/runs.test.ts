@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { GitManager } from '../src/git/worktrees.js';
-import { cleanRuns, listRuns } from '../src/providers/runs.js';
+import { RUN_MARK, cleanRuns, listRuns, markRunLive, processStarted } from '../src/providers/runs.js';
+import { runAgent } from '../src/providers/run.js';
+import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
+import { OPENCODE_MODELS_NO_KEY } from './fixtures/agent-output.js';
 import { runRunsCommand } from '../src/providers/runs-cli.js';
 
 function tempRepo(): { root: string; worktreeDir: string; git: (...args: string[]) => string } {
@@ -108,4 +112,136 @@ test('runs:remove of an unknown run names the runs that exist', async () => {
   const result = await runRunsCommand('runs:remove', ['run-nope'], repo);
   assert.equal(result.exitCode, 1);
   assert.match(result.output, /No run called "run-nope"\. Runs: run-committed, run-edited, run-empty/);
+});
+
+// A run that is still working, or whose end ACP cannot vouch for, must never
+// be cleaned away. These use real processes: the mark records a process by
+// its number and its start time.
+
+const gitDirOf = (worktree: string) => execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: worktree, encoding: 'utf8' }).trim();
+const writeMark = (worktree: string, pid: number, started: string) => fs.writeFileSync(path.join(gitDirOf(worktree), RUN_MARK), JSON.stringify({ pid, started }));
+const stateOf = async (root: string, id: string) => (await listRuns(root)).find(run => run.id === id)?.state;
+
+/** A process that lives until it is killed. */
+async function sleeper(): Promise<ChildProcess> {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  await once(child, 'spawn');
+  return child;
+}
+
+const ok = (stdout: string): CommandResult => ({ code: 0, stdout, stderr: '', missing: false });
+const missing: CommandResult = { code: null, stdout: '', stderr: '', missing: true };
+
+test('clean keeps a run while acp is running it, and removes it once it has finished', async () => {
+  const repo = tempRepo();
+  let during: Awaited<ReturnType<typeof cleanRuns>> | undefined;
+  const tools: CommandRunner = async (binary, args) => {
+    if (binary !== 'opencode') return missing;
+    if (args[0] === '--version') return ok('1.19.6\n');
+    if (args[0] === 'auth') return ok('└  0 credentials\n');
+    if (args[0] === 'models') return ok(OPENCODE_MODELS_NO_KEY);
+    // The agent is at work: the user cleans up in another terminal.
+    during = await cleanRuns(repo.root);
+    return ok('hi\n');
+  };
+  await runAgent({ root: repo.root, worktreeDir: repo.worktreeDir, dataDir: repo.root, agentId: 'opencode', request: 'Say hi', mode: 'ask', files: [], runId: 'run-live', model: 'opencode/big-pickle' }, { run: tools });
+  assert.deepEqual(during?.removed, [], 'a working run was removed');
+  assert.deepEqual(during?.kept.map(run => [run.id, run.state]), [['run-live', 'working']]);
+  assert.deepEqual((await cleanRuns(repo.root)).removed, ['run-live']);
+});
+
+test('a run marked by another acp process is recognised as working, and not once that process is gone', async () => {
+  // A second process stands in for the acp that started the run: the one
+  // that cleans is a different one, as after a restart of the app.
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-other');
+  const runs = new URL('../src/providers/runs.js', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `const { markRunLive } = await import(${JSON.stringify(runs)}); await markRunLive(${JSON.stringify(worktree)}); console.log('marked'); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    await once(child.stdout!, 'data');
+    assert.equal(await stateOf(repo.root, 'run-other'), 'working');
+    assert.deepEqual((await cleanRuns(repo.root)).removed, []);
+  } finally {
+    child.kill('SIGKILL');
+    await once(child, 'exit');
+  }
+  // Killed before it could clear its mark: the agent it started may still be
+  // at work, so ACP cannot say the run finished. It is kept, with the reason.
+  const [run] = await listRuns(repo.root);
+  assert.equal(run.state, 'unknown');
+  assert.match(run.why ?? '', /stopped before the run finished/);
+  assert.deepEqual((await cleanRuns(repo.root)).removed, []);
+  assert.ok(fs.existsSync(worktree));
+});
+
+test('a reused process number counts neither as working nor as finished', async () => {
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-reused');
+  const other = await sleeper();
+  try {
+    // The number now belongs to a process that started at another time.
+    writeMark(worktree, other.pid!, 'Thu Jan  1 00:00:00 1970');
+    assert.notEqual(processStarted(other.pid!), 'Thu Jan  1 00:00:00 1970');
+    assert.equal(await stateOf(repo.root, 'run-reused'), 'unknown');
+    assert.deepEqual((await cleanRuns(repo.root)).removed, []);
+    // The same process with its real start time does count as the run.
+    writeMark(worktree, other.pid!, processStarted(other.pid!)!);
+    assert.equal(await stateOf(repo.root, 'run-reused'), 'working');
+  } finally {
+    other.kill('SIGKILL');
+  }
+});
+
+test('clean keeps a finished run whose only output is in ignored files', async () => {
+  const repo = tempRepo();
+  fs.writeFileSync(path.join(repo.root, '.gitignore'), 'node_modules/\n*.log\n.DS_Store\n');
+  repo.git('add', '-A');
+  repo.git('commit', '-q', '-m', 'ignore');
+  const manager = new GitManager(repo.root, repo.worktreeDir);
+  const output = await manager.ensureWorktree('run-output');
+  fs.writeFileSync(path.join(output, 'report.log'), 'the only result\n');
+  const deps = await manager.ensureWorktree('run-deps');
+  // Folders a package manager rebuilds, ACP's own skill copy and system
+  // clutter are not work.
+  fs.mkdirSync(path.join(deps, 'node_modules', 'left-pad'), { recursive: true });
+  fs.writeFileSync(path.join(deps, 'node_modules', 'left-pad', 'index.js'), '\n');
+  fs.mkdirSync(path.join(deps, '.claude', 'skills', 'polish'), { recursive: true });
+  for (const [file, text] of [['.gitignore', '*\n'], ['.acp-attached', '{}\n'], ['SKILL.md', '# polish\n']]) fs.writeFileSync(path.join(deps, '.claude', 'skills', 'polish', file), text);
+  fs.writeFileSync(path.join(deps, '.DS_Store'), '');
+
+  const runs = await listRuns(repo.root);
+  assert.deepEqual(runs.map(run => [run.id, run.ignored]), [['run-deps', 0], ['run-output', 1]]);
+  const report = await cleanRuns(repo.root);
+  assert.deepEqual(report.removed, ['run-deps']);
+  assert.ok(fs.existsSync(path.join(output, 'report.log')), 'the ignored output was deleted');
+  assert.match((await runRunsCommand('runs:list', [], repo)).output, /run-output\s+1 ignored file\s+to review/);
+});
+
+test('runs:remove refuses a working run even with --force, and warns before removing an unknown one', async () => {
+  const repo = tempRepo();
+  const manager = new GitManager(repo.root, repo.worktreeDir);
+  const working = await manager.ensureWorktree('run-working');
+  const live = await markRunLive(working);
+  try {
+    const forced = await runRunsCommand('runs:remove', ['run-working', '--force'], repo);
+    assert.equal(forced.exitCode, 1);
+    assert.match(forced.output, /run-working is still working/);
+    assert.ok(fs.existsSync(working));
+  } finally {
+    await live.end();
+  }
+
+  const unknown = await manager.ensureWorktree('run-unknown');
+  const gone = await sleeper();
+  const started = processStarted(gone.pid!)!;
+  gone.kill('SIGKILL');
+  await once(gone, 'exit');
+  writeMark(unknown, gone.pid!, started);
+  const refused = await runRunsCommand('runs:remove', ['run-unknown'], repo);
+  assert.equal(refused.exitCode, 1);
+  assert.match(refused.output, /may still be working.*Add --force/s);
+  const removed = await runRunsCommand('runs:remove', ['run-unknown', '--force'], repo);
+  assert.equal(removed.exitCode, 0);
+  assert.match(removed.output, /may still be working/);
+  assert.equal(fs.existsSync(unknown), false);
 });
