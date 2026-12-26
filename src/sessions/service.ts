@@ -8,10 +8,10 @@ import { promisify } from 'node:util';
 import { attachSkills, CHOSEN_SCOPE } from '../design/skills.js';
 import { GitManager } from '../git/worktrees.js';
 import { agentStatus, type CommandRunner } from '../providers/detect.js';
-import { AGENTS, agentById, checkModelName, signInCommand, type AgentId, type RunMode } from '../providers/registry.js';
+import { AGENTS, agentById, checkModelName, signInCommand, type RunMode } from '../providers/registry.js';
 
-export const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
 import { isApplying, withDecisions } from '../app/decisions.js';
+import { canConverse, SESSION_AGENTS } from './adapters.js';
 import { SessionStore, type Session, type Turn } from './store.js';
 import { outputFile } from './worker.js';
 
@@ -204,13 +204,14 @@ function launch(store: SessionStore, session: Session, deps: SessionDeps): Sessi
   return store.get(session.id)!;
 }
 
-/** The agent a session may run, by id; refused when it is unknown or cannot hold a conversation. */
-function sessionAgent(id: string) {
+/** The agent a session may run, by id; refused when it is unknown or cannot hold a conversation in this mode. */
+function sessionAgent(id: string, mode: RunMode) {
   const agent = agentById(id);
   if (!agent) throw new Error(`Unknown agent "${id}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
-  // A follow-up has to reach the same conversation, and only these tools'
-  // conversation IDs are read so far (see sessionTurnArgs).
+  // A follow-up has to reach the same conversation (see adapters.ts).
   if (!SESSION_AGENTS.includes(agent.id)) throw new Error(`Sessions work with ${SESSION_AGENTS.join(', ')} for now. Use acp run ${agent.id} for a single request.`);
+  // A question promises that nothing changes, as in runAgent.
+  if (!canConverse(agent.id, mode)) throw new Error(`${agent.name} has no read-only mode. Let it edit in its own worktree instead; nothing is merged without you.`);
   return agent;
 }
 
@@ -233,7 +234,7 @@ function checkOpen(dataDir: string, session: Session) {
 }
 
 export async function startSession(where: Where, input: NewSessionInput, deps: SessionDeps): Promise<Session> {
-  const agent = sessionAgent(input.agent);
+  const agent = sessionAgent(input.agent, input.mode);
   const request = input.request.trim();
   if (!request) throw new Error('A session needs a request.');
   if (input.name !== undefined && !NAME.test(input.name)) throw new Error('A session name uses letters, digits and dashes, up to 40 characters.');
@@ -286,11 +287,11 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   const message = text.trim();
   if (!message) throw new Error('A follow-up needs a message.');
   const project = await projectOf(where.root);
-  const switchTo = options.agent ? sessionAgent(options.agent) : undefined;
   if (options.model) checkModelName(options.model);
   // The quick refusals come first, so a refused follow-up changes nothing.
   const current = withStore(where, store => { reconcile(store, deps); return find(store, project, ref); });
   checkOpen(where.dataDir, current);
+  const switchTo = options.agent ? sessionAgent(options.agent, current.mode) : undefined;
   const moving = switchTo && switchTo.id !== current.agent ? switchTo : undefined;
   if (moving) await checkReady(moving, deps.run);
 

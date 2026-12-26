@@ -176,6 +176,39 @@ Sessions (`acp new`) work with Claude Code, Codex and OpenCode, whose
 conversations ACP can follow from one turn to the next. Use `acp run` for
 the other agents.
 
+In a session ACP talks to OpenCode through the Agent Client Protocol, an open
+standard for driving coding agents (`opencode acp`). It selects OpenCode's
+`plan` or `build` agent before sending the request, and sends nothing if that
+does not take effect.
+
+### When an agent asks before using a tool
+
+Nobody is there to answer while a turn runs, so ACP does, and records the
+question and its answer in the thread:
+
+| The agent asks to | ACP's answer |
+|---|---|
+| read or search files in the worktree | allowed, except `.env` files |
+| change files in the worktree | allowed with `--edit`, except Git's own data, hook folders such as `.husky`, and agents' settings such as `.claude` or `opencode.json` |
+| do anything outside the worktree, also through a link | refused |
+| run a command | refused, and the thread says it was not run |
+| do something it does not describe | refused |
+
+**This limits only an agent that asks.** One that acts without asking is not
+stopped by it.
+
+What that means for OpenCode with its default settings, tried with 1.19.6:
+
+- **Runs without asking:** commands in the worktree, such as `npm test`,
+  `node` and `git status`. Some commands that only list files outside it, such
+  as `ls`, also run without asking.
+- **Now refused:** commands such as `cat` or `touch` on a path outside the
+  worktree, writing a file outside it, and reading `.env`. Sessions allowed
+  these before, because OpenCode was started with `--auto`.
+
+If your own OpenCode settings make it ask before every command, tests are
+refused too. Allow the commands you want in those settings.
+
 ## Not built yet
 
 - Threads with several tasks, live progress in a web app, and approving

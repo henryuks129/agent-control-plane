@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveCommand } from '../src/cli/command.js';
+import { openProgram, type ProgramOpener } from '../src/providers/open.js';
 import { agentEnv, runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
 import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
@@ -16,7 +18,8 @@ import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { holdUntilSettled, parseWindowsTree, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
 import { followSession, listSessions, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
-import { runTurn, gitState } from '../src/sessions/worker.js';
+import { runTurn, gitState, readEvents } from '../src/sessions/worker.js';
+import { canConverse, conversationFor } from '../src/sessions/adapters.js';
 
 // ---- A project, and agents that stand in for the real tools ----
 
@@ -76,15 +79,6 @@ function fakeAgents(options: { reply?: (call: Call) => Promise<CommandResult | v
       opts.onStdout?.(all.slice(50));
       return ok(all);
     }
-    if (binary === 'opencode') {
-      const session = args.includes('--session') ? args[args.indexOf('--session') + 1] : 'ses_new1';
-      const all = [
-        JSON.stringify({ type: 'step_start', sessionID: session, part: { type: 'step-start' } }),
-        JSON.stringify({ type: 'text', sessionID: session, part: { type: 'text', text: 'OK' } }),
-      ].join('\n') + '\n';
-      opts.onStdout?.(all);
-      return ok(all);
-    }
     return missing;
   };
   return { run, calls };
@@ -107,6 +101,17 @@ function fakeDeps(run: CommandRunner, overrides: Partial<SessionDeps> = {}) {
   return { deps, started, stopped, alive };
 }
 
+const PROTOCOL_AGENT = fileURLToPath(new URL('./fixtures/protocol-agent.js', import.meta.url));
+
+/** OpenCode, stood in for by a program that speaks the Agent Client Protocol. */
+function fakeProtocol(project: { root: string }, scenario = 'normal') {
+  const stateFile = path.join(project.root, '.data', 'fake-agent.json');
+  const started: string[][] = [];
+  const open: ProgramOpener = (binary, args, options) => { started.push([binary, ...args]); return openProgram(process.execPath, [PROTOCOL_AGENT, scenario, stateFile], options); };
+  const log = () => (JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { log: Array<Record<string, any>> }).log;
+  return { open, started, log };
+}
+
 const where = (project: ReturnType<typeof tempProject>, limit?: number) => ({ ...project, limit });
 
 // ---- How each agent starts and continues a conversation ----
@@ -122,9 +127,8 @@ test('Claude Code: ACP picks the session ID up front, then resumes it', () => {
   assert.ok(next.includes('acceptEdits') && next.includes('sonnet'));
 });
 
-test('Codex and OpenCode name their own sessions, so ACP reads the ID from their events', () => {
+test('Codex names its own sessions, so ACP reads the ID from its events', () => {
   assert.equal(newAgentSessionId('codex'), undefined);
-  assert.equal(newAgentSessionId('opencode'), undefined);
   const first = sessionTurnArgs('codex', { mode: 'edit', cwd: '/w', firstTurn: true });
   assert.deepEqual(first.slice(0, 2), ['exec', '--json']);
   assert.ok(first.includes('workspace-write') && first.at(-1) === '-');
@@ -133,8 +137,6 @@ test('Codex and OpenCode name their own sessions, so ACP reads the ID from their
   const next = sessionTurnArgs('codex', { mode: 'ask', cwd: '/w', agentSessionId: 'thread-9', firstTurn: false, model: 'gpt-5' });
   assert.deepEqual(next, ['exec', 'resume', '--json', '-c', 'sandbox_mode="read-only"', '--model', 'gpt-5', 'thread-9', '-']);
 
-  assert.deepEqual(sessionTurnArgs('opencode', { mode: 'ask', cwd: '/w', firstTurn: true }).slice(-2), ['--format', 'json']);
-  assert.deepEqual(sessionTurnArgs('opencode', { mode: 'ask', cwd: '/w', agentSessionId: 'ses_1', firstTurn: false }).slice(-4), ['--format', 'json', '--session', 'ses_1']);
 });
 
 test('a follow-up without the agent session ID is refused, never sent to the latest conversation', () => {
@@ -147,8 +149,6 @@ test('events become readable lines, and the agent session ID is picked out', () 
   assert.deepEqual(readAgentLine('codex', '{"type":"item.completed","item":{"type":"command_execution","command":"ls -a"}}'), { text: '$ ls …', kind: 'action' });
   assert.deepEqual(readAgentLine('codex', '{"type":"turn.failed","error":{"message":"rate limited"}}'), { text: 'error: rate limited', kind: 'error' });
   assert.deepEqual(readAgentLine('codex', '{"type":"turn.started"}'), {});
-  assert.deepEqual(readAgentLine('opencode', '{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"OK"}}'), { sessionId: 'ses_1', text: 'OK', kind: 'message' });
-  assert.deepEqual(readAgentLine('opencode', '{"type":"error","sessionID":"ses_1","error":{"name":"UnknownError","data":{"message":"Unexpected server error"}}}'), { sessionId: 'ses_1', text: 'error: Unexpected server error', kind: 'error' });
   assert.deepEqual(readAgentLine('claude', 'plain answer'), { text: 'plain answer', kind: 'message' });
 });
 
@@ -282,16 +282,46 @@ test('two sessions run at the same time and each follow-up reaches its own conve
   assert.equal(last.cwd, b.worktree);
 });
 
-test('OpenCode: the session ID from its events is used for the follow-up', async () => {
+test('OpenCode, through the protocol: a follow-up returns to its conversation and keeps the model', async () => {
   const project = tempProject();
   const { run, calls } = fakeAgents();
   const { deps } = fakeDeps(run);
-  const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'ask', model: 'opencode/deepseek-v4.1-flash-free' }, deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const { open, started, log } = fakeProtocol(project);
+  const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'ask', model: 'free/two' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+  const first = await listSessions(where(project), deps);
+  assert.equal(first[0].status, 'done');
+  assert.equal(first[0].agentSessionId, 'conv-1');
   await sendFollowUp(where(project), session.id, 'Which word?', deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run });
-  assert.deepEqual(calls[1].args.slice(-2), ['--session', 'ses_new1']);
-  assert.ok(calls[1].args.includes('opencode/deepseek-v4.1-flash-free'), 'the session keeps its model');
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+  const prompts = log().filter(entry => entry.prompt);
+  assert.equal(prompts[1].prompt, 'Which word?', 'a follow-up sends only the new message');
+  assert.deepEqual(prompts.map(entry => [entry.mode, entry.model]), [['plan', 'free/two'], ['plan', 'free/two']]);
+  assert.ok(log().some(entry => entry.returned === 'session/resume'));
+  assert.deepEqual(started, [['opencode', 'acp'], ['opencode', 'acp']]);
+  assert.equal(calls.length, 0, 'no turn went through a one-off run');
+  const events = readEvents(project.dataDir, session.id, 0);
+  assert.deepEqual(events.filter(event => event.turn === 1).map(event => event.kind), ['request', 'message', 'action', 'message', 'status']);
+});
+
+test('a protocol agent that is signed out, crashes or cannot be started leaves the session needing you', async () => {
+  await Promise.all(([['signed-out', /sign-in was refused.*acp connect opencode --again/], ['crash', /stopped before it finished/], ['refused', /unsafe path/]] as const).map(async ([scenario, reason]) => {
+    const project = tempProject();
+    const { run } = fakeAgents();
+    const { deps } = fakeDeps(run);
+    const session = await startSession(where(project), { agent: 'opencode', request: 'x', mode: 'edit' }, deps);
+    const open: ProgramOpener = scenario === 'refused' ? () => { throw new Error('unsafe path'); } : fakeProtocol(project, scenario).open;
+    await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+    const [after] = await listSessions(where(project), deps);
+    assert.equal(after.status, 'needs you', scenario);
+    assert.match(after.reason!, reason);
+  }));
+});
+
+test('only an agent with a definition holds a conversation', () => {
+  assert.ok(canConverse('opencode', 'ask') && canConverse('claude', 'ask') && canConverse('codex', 'edit'));
+  assert.ok(!canConverse('amp', 'edit'));
+  assert.throws(() => conversationFor('amp'), /cannot hold a conversation/);
 });
 
 test('a failed turn, a refused sign-in and a timeout each leave the session needing you, with the reason', async () => {
