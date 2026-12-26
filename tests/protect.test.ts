@@ -107,13 +107,16 @@ test('custom folders inside the project are excluded; folders outside it are lef
 
 test('a folder whose name has spaces or pattern characters is excluded by its exact name only', async () => {
   const root = repo();
-  const folders = { dataDir: path.join(root, 'my [acp] *data?'), worktreeDir: path.join(root, '#work !trees ') };
+  // Windows allows no * or ? in a name, and no trailing space; [ ] # ! still read as pattern characters there.
+  const windows = process.platform === 'win32';
+  const folders = { dataDir: path.join(root, windows ? 'my [acp] data' : 'my [acp] *data?'), worktreeDir: path.join(root, windows ? '#work !trees' : '#work !trees ') };
   await protectAcpFolders(root, folders);
   writeAcpFiles(folders.dataDir, folders.worktreeDir);
   // A neighbour the pattern would match if its characters were read as wildcards.
-  fs.mkdirSync(path.join(root, 'my a xdatax'));
-  fs.writeFileSync(path.join(root, 'my a xdatax', 'keep.txt'), 'mine\n');
-  assert.deepEqual(staged(root), ['my a xdatax/keep.txt']);
+  const neighbour = windows ? 'my a data' : 'my a xdatax';
+  fs.mkdirSync(path.join(root, neighbour));
+  fs.writeFileSync(path.join(root, neighbour, 'keep.txt'), 'mine\n');
+  assert.deepEqual(staged(root), [`${neighbour}/keep.txt`]);
 });
 
 test('outside a Git repository there is nothing to protect and nothing is written', async () => {

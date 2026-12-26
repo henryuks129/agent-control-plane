@@ -360,6 +360,10 @@ test('the app runs as a session worker only for a well-formed session id, with a
   assert.equal(parseWorkerArgs(['/app/acp']), undefined, 'a normal start');
   assert.deepEqual(parseWorkerArgs(['/app/acp', '--acp-session-worker', 's-mxhjj7ld62d3']), { sessionId: 's-mxhjj7ld62d3' });
   assert.deepEqual(parseWorkerArgs(['/electron', '/repo/desktop', '--no-sandbox', '--acp-session-worker', 's-abc', '3']), { sessionId: 's-abc', turn: 3 });
+  // A turn's launch token (16 hex characters) goes through to the worker, which runs only the launch it was started for.
+  assert.deepEqual(parseWorkerArgs(['/app/acp', '--acp-session-worker', 's-abc', '3', '0123456789abcdef']), { sessionId: 's-abc', turn: 3, launch: '0123456789abcdef' });
+  assert.deepEqual(workerArgv('/app/acp', '/m.js', { sessionId: 's-abc', turn: 3, launch: '0123456789abcdef' }), ['/app/acp', '/m.js', 'sessions:work', 's-abc', '3', '0123456789abcdef']);
+  for (const bad of [['s-abc', '3', 'ABCDEF0123456789'], ['s-abc', '3', '0123'], ['s-abc', '3', '0123456789abcdef', 'x']]) assert.equal(parseWorkerArgs(['/app/acp', '--acp-session-worker', ...bad]), 'invalid', JSON.stringify(bad));
   for (const bad of [[], ['../x'], ['-x'], ['s-abc;rm'], ['S-ABC'], ['s-abc', '0'], ['s-abc', '1e3'], ['s-abc', '2', '/tmp/evil.js'], ['s-' + 'a'.repeat(80)]]) {
     assert.equal(parseWorkerArgs(['/app/acp', '--acp-session-worker', ...bad]), 'invalid', JSON.stringify(bad));
   }
