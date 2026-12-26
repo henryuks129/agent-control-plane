@@ -67,6 +67,7 @@ import {
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
 } from './contracts.js';
 import { markApplying, settleWriter, withDecisions } from './decisions.js';
+import { withProjectLock } from './project-lock.js';
 import { findChats, forgetChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
 
 export { markApplying };
@@ -385,29 +386,37 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         let generation: string | undefined;
         try {
           const project = (await showSession(where, ref, deps)).session.project;
-          // Recorded before the files are written, with each path's state before and after, so a stop in between is settled later from this record alone.
-          const before = await stateOf(project, current.result.map(item => item.path));
-          generation = withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result: current.result, before }));
-          // From here follow-ups are refused; one that started before must not be running.
-          const { session } = await showSession(where, ref, deps);
-          const latest=await readChanges(session.worktree,session.base,session.branch);
-          const preimageProblem=await checkApplies(project,current.patch,latest.before);
-          if (session.status === 'working' || session.turns !== current.thread.turns || latest.changes.revision !== revision || preimageProblem) {
-            withDecisions(where.dataDir, store => store.drop(id));
-            throw new HttpError(409, 'The turn or reviewed input changed during approval. Review the latest changes again');
-          }
-          let failure: unknown;
-          try { await applyToProject(session.project, current.patch); } catch (error) { failure = error; }
-          if (await holdsResult(session.project, current.result)) {
-            decision = withDecisions(where.dataDir, store => store.finish(id));
-          } else if (await holdsResult(session.project, before)) {
-            // Nothing was written: the approval did not happen.
-            withDecisions(where.dataDir, store => store.drop(id));
-            throw new HttpError(409, `It could not be written to your project: ${failure instanceof Error ? failure.message.split('\n')[0] : 'the files did not match the review'}`);
-          } else {
-            // Part of it may be written. The record stays, so the next look can settle it.
-            throw new HttpError(409, `Writing it stopped part way. Check ${applied.join(', ')}; the review will settle it once the files are either back as they were or fully changed`);
-          }
+          // One approval writes into this project at a time, whichever server writes it (project-lock.ts).
+          await withProjectLock(project, async lock => {
+            // Recorded before the files are written, with each path's state before and after, so a stop in between is settled later from this record alone.
+            const paths = current.result.map(item => item.path);
+            const before = await stateOf(project, paths);
+            const result = current.result;
+            generation = withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result, before }));
+            // From here follow-ups are refused; one that started before must not be running.
+            const { session } = await showSession(where, ref, deps);
+            const latest=await readChanges(session.worktree,session.base,session.branch);
+            const preimageProblem=await checkApplies(project,current.patch,latest.before);
+            if (session.status === 'working' || session.turns !== current.thread.turns || latest.changes.revision !== revision || preimageProblem) {
+              withDecisions(where.dataDir, store => store.drop(id));
+              const moved = session.status === 'working' || session.turns !== current.thread.turns || latest.changes.revision !== revision;
+              throw new HttpError(409, moved || !preimageProblem ? 'The turn or reviewed input changed during approval. Review the latest changes again' : preimageProblem);
+            }
+            let failure: unknown;
+            // Git is recorded before it can write, so a server killed meanwhile leaves the record to Git until it exits.
+            const writing = generation;
+            try { await applyToProject(session.project, current.patch, { onStarted: pid => { lock.setWriter(pid); withDecisions(where.dataDir, store => store.recordWriter(id, writing, pid)); } }); } catch (error) { failure = error; }
+            if (await holdsResult(session.project, result)) {
+              decision = withDecisions(where.dataDir, store => store.finish(id));
+            } else if (await holdsResult(session.project, before)) {
+              // Nothing was written: the approval did not happen.
+              withDecisions(where.dataDir, store => store.drop(id));
+              throw new HttpError(409, `It could not be written to your project: ${failure instanceof Error ? failure.message.split('\n')[0] : 'the files did not match the review'}`);
+            } else {
+              // Part of it may be written. The record stays, so the next look can settle it.
+              throw new HttpError(409, `Writing it stopped part way. Check ${applied.join(', ')}; the review will settle it once the files are either back as they were or fully changed`);
+            }
+          }).catch(error => { throw error instanceof HttpError || (error as { status?: number }).status !== 409 ? error : new HttpError(409, (error as Error).message); });
         } finally {
           // A row still applying here is a partial write: other servers may now settle it.
           // Only once this request recorded the approval, and only that record.

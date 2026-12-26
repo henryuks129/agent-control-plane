@@ -18,10 +18,11 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { processStarted, stillRunning } from '../process/identity.js';
 import type { ReviewDecision } from './contracts.js';
 import type { Expected } from './changes.js';
 
-interface Row { verdict: string; revision: string; note: string | null; applied: string; at: string; state: string; result: string | null; before: string | null; owner: number | null; generation: string | null }
+interface Row { verdict: string; revision: string; note: string | null; applied: string; at: string; state: string; result: string | null; before: string | null; owner: number | null; owner_started: string | null; writer: number | null; writer_started: string | null; generation: string | null }
 
 /** What settles an interrupted approval: each touched path before it and after it. */
 export interface Recovery { result: Expected[]; before: Expected[] }
@@ -34,6 +35,10 @@ export interface Recovery { result: Expected[]; before: Expected[] }
 const applying = new Set<string>();
 
 /** Marks an approval as being written; call the returned function when it is done. */
+// This process's own start, asked once.
+let ownStarted: string | null | undefined;
+const ownStart = () => ownStarted ??= processStarted(process.pid) ?? null;
+
 export function markApplying(dataDir: string, sessionId: string): () => void {
   const key = `${dataDir}\0${sessionId}`;
   applying.add(key);
@@ -83,6 +88,10 @@ export class DecisionStore {
       if (!has('before')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN before TEXT');
       if (!has('owner')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN owner INTEGER');
       if (!has('generation')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN generation TEXT');
+      // The process that writes the files (Git), and when each process started, so a reused number is not taken for it.
+      if (!has('owner_started')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN owner_started TEXT');
+      if (!has('writer')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN writer INTEGER');
+      if (!has('writer_started')) this.db.exec('ALTER TABLE thread_decisions ADD COLUMN writer_started TEXT');
     } catch (error) {
       this.db.close();
       throw error;
@@ -130,8 +139,13 @@ export class DecisionStore {
    */
   beingWritten(sessionId: string): boolean {
     const row = this.row(sessionId);
-    if (row?.state !== 'applying' || row.owner === null || row.owner === undefined) return false;
-    if (row.owner === process.pid) return isApplying(this.dataDir, sessionId);
+    if (row?.state !== 'applying') return false;
+    // Git writes in a child of the server and outlives it if the server is
+    // killed: while it runs, the files may still change.
+    if (row.writer !== null && row.writer !== undefined && row.writer_started && stillRunning(row.writer, row.writer_started)) return true;
+    if (row.owner === null || row.owner === undefined) return false;
+    if (row.owner === process.pid && (!row.owner_started || row.owner_started === ownStart())) return isApplying(this.dataDir, sessionId);
+    if (row.owner_started) return stillRunning(row.owner, row.owner_started);
     try {
       process.kill(row.owner, 0);
       return true;
@@ -141,11 +155,24 @@ export class DecisionStore {
     }
   }
 
+  /**
+   * Records the process that writes this approval's files, before it gets
+   * anything to write. Refused when the row is no longer this writer's.
+   */
+  recordWriter(sessionId: string, generation: string, pid: number, started = processStarted(pid)) {
+    // Unknown start: the writer cannot be told apart later, so it is not started.
+    if (!started) throw new Error('Could not record the process writing the change');
+    const changed = this.db.prepare("UPDATE thread_decisions SET writer=?, writer_started=? WHERE session_id=? AND state='applying' AND generation=?").run(pid, started, sessionId, generation);
+    if (Number(changed.changes) !== 1) throw new Error('This approval is no longer the one being written');
+  }
+
   /** Records an approval before its files are written, owned by this process. Refused if the thread already has a decision. */
-  begin(sessionId: string, approval: { revision: string; note: string | null; applied: string[]; owner?: number } & Recovery): string {
+  begin(sessionId: string, approval: { revision: string; note: string | null; applied: string[]; owner?: number; ownerStarted?: string } & Recovery): string {
     const generation = randomUUID();
-    this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state,result,before,owner,generation) VALUES(?,'approved',?,?,?,?,'applying',?,?,?,?)")
-      .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before), approval.owner ?? process.pid, generation);
+    const owner = approval.owner ?? process.pid;
+    const ownerStarted = approval.ownerStarted ?? (owner === process.pid ? ownStart() : processStarted(owner)) ?? null;
+    this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state,result,before,owner,owner_started,generation) VALUES(?,'approved',?,?,?,?,'applying',?,?,?,?,?)")
+      .run(sessionId, approval.revision, approval.note, JSON.stringify(approval.applied), new Date().toISOString(), JSON.stringify(approval.result), JSON.stringify(approval.before), owner, ownerStarted, generation);
     return generation;
   }
 
@@ -157,7 +184,7 @@ export class DecisionStore {
   writerDone(sessionId: string, generation: string) {
     // Only the row this writer recorded: one that lost the race to record
     // itself must not clear the winner, which is still writing.
-    this.db.prepare("UPDATE thread_decisions SET owner=NULL WHERE session_id=? AND state='applying' AND generation=?").run(sessionId, generation);
+    this.db.prepare("UPDATE thread_decisions SET owner=NULL, writer=NULL WHERE session_id=? AND state='applying' AND generation=?").run(sessionId, generation);
   }
 
   pendingKey(sessionId: string): string | null { return this.row(sessionId)?.generation ?? null; }
