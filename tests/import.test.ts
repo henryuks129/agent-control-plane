@@ -2443,3 +2443,45 @@ test('turning a hook on again keeps only its current entry when an old one was l
   const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
   assert.equal(settings.hooks.PreToolUse[0].matcher, 'Edit');
 });
+
+test('a hook is reported off only once its settings read back without it', t => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  const original = fs.renameSync;
+  // The write seems to go through, but the file on disk is not replaced.
+  t.mock.method(fs, 'renameSync', function (this: unknown, from: fs.PathLike, to: fs.PathLike) {
+    if (/\.claude\/settings\.local\.json$/.test(portable(to))) return;
+    return original.call(this, from, to);
+  });
+  let off;
+  try {
+    off = disableHook(root, 'helper-PreToolUse-1');
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.equal(off.ok, false, off.message);
+  assert.match(off.message, /still/);
+  assert.equal(acpHookEntries(root).length, 1);
+  assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, true);
+  assert.equal(disableHook(root, 'helper-PreToolUse-1').ok, true);
+  assert.deepEqual(acpHookEntries(root), []);
+});
+
+test("the rule that keeps a copy ignored is found in the project's own repository, whatever GIT_DIR says", () => {
+  const { home, root } = fixture();
+  const exclude = path.join(root, '.git/info/exclude');
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.appendFileSync(exclude, '/.acp/skills/review-helper/\n');
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-other-repo-'));
+  execFileSync('git', ['init', '-q'], { cwd: other });
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = path.join(other, '.git');
+  let report;
+  try {
+    report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'copy' });
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
+  }
+  assert.match(report.notes.join('\n'), /review-helper: Git still ignores it.*info[\\/]exclude/);
+});

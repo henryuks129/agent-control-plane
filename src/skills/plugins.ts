@@ -529,5 +529,17 @@ export function disableHook(root: string, pick: string): HookResult {
     try { savePluginRecord(root, record); } catch { /* the entry keeps its marker, so --disable-hook still finds it */ }
     return { ok: false, message: `${name} was not turned off: ${SETTINGS} could not be written (${error instanceof Error ? error.message : error}).` };
   }
+  // "Off" is said only from what is on disk now: a write that seemed to go
+  // through but left an entry would leave the hook running unnoticed.
+  const after = readSettings(root);
+  const left = after.settings && isObject(after.settings.hooks)
+    ? Object.values(after.settings.hooks).some(groups => Array.isArray(groups) && groups.some(group =>
+      isObject(group) && Array.isArray(group.hooks) && group.hooks.some(marked)))
+    : !after.settings;
+  if (left) {
+    record.hooks[name] = hook;
+    try { savePluginRecord(root, record); } catch { /* the entry keeps its marker, so --disable-hook still finds it */ }
+    return { ok: false, message: `${name} may still run: ${SETTINGS} still has its entry (it starts with ": acp-hook ${name};") after writing${after.problem ? ` (${after.problem})` : ''}. Run acp import --disable-hook ${name} again, or remove it by hand.` };
+  }
   return { ok: true, message: `Turned off ${name}. It stays recorded; turn it on again with acp import --enable-hook ${name}` };
 }
