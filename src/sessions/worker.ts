@@ -14,9 +14,10 @@ import { detectDesignTask } from '../design/detect.js';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import type { CommandRunner } from '../providers/detect.js';
-import { agentById } from '../providers/registry.js';
-import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
-import { newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
+import { openProgram, type ProgramOpener } from '../providers/open.js';
+import { composePrompt, defaultTimeoutMinutes } from '../providers/run.js';
+import { conversationFor } from './adapters.js';
+import type { AgentLine } from './agents.js';
 import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
@@ -127,6 +128,8 @@ export async function gitState(session: Session, inspect: (args: string[]) => Pr
 
 export interface TurnDeps {
   run: CommandRunner;
+  /** Starts an agent that is talked to while it works. Defaults to a real program. */
+  open?: ProgramOpener;
   /**
    * Resolves true once the agent (`agent`, when known) and anything it
    * started have exited, false when that cannot be confirmed. Without it the
@@ -194,43 +197,27 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
 }
 
 async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, emit: ReturnType<typeof eventWriter>, deps: TurnDeps) {
-  const agent = agentById(session.agent)!;
-  // No conversation yet: this turn starts one. Claude Code takes an ID chosen
-  // here; it is recorded once the turn shows the conversation exists.
+  const adapter = conversationFor(session.agent);
+  // No conversation yet: this turn starts one.
   const firstTurn = !session.agentSessionId;
-  const chosenId = firstTurn ? newAgentSessionId(session.agent) : session.agentSessionId;
   const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier) : request;
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
   let reported = session.agentSessionId;
   let lastMessage = '';
   let latest = '';
-  let pending = '';
-  // A failure inside the output handler would happen outside this function's
-  // await. It is kept and thrown once the agent has ended, so the turn is
-  // marked as needing the person instead of staying "working".
-  let readFailure: { error: unknown } | undefined;
-  const read = (line: string) => {
-    for (const event of readAgentEvents(session.agent, line)) {
-      // Claude Code's ID is the one ACP chose; it is recorded only once a turn
-      // has gone through (below), even though its first event repeats it.
-      if (event.sessionId && session.agent !== 'claude' && event.sessionId !== reported && store.turnOpen(session.id, n)) {
-        reported = event.sessionId;
-        store.setAgentSessionId(session.id, event.sessionId);
-      }
-      // Claude Code reports a failure as a message and again as the turn's result: show it once.
-      if (event.kind === 'error' && event.text === `error: ${latest}`) continue;
-      if (event.text !== undefined) {
-        append(log, `${event.text}\n`);
-        emit(event.kind ?? 'message', event.text);
-        if (event.kind === 'message') {
-          latest = event.text;
-          // Claude Code's turn is several messages between tool calls; the
-          // checkpoint keeps all of them, as a summary would.
-          lastMessage = session.agent === 'claude' && lastMessage ? `${lastMessage}\n${event.text}` : event.text;
-        }
-      }
-
+  const read = (event: AgentLine) => {
+    if (event.sessionId && event.sessionId !== reported && store.turnOpen(session.id, n)) {
+      reported = event.sessionId;
+      store.setAgentSessionId(session.id, event.sessionId);
+    }
+    // Claude Code reports a failure as a message and again as the turn's result: show it once.
+    if (event.text === undefined || (event.kind === 'error' && event.text === `error: ${latest}`)) return;
+    append(log, `${event.text}\n`);
+    emit(event.kind ?? 'message', event.text);
+    if (event.kind === 'message') {
+      latest = event.text;
+      lastMessage = adapter.joinMessages && lastMessage ? `${lastMessage}\n${event.text}` : event.text;
     }
   };
 
@@ -240,47 +227,17 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (!store.turnOpen(session.id, n)) return;
 
   let agentPid: number | undefined;
-  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
+  const { exitCode, status, reason, conversationId } = await adapter.turn({
+    mode: session.mode,
     cwd: session.worktree,
+    model: session.model,
+    prompt,
+    conversationId: session.agentSessionId,
+    minutes,
+    onEvent: read,
     onSpawn: pid => { agentPid = pid; },
-    timeoutMs: minutes * 60_000,
-    input: prompt,
-    // Pieces of output do not end on line breaks, so the last part of each
-    // piece waits for the rest of its line.
-    onStdout: chunk => {
-      if (readFailure) return;
-      try {
-        const lines = (pending + chunk).split('\n');
-        pending = lines.pop()!;
-        lines.forEach(read);
-      } catch (error) {
-        readFailure = { error };
-      }
-    },
-  });
-  if (readFailure) throw readFailure.error;
-  if (pending) read(pending);
-
-  let status: Exclude<SessionStatus, 'working'> = 'done';
-  let reason: string | undefined;
-  if (result.refused) {
-    status = 'needs you';
-    reason = `${agent.name} was not started: ${result.refused}`;
-  } else if (result.missing) {
-    status = 'needs you';
-    reason = `${agent.name} is not installed. To install it, run: ${agent.install}`;
-  } else if (result.timedOut) {
-    status = 'needs you';
-    reason = `${agent.name} ran out of time after ${minutes} minutes. Its work so far is kept in the worktree`;
-  } else if (result.code !== 0) {
-    status = 'needs you';
-    reason = SIGN_IN_REFUSED.test(`${result.stdout}\n${result.stderr}`)
-      ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
-      : `${agent.name} exited with code ${result.code}`;
-  }
-  // Claude Code's conversation exists once a turn has gone through.
-  if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
-  const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : session.agentSessionId) : reported;
+  }, { run: deps.run, open: deps.open ?? openProgram });
+  if (conversationId) read({ sessionId: conversationId });
 
   const goal = earlier[0] ?? request;
   // Measured once the agent is confirmed gone; until then, unmeasured.
@@ -289,7 +246,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     name: session.name,
     agent: session.agent,
     model: session.model,
-    agentSessionId,
+    agentSessionId: reported,
     turn: n,
     status,
     goal,
@@ -309,7 +266,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // worktree. The result is kept meanwhile. If exit cannot be confirmed the
   // session stays working, and the next check (acp sessions, acp follow)
   // records the kept result once the worker and everything it started are gone.
-  if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  if (deps.settle) store.holdResult(session.id, n, { exitCode, status, reason, checkpoint });
   if (!(await settled(deps, agentPid))) {
     append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
     return;
@@ -318,7 +275,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // Asked to stop while the agent was finishing: finishTurn ends the turn as
   // stopped. If the stop already ended it, finishTurn changes nothing.
   const measured = { ...checkpoint, ...(await gitState(session)) };
-  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured });
+  const ended = store.finishTurn(session.id, n, { exitCode, status, reason, checkpoint: measured });
   if (ended) {
     append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
     emit('status', ended.reason ?? ended.status, ended.status);

@@ -2,7 +2,8 @@
 
 ACP uses the coding agents already on your computer: Claude Code, Codex,
 OpenCode, Antigravity CLI, Gemini CLI, Qwen Code, Amp, Kiro CLI, GitHub
-Copilot CLI, Cline CLI, Goose, Pi, Aider and Grok Build (formerly Cursor CLI). You sign in to each one in its maker's own tool. If a tool is
+Copilot CLI, Cline CLI, Goose, Pi, Aider, Grok Build (formerly Cursor CLI),
+Kilo Code, Kimi Code and Mistral Vibe. You sign in to each one in its maker's own tool. If a tool is
 already signed in, ACP uses that sign-in; there is no second one. ACP never asks for
 a password, never reads a token, and never signs in for you. The reasons are
 in ADR-0007 §4.
@@ -73,6 +74,9 @@ is not installed, it shows the maker's install command and installs nothing.
 | Pi | `pi`; type `/login`, then quit it |
 | Aider | nothing: set your provider's API key, such as `OPENAI_API_KEY` |
 | Grok Build | `grok login` |
+| Kilo Code | `kilo auth login` |
+| Kimi Code | `kimi login` |
+| Mistral Vibe | `vibe`; sign in, then quit it |
 
 ## Run a request
 
@@ -103,6 +107,9 @@ Every run:
 
 ## How each agent is limited
 
+This table is for single runs (`acp run`). For threads, see
+[Agents in sessions](#agents-in-sessions).
+
 | Agent | Ask | Edit |
 |---|---|---|
 | Claude Code | `plan` permission mode | `acceptEdits`: file edits allowed, shell commands refused |
@@ -118,19 +125,22 @@ Every run:
 | Goose | not offered: its mode is set in its own settings, not per run | `goose run -i -` in the mode you set |
 | Pi | only its `read,grep,find,ls` tools | its default tools |
 | Aider | `--chat-mode ask` | its default code mode, with `--no-auto-commits` |
-| Grok Build | not started yet (see below) | not started yet |
+| Grok Build | sessions only (see below) | sessions only |
+| Kilo Code | its `ask` agent | its `code` agent with `--auto` |
+| Kimi Code | not offered: its print mode cannot be combined with plan mode | print mode (`--prompt`), which runs its tools without asking |
+| Mistral Vibe | only its `read_file` and `grep` tools | `--approval-policy accept-edits`: anything else needing approval is denied |
 
 An agent with no read-only mode runs only with `--edit`. ACP starts every run
 in its own worktree and merges nothing without you, but it only chooses the
 folder the agent starts in. Of the edit modes above, only Codex's sandbox limits
 where the agent writes, and it still allows `$TMPDIR`, `/tmp` and any writable
 roots set in your Codex settings. Agents that may run shell commands with `--edit`,
-such as Amp, Kiro CLI, Cline CLI, OpenCode with `--auto`, Pi and Goose, can
+such as Amp, Kiro CLI, Cline CLI, OpenCode and Kilo Code with `--auto`, Kimi Code, Pi and Goose, can
 reach files outside it. Run them only on projects where you accept that.
 
-Grok Build's documentation shows the request only as a command-line
-argument. ACP never puts a request there, so it finds Grok Build and opens its
-sign-in, but does not start it until it is confirmed to read standard input.
+A single Grok Build run does not read its request from standard input, and ACP
+never puts a request on the command line. `acp run` therefore does not start
+it yet; sessions do.
 
 These limits are enforced by each tool, not by ACP.
 
@@ -172,9 +182,66 @@ so ACP writes it to a file only you can read, outside the project, and
 removes it when the run ends. Pi gets a fixed sentence as its prompt and
 the request on standard input, which Pi puts before that sentence.
 
-Sessions (`acp new`) work with Claude Code, Codex and OpenCode, whose
-conversations ACP can follow from one turn to the next. Use `acp run` for
-the other agents.
+## Agents in sessions
+
+A session (`acp new`, or a thread in the app) returns to the same conversation
+on every turn. It works with the agents below. Use `acp run` for the others.
+
+| Agent | Started as | Ask | Edit | Tried with the real agent |
+|---|---|---|---|---|
+| Claude Code | `claude -p` | `plan` | `acceptEdits` | yes |
+| Codex | `codex exec` | `read-only` sandbox | `workspace-write` sandbox | yes |
+| OpenCode | `opencode acp` | `plan` | `build` | yes |
+| Gemini CLI | `gemini --acp` | `plan` | `autoEdit` | not yet |
+| Qwen Code | `qwen --acp` | not offered | `acceptEdits` | not yet |
+| GitHub Copilot CLI | `copilot --acp --stdio` | not offered | the mode it starts in | not yet |
+| Cline CLI | `cline --acp` | `plan` | `act` | not yet |
+| Goose | `goose acp` | not offered | `approve` | not yet |
+| Grok Build | `grok agent stdio` | not offered | the mode it starts in | not yet |
+| Kilo Code | `kilo acp` | `ask` | `code` | yes |
+| Kimi Code | `kimi acp` | `plan` | `default` | not yet |
+| Mistral Vibe | `vibe-acp` | not offered | `accept-edits` | not yet |
+
+"Not yet" means acp follows the maker's documentation and is tested with a
+stand-in, but has never finished a turn with the real agent.
+
+Except for Claude Code and Codex, ACP talks to these agents through the Agent
+Client Protocol, an open standard for driving coding agents. It selects the
+mode in the table before sending the request, and sends nothing if that does
+not take effect.
+
+### When an agent asks before using a tool
+
+Nobody is there to answer while a turn runs, so ACP does, and records the
+question and its answer in the thread:
+
+| The agent asks to | ACP's answer |
+|---|---|
+| read or search files in the worktree | allowed, except `.env` files |
+| change files in the worktree | allowed with `--edit`, except Git's own data, hook folders such as `.husky`, and agents' settings such as `.claude` or `opencode.json` |
+| do anything outside the worktree, also through a link | refused |
+| run a command | refused, and the thread says it was not run |
+| do something it does not describe | refused |
+
+**This limits only an agent that asks.** One that acts without asking is not
+stopped by it.
+
+What that means for OpenCode with its default settings, tried with 1.19.6:
+
+- **Runs without asking:** commands in the worktree, such as `npm test`,
+  `node` and `git status`. Some commands that only list files outside it, such
+  as `ls`, also run without asking.
+- **Now refused:** commands such as `cat` or `touch` on a path outside the
+  worktree, writing a file outside it, and reading `.env`. Sessions allowed
+  these before, because OpenCode was started with `--auto`.
+
+**Kilo Code asks before most commands, so in a thread it cannot run tests**
+with its default settings: `npm test` was refused when tried with 7.4.5.
+Commands that only read, and some such as `mkdir`, `cp` and `tsc`, run without
+asking.
+
+If an agent asks before a command you want it to run, allow that command in the
+agent's own settings.
 
 ## Not built yet
 

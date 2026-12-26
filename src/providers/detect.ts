@@ -69,7 +69,7 @@ export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ co
  * leaves the agent it started running and using the plan, so the whole
  * process tree is ended instead.
  */
-function stopTree(child: ChildProcess): void {
+export function stopTree(child: ChildProcess): void {
   if (process.platform === 'win32' && child.pid !== undefined) {
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => child.kill());
   } else {

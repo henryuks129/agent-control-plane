@@ -171,6 +171,9 @@ test('agents carry readiness, models and reported usage, and unknown stays unkno
     const gemini = agents.find(agent => agent.id === 'gemini')!;
     assert.equal(gemini.readiness, 'not-installed');
     assert.equal(gemini.canStartThreads, false);
+    assert.deepEqual([codex, gemini, agents.find(agent => agent.id === 'qwen')!, agents.find(agent => agent.id === 'amp')!].map(agent => [agent.id, agent.threadModes, agent.notYetTried]), [
+      ['codex', ['ask', 'edit'], false], ['gemini', ['ask', 'edit'], true], ['qwen', ['edit'], true], ['amp', [], false],
+    ]);
     assert.ok(gemini.install.length > 0);
   });
 });

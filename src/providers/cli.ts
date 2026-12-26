@@ -4,6 +4,7 @@
 import { agentStatus, connectHint, listAgents, type AgentStatus, type CommandRunner, type InteractiveRunner } from './detect.js';
 import { renderFindings } from '../design/check.js';
 import { runAgent } from './run.js';
+import { notYetTried } from '../sessions/adapters.js';
 import { AGENTS, agentById, signInCommand, type AgentDefinition, type AgentId } from './registry.js';
 import { estimateSize, type SizeClass, type SizeEstimate } from '../routing/size.js';
 import { loadRouting } from '../routing/tiers.js';
@@ -56,8 +57,9 @@ function describe(agent: AgentDefinition, status: AgentStatus): string[] {
   }
   if (status.next) lines.push(label('To fix', status.next));
   else if (status.signedIn === null) lines.push(label('To fix', `nothing known; if a run says it is not signed in, ${connectHint(agent)}`));
-  if (agent.cannotRun) lines.push(label('Note', `acp cannot start it yet: ${agent.cannotRun}`));
+  if (agent.cannotRun) lines.push(label('Note', `acp run cannot start it yet: ${agent.cannotRun}`));
   else if (!agent.readOnly) lines.push(label('Note', 'it has no read-only mode, so it runs only with --edit'));
+  if (notYetTried(agent.id)) lines.push(label('Sessions', 'not yet tried by acp with the real agent'));
   return lines;
 }
 

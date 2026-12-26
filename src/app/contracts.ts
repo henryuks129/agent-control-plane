@@ -81,6 +81,10 @@ export interface AgentInfo {
   models: Array<{ id: string; free: boolean }> | null;
   /** True when threads can run on this agent from the app today. */
   canStartThreads: boolean;
+  /** What a thread may let this agent do. "ask" is missing when it has no read-only mode in a thread. */
+  threadModes: Array<'ask' | 'edit'>;
+  /** True when acp has never finished a turn in a thread with the real agent. */
+  notYetTried: boolean;
   /** What the person should do next, as text, when something is missing. */
   next: string | null;
   install: string;
