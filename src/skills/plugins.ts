@@ -380,7 +380,11 @@ function readSettings(root: string): { settings?: Record<string, unknown>; probl
   if (!fs.existsSync(file)) return { settings: {} };
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return isObject(data) ? { settings: data } : { problem: `${SETTINGS} is not a JSON object` };
+    if (!isObject(data)) return { problem: `${SETTINGS} is not a JSON object` };
+    // Hooks in a shape Claude Code does not read are still the person's
+    // text: writing over them would lose it without a word.
+    if (data.hooks !== undefined && !isObject(data.hooks)) return { problem: `"hooks" in ${SETTINGS} is not an object of events. Fix it by hand first` };
+    return { settings: data };
   } catch (error) {
     // Rewriting a file ACP cannot read would lose what the person put there.
     return { problem: `${SETTINGS} could not be read (${error instanceof Error ? error.message : error})` };
@@ -443,6 +447,9 @@ export function enableHook(root: string, pick: string): HookResult {
   // even when two hooks run the same command.
   const command = `: acp-hook ${name}; CLAUDE_PLUGIN_ROOT=${shellQuote(hook.pluginRoot)}; export CLAUDE_PLUGIN_ROOT; ${hook.command}`;
   const hooks = isObject(settings.hooks) ? settings.hooks : {};
+  if (hooks[hook.event] !== undefined && !Array.isArray(hooks[hook.event])) {
+    return { ok: false, message: `${name} was not turned on: "hooks"."${hook.event}" in ${SETTINGS} is not a list of groups. Fix it by hand first.` };
+  }
   // An entry of this hook's left by an interrupted change or a lost record,
   // under a matcher or with a command the plugin no longer has, goes: once
   // on, the hook runs only as it is now.

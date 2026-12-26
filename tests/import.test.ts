@@ -2492,7 +2492,7 @@ const ownSettings = () => ({
   theme: 'dark',
   hooks: {
     Stop: [{ hooks: [{ type: 'prompt', prompt: 'Finished?' }] }, { matcher: 'none', hooks: [] }],
-    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'prompt', prompt: 'Safe?' }], note: 'mine' }],
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'prompt', prompt: 'Safe?' }], note: 'mine' }, { matcher: 'Later', hooks: [] }],
     Notification: [],
   },
 });
@@ -2532,6 +2532,39 @@ test("turning a hook on again over an old entry leaves the person's own settings
   const own = ownSettings();
   assert.deepEqual(after.hooks.Stop, own.hooks.Stop);
   assert.deepEqual(after.hooks.Notification, []);
-  assert.deepEqual(after.hooks.PreToolUse.slice(0, 1), own.hooks.PreToolUse);
+  assert.deepEqual(after.hooks.PreToolUse.slice(0, own.hooks.PreToolUse.length), own.hooks.PreToolUse);
   assert.equal(acpHookEntries(root).length, 1);
+});
+
+// ---- Risk review of 809a967 ----
+
+for (const [shape, hooks] of [
+  ['"hooks" is a list', [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo mine' }] }]],
+  ['its event is not a list', { PreToolUse: { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo mine' }] } }],
+] as const) {
+  test(`a hook is not turned on when ${shape} in the settings, and the file is left as it was`, () => {
+    const { home, root } = fixture();
+    importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+    const file = path.join(root, '.claude/settings.local.json');
+    const text = JSON.stringify({ hooks }, null, 2);
+    write(file, text);
+    const on = enableHook(root, 'helper-PreToolUse-1');
+    assert.equal(on.ok, false, on.message);
+    assert.match(on.message, /hooks/);
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, false);
+  });
+}
+
+test('a hook recorded as on is not turned off by writing over "hooks" that is not an object', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  const file = path.join(root, '.claude/settings.local.json');
+  const text = JSON.stringify({ hooks: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo mine' }] }] }, null, 2);
+  write(file, text);
+  const off = disableHook(root, 'helper-PreToolUse-1');
+  assert.equal(off.ok, false, off.message);
+  assert.match(off.message, /"hooks"/);
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
 });
