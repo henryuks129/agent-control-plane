@@ -125,6 +125,11 @@ test('people who already run acp can open it from the page, and learn what to do
   assert.ok(linksInPlace().some(link => link.href === LOCAL && !link.around.includes('released') && !link.around.includes('unreleased')));
   assert.match(text, /Open acp on this computer/);
   assert.match(text, /acp start/);
+  // Where acp cannot tell whose browser it is, `acp open` starts one with a single-use code.
+  assert.match(text, /acp open/);
+  assert.match(text, /docker compose exec acp acp open/);
+  // A browser never needs the API's token, so the page must not send people to look for it.
+  assert.doesNotMatch(text, /api-token|access token/i);
 });
 
 /** What download.js works out for a browser, without a page. */

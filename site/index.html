@@ -281,7 +281,8 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 <span style="color: #6B6B74;">$</span> cd agent-control-plane
 <span style="color: #6B6B74;">$</span> docker compose up -d</pre>
 <p style="margin: 40px 0 0;"><a class="btn-ghost" href="http://127.0.0.1:4317">Open acp on this computer</a></p>
-<p class="note">For the computer acp already runs on, at <span class="mono">127.0.0.1:4317</span>. <strong>Page does not load?</strong> Then acp is not running there. Start it with <span class="mono">docker compose up -d</span>, or <span class="mono">acp start</span> in your project folder if you installed the command, and try again. If it asks for an access token, copy it from <span class="mono">.data/api-token</span> in that project, or with Docker run <span class="mono">docker compose exec acp cat /var/lib/acp/api-token</span>.</p>
+<p class="note">For the computer acp already runs on, at <span class="mono">127.0.0.1:4317</span>. <strong>Page does not load?</strong> Then acp is not running there. Run <span class="mono">acp start</span> in your project folder and try again. If the page asks you to, run <span class="mono">acp open</span> there: it opens your browser for you.</p>
+<p class="note"><strong>Using Docker?</strong> Start it with <span class="mono">docker compose up -d</span>, run <span class="mono">docker compose exec acp acp open</span>, and open the address it prints.</p>
 <p class="note released">The desktop app has its own window and does not use this address.</p>
 </section>
 </main>
