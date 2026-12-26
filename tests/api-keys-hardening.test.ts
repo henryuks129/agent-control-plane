@@ -385,3 +385,18 @@ test('acp keys add tests the key it was given, and keeps the list only while tha
   assert.equal(fs.existsSync(path.join(dataDir, 'api-models.json')), false, 'a list from a key no longer saved is not kept');
   assert.equal(result.exitCode, 0, result.output);
 });
+
+test('an agent run without an API-key model gets no provider key copied from .env', async () => {
+  const { agentEnv } = await import('../src/providers/detect.js');
+  copiedFromDotEnv.add('MOONSHOT_API_KEY');
+  copiedFromDotEnv.add('CLOUDFLARE_ACCOUNT_ID');
+  copiedFromDotEnv.add('ACP_UI_PORT');
+  try {
+    const env = agentEnv({ MOONSHOT_API_KEY: KEY, CLOUDFLARE_ACCOUNT_ID: 'acct-1234', ACP_UI_PORT: '4000', XAI_API_KEY: KEY, PATH: '/bin' });
+    assert.equal(env.MOONSHOT_API_KEY, undefined, 'a key acp read from .env is not handed to every agent');
+    assert.equal(env.CLOUDFLARE_ACCOUNT_ID, undefined);
+    assert.equal(env.XAI_API_KEY, KEY, 'the shell\'s own key is the person\'s to pass on');
+    assert.equal(env.ACP_UI_PORT, '4000', 'other .env settings are left alone');
+    assert.equal(env.PATH, '/bin');
+  } finally { for (const name of ['MOONSHOT_API_KEY', 'CLOUDFLARE_ACCOUNT_ID', 'ACP_UI_PORT']) copiedFromDotEnv.delete(name); }
+});
