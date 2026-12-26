@@ -22,7 +22,7 @@ export const WORDS: readonly Word[] = [
   { word: 'run', name: 'agents:run', hint: '[agent] [--edit] [--files a,b] [--model name] [--size S|M|L] [--why] [--timeout minutes] "<request>"', about: 'Run a request in its own worktree, on a model sized to it' },
   { word: 'agents', name: 'agents:list', hint: '', about: 'Each agent: installed, signed in, models, what to fix' },
   { word: 'connect', name: 'agents:connect', hint: '<agent> [--again]', about: "Open an agent's own sign-in, then check it again" },
-  { word: 'keys', name: 'keys:list', hint: '[add|remove|test|allow|deny] [<service>]', about: 'API keys for model services: list, add, remove, test; allow or deny a project routing to them' },
+  { word: 'keys', name: 'keys:list', hint: '[add|remove|test|allow|deny] [<service>]', about: 'API keys for model services, and which projects may use them' },
   { word: 'models', name: 'models:list', hint: '[<service>] [--refresh]', about: 'The models each saved API key can use' },
   { word: 'usage', name: 'usage:show', hint: '[--json] [--cached] [--statusline]', about: 'How much of each agent\'s plan is used and left' },
   { word: 'runs', name: 'runs:list', hint: '', about: 'Agent runs still on this computer and what each holds' },
