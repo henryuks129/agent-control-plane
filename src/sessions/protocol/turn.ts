@@ -147,6 +147,12 @@ class Updates {
   }
 }
 
+/** What kind of error the agent reported. Its own words can hold a key or part of the request, and the reason is kept, so they are not passed on. */
+function errorReason(name: string, error: AgentError): string {
+  if (/rate.?limit|usage limit|quota|too many requests|\b429\b/i.test(error.message)) return `${name} reached a usage limit. Try again later, or choose another model`;
+  return `${name} reported an error (code ${Number(error.code)}). Try again, or choose another model. ${name} itself may say more`;
+}
+
 interface Setting { id?: string; current: unknown; values: string[] }
 
 /** A setting the conversation offers. Newer agents list options; older ones have a field of their own. */
@@ -182,8 +188,13 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
   let reported = false;
   // Kept for the end of the turn: a listener must not throw inside the output handler.
   let interrupt: (error: Error) => void = () => {};
-  const interrupted = new Promise<never>((_, reject) => { interrupt = reject; });
+  const interrupted = new Promise<never>((_, reject) => { interrupt = error => { stop(); reject(error); }; });
   interrupted.catch(() => {});
+  // From the moment the turn is being ended, nothing more is approved, however
+  // long the agent then takes to stop. A question still open is answered too.
+  let stopping = false;
+  let stop = () => {};
+  const stopped = new Promise<Decision>(resolve => { stop = () => { stopping = true; resolve({ allow: false, reason: 'the turn was being stopped' }); }; });
 
   const updates = new Updates(turn.cwd, event => {
     try { turn.onEvent(event); } catch (error) { interrupt(error as Error); }
@@ -214,7 +225,11 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
       takenUp();
       const call = updates.merge(params.toolCall ?? {});
       try {
-        let decision = await (turn.decide ?? decideByMode)(approvalRequest(turn.mode, turn.cwd, call));
+        let decision = stopping ? await stopped : await Promise.race([(turn.decide ?? decideByMode)(approvalRequest(turn.mode, turn.cwd, call)), stopped]);
+        if (stopping) {
+          updates.decided(call, await stopped);
+          return permissionAnswer(undefined);
+        }
         const option = onceOption(decision.allow, params.options);
         if (decision.allow && option === undefined) decision = { allow: false, reason: 'the agent gave no way to allow it only this once' };
         updates.decided(call, decision);
@@ -295,6 +310,7 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
     try {
       return await within(Promise.race([request, interrupted]), Math.max(0, turn.timeoutMs - (Date.now() - startedAt)), () => new TimedOut());
     } catch (error) {
+      stop();
       // Given a moment to stop cleanly, so it can keep what it has done so far.
       if (error instanceof TimedOut || error instanceof TurnFailure) {
         connection.notify('session/cancel', { sessionId });
@@ -306,11 +322,12 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
   } catch (error) {
     if (missing) return { status: 'missing' };
     if (error instanceof TimedOut) return { status: 'timed-out' };
-    if (error instanceof AgentError) return error.code === SIGN_IN_NEEDED ? { status: 'signed-out' } : { status: 'failed', reason: `${turn.name} reported an error: ${error.message.replace(/\s+/g, ' ').trim().slice(0, 300)}` };
+    if (error instanceof AgentError) return error.code === SIGN_IN_NEEDED ? { status: 'signed-out' } : { status: 'failed', reason: errorReason(turn.name, error) };
     if (error instanceof TurnFailure) return { status: 'failed', reason: error.message };
     if (error instanceof ConnectionError) return { status: 'failed', reason: `${turn.name} failed: ${error.message}` };
     throw error;
   } finally {
+    stop();
     updates.flush();
     // Asked to finish, then to stop, then forced. The worker checks afterwards
     // that nothing the agent started is left.

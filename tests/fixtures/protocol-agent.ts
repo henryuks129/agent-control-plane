@@ -18,6 +18,7 @@ let mode = 'build';
 let model = 'free/one';
 let cwd = '';
 let nextId = 100;
+let cancelled = () => {};
 const waiting = new Map<number, (message: any) => void>();
 const ask = (method: string, params: object) => new Promise<any>(resolve => { const id = nextId++; waiting.set(id, resolve); send({ id, method, params }); });
 
@@ -67,11 +68,17 @@ async function prompt(id: number, sessionId: string, text: string) {
     case 'flood': for (let i = 0; i < 5000; i++) process.stdout.write('noise\n'); return;
     case 'huge': process.stdout.write('x'.repeat(3_000_000)); return;
     case 'hang': say(sessionId, 'thinking'); return;
+    case 'asks-when-cancelled': case 'asks-then-hangs':
+      say(sessionId, 'thinking');
+      cancelled = () => void permission({ toolCallId: 'late', kind: 'read', locations: [{ path: `${cwd}/README.md` }] });
+      if (scenario === 'asks-then-hangs') await permission({ toolCallId: 'early', kind: 'read', locations: [{ path: `${cwd}/README.md` }] });
+      return;
     case 'stubborn': process.on('SIGTERM', () => {}); say(sessionId, 'thinking'); return;
     case 'leaves-mode': update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'build' }); return;
     case 'empty': update(sessionId, { sessionUpdate: 'usage_update', used: 0, size: 1000 }); update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hm' } }); return finish();
     case 'refusal': return finish('refusal');
-    case 'rate-limited': return send({ id, error: { code: -32603, message: 'rate limited\nsecond line' } });
+    case 'rate-limited': return send({ id, error: { code: -32603, message: 'rate limited\nfor key SECRET' } });
+    case 'broken-model': return send({ id, error: { code: -32603, message: 'Bad request with key SECRET' } });
     case 'client-files': { const answer = await ask('fs/read_text_file', { sessionId, path: '/etc/hosts' }); save(state => state.log.push({ files: answer.error?.code })); } say(sessionId, 'ok'); return finish();
     default: {
       update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'private thought' } });
@@ -115,6 +122,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     return reply({ configOptions: options() });
   }
   if (method === 'session/prompt') { void prompt(id!, params.sessionId, params.prompt[0].text); return; }
-  if (method === 'session/cancel') save(state => state.log.push({ cancelled: true }));
+  if (method === 'session/cancel') { save(state => state.log.push({ cancelled: true })); cancelled(); }
 }).on('close', () => { if (scenario !== 'stubborn') process.exit(0); });
 if (scenario === 'stubborn') setInterval(() => {}, 1000);

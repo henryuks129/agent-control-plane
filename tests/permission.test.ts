@@ -44,6 +44,25 @@ test('links are followed, whether or not what they point at exists yet', { skip:
   assert.equal(insideWorktree(root, 'fine'), 'README.md');
 });
 
+test('a `..` after a link is judged both ways an agent could read it', { skip: process.platform === 'win32' }, () => {
+  const { root, outside } = worktree();
+  fs.mkdirSync(path.join(outside, 'nested'));
+  fs.symlinkSync(path.join(outside, 'nested'), path.join(root, 'link'));
+  // The system follows the link first, so this is elsewhere/x.txt. An agent that tidies the path first writes work/x.txt.
+  for (const name of ['link/../x.txt', `${root}/link/../x.txt`, './src/../link/../x.txt']) {
+    assert.deepEqual(decide(root, edit(name)), { allow: false, reason: 'it reaches outside this thread\'s worktree' }, name);
+    assert.equal(insideWorktree(root, name), undefined, name);
+  }
+  // The other way round: inside once the link is followed, outside once tidied.
+  fs.mkdirSync(path.join(root, 'src/deep/er'), { recursive: true });
+  fs.symlinkSync('src/deep/er', path.join(root, 'down'));
+  assert.equal(decide(root, edit('down/../../x.txt')).allow, false);
+  fs.mkdirSync(path.join(root, '.husky/inner'));
+  fs.symlinkSync('.husky/inner', path.join(root, 'plain'));
+  assert.match(decide(root, edit('plain/../pre-commit')).reason!, /can decide what runs/);
+  for (const name of ['src/../README.md', 'down/../new.ts', 'new/../new.ts']) assert.equal(decide(root, edit(name)).allow, true, name);
+});
+
 test('Git data, hooks and agent settings are never changed on an approval', () => {
   const { root } = worktree();
   for (const name of ['.git', '.git/hooks/pre-commit', '.GIT/config', 'vendor/lib/.git/config']) assert.match(decide(root, edit(name)).reason!, /Git's own data/, name);

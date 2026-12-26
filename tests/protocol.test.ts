@@ -142,6 +142,23 @@ test('ask stops the turn when the agent leaves the read-only mode', async () => 
   assert.ok(log().some(entry => entry.cancelled));
 });
 
+test('nothing is approved once the turn is being stopped', async () => {
+  const late = setup('asks-when-cancelled');
+  const { outcome, text } = await late.run({ timeoutMs: 3000 }, { cancelMs: 1000 });
+  assert.equal(outcome.status, 'timed-out');
+  assert.deepEqual(late.log().filter(entry => entry.permission).map(entry => entry.permission), [{ outcome: 'cancelled' }]);
+  assert.ok(text.includes('Refused: [Read] README.md. It was not done, because the turn was being stopped.'));
+
+  // Still waiting for an answer when time runs out: it is not left open, and a late yes counts for nothing.
+  const waiting = setup('asks-then-hangs');
+  let answer!: (decision: { allow: boolean }) => void;
+  const result = await waiting.run({ timeoutMs: 3000, decide: () => new Promise(resolve => { answer = resolve; }) }, { cancelMs: 1000 });
+  answer({ allow: true });
+  assert.equal(result.outcome.status, 'timed-out');
+  assert.deepEqual(waiting.log().filter(entry => entry.permission).map(entry => entry.permission), [{ outcome: 'cancelled' }, { outcome: 'cancelled' }]);
+  assert.ok(!result.text.some(line => line.startsWith('[allowed]')));
+});
+
 test('the chosen model is set before the request, and an unknown one is refused', async () => {
   const { run, log } = setup('normal');
   assert.equal((await run({ model: 'free/two' })).outcome.status, 'done');
@@ -184,7 +201,9 @@ test('missing, signed out, another protocol version, a refusal and an error each
   assert.match((await setup('version-2').run()).outcome.reason!, /version 2/);
   assert.match((await setup('refusal').run()).outcome.reason!, /declined/);
   const limited = await setup('rate-limited').run();
-  assert.equal(limited.outcome.reason, 'Fake reported an error: rate limited second line');
+  // The agent's own words can hold a key, and the reason is kept: only what kind of error it was is passed on.
+  assert.equal(limited.outcome.reason, 'Fake reached a usage limit. Try again later, or choose another model');
+  assert.equal((await setup('broken-model').run()).outcome.reason, 'Fake reported an error (code -32603). Try again, or choose another model. Fake itself may say more');
   assert.equal(limited.id, undefined, 'a request the agent never took up starts afresh next time');
 });
 

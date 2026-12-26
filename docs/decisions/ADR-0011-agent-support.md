@@ -132,7 +132,8 @@ it were the old one.
   claims: a command inside an "edit" is a command. One that names no path, or
   is of a kind acp does not know, is refused.
 - "Inside the worktree" means the real path, with links followed even when what
-  they point at does not exist yet. Git's own data, hook folders, agents'
+  they point at does not exist yet. A `..` after a link is read both ways an
+  agent could, and both must be inside. Git's own data, hook folders, agents'
   settings files, and reading `.env` files are refused inside it as well.
 - Every request goes to one decision function, `Decide` in
   `src/sessions/protocol/permission.ts`. Its default answers from these rules,
@@ -140,6 +141,8 @@ it were the old one.
   modes and answering in the app replace that function and nothing else.
 - Each question and answer is recorded in the thread, without a command's
   arguments. A refused command says that it was not run.
+- Once a turn is being stopped, nothing more is approved, however long the
+  agent takes to stop.
 
 ### 4. Nothing an agent sends is trusted
 
@@ -148,7 +151,8 @@ stored. An agent that exits, stalls past the turn's limit or floods its output
 ends the turn as `needs you`, with the reason. So does a turn that ends
 normally with nothing said or done: some agents hide a failed model that way.
 Requests go only through standard input. Only a tool's kind and a path inside the worktree reach the
-event log: titles, commands and arguments can carry secrets.
+event log: titles, commands and arguments can carry secrets. So can an
+agent's error messages: the thread says only what kind of error it was.
 
 ### 5. "Not yet tried"
 
