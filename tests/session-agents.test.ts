@@ -67,7 +67,7 @@ describe('agents in sessions', { concurrency: 4 }, () => {
   });
 
   test('agents nobody has finished a real turn with here are marked', () => {
-    assert.deepEqual(SESSION_AGENTS.filter(id => !notYetTried(id)).sort(), ['claude', 'codex', 'opencode']);
+    assert.deepEqual(SESSION_AGENTS.filter(id => !notYetTried(id)).sort(), ['claude', 'codex', 'kilo', 'opencode']);
     assert.equal(notYetTried('amp'), false, 'it has no sessions to try');
   });
 });
