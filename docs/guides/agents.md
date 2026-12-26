@@ -230,7 +230,9 @@ acp send fix-login --queue "Now add a test for it"
 ```
 
 The next message starts when the agent finishes well. If the turn fails, you
-stop it, or acp restarts, the queue pauses and says why. Press Resume, or:
+stop it, or acp or the computer restarts, the queue pauses and says why. Stop
+cancels the message being worked on, even one that was only just starting; it
+stays in the thread. Press Resume, or:
 
 ```bash
 acp send fix-login --resume

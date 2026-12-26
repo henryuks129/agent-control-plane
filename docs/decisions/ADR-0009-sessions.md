@@ -182,12 +182,26 @@ same transaction that ends the turn, so nothing can start in between. A
 message sent while the queue is paused and the agent is idle starts at once
 and leaves the queue paused.
 
+**After a restart.** Each message records when the person last agreed to it:
+when they added it, or pressed Resume. A queue holding a message agreed to
+before the restart is paused by the first command, request or worker that
+looks at the sessions, before it can start anything. Only that time counts: a
+turn run since, or an edit, is not a Resume.
+
+**Stop.** Stop cancels the turn that is open. If that turn came from the queue
+and its worker had not yet taken it, the message is cancelled with it: it
+stays in the thread as a stopped turn, where it can be read and sent again.
+Resume carries on with the messages after it.
+
 **Never lost, never sent twice.** One transaction marks the message as
 starting and opens its turn, so of several processes trying at once only one
 succeeds. The message leaves the queue only when the turn's worker takes the
-turn over, before it starts the agent. A turn that ends without that never
-reached the agent: it is taken back and its message returns to its place,
-paused. If the worker is lost after that point ACP cannot know what the agent
+turn over, before it starts the agent. A turn that ends without that, other
+than by a Stop, never reached the agent: it is taken back and its message
+returns to its place, paused. The next turn then gets the same number, so each
+opening of a turn has an identity of its own, which its worker must show to
+take the turn: a worker left from the earlier opening can neither take the
+message nor run the words it had read. If the worker is lost after that point ACP cannot know what the agent
 read, so the turn stays in the session as needing the person and is not sent
 again.
 
@@ -198,7 +212,8 @@ wait for a slot, the one idle longest goes first.
 
 **Approval.** A turn is opened only if the session has no decision, checked
 under the same lock an approval is recorded with. So an approval and a queued
-message can never both start. Messages still queued when the thread closes
+message can never both start. An approval is also refused when a turn has
+opened since its changes were read, even one that has already ended. Messages still queued when the thread closes
 are not run; the review says so before the person decides, and their text
 stays in the thread to copy.
 
@@ -208,8 +223,17 @@ instead, `acp send <session> --resume` starts a paused queue again, and
 `acp sessions <session>` lists what waits. `acp follow` stays until the queue
 is done or paused. Editing and moving messages is done in the app.
 
-**Storage.** `session_queue` holds the messages and `session_queue_pauses`
-the reason a queue is paused.
+**Storage.** `session_queue` holds the messages, `session_queue_pauses` the
+reason a queue is paused, and `session_queue_versions` a count of its changes,
+so a page can tell which of two answers is newer. Of what was added to a
+message with +, only the checked names are kept; they are checked again when
+it starts.
+
+**Going back to an older version.** An ACP from before the queue neither shows
+nor starts queued messages; they are there again after the next upgrade. If it
+ended a turn that was opened for a queued message, the message comes back
+paused, with a note to check whether it ran. A turn it finished or stopped is
+not sent again.
 
 ## Consequences
 
