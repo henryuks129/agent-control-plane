@@ -99,20 +99,20 @@ export async function protectAcpFolders(root: string, folders: { dataDir: string
   }
 
   // The project's own .gitignore outranks info/exclude: a rule there such as
-  // `!/.*` brings the folders back. Git is asked whether each folder is really
-  // ignored; if not, a list inside acp's own folder, which outranks the
-  // project's, ignores everything in it. The project's .gitignore is not
-  // touched. If even that does not hold, acp stops.
+  // `!/.*`, or `*` then `!*/` then `!*.log`, brings acp's folders or files
+  // back. A list inside acp's own folder outranks the project's, so each
+  // folder gets one holding `*`, every time: asking Git about one probe name
+  // cannot prove that every file acp writes there is ignored. The project's
+  // .gitignore is not touched. If Git still sees the folder, acp stops.
   for (const relative of [...new Set(inside)]) {
     const shown = relative.split(path.sep).join('/');
-    if (await ignored(top, shown)) continue;
     const own = path.join(top, relative, '.gitignore');
     try {
       fs.mkdirSync(path.dirname(own), { recursive: true });
       addIgnoreLine(own, '*');
     } catch (error) {
-      throw new Error(`The project's .gitignore lets Git see acp's folder ${shown}/, and acp could not add ${own} (${error instanceof Error ? error.message : String(error)}), so acp did not start.\n`
-        + `Change the .gitignore rule that brings ${shown}/ back, or set ACP_DATA_DIR and ACP_WORKTREE_DIR to folders outside this project.`);
+      throw new Error(`acp could not add ${own} (${error instanceof Error ? error.message : String(error)}), which keeps Git from offering acp's API token, logs and worktrees as files to commit, so acp did not start.\n`
+        + 'Make that folder writable, or set ACP_DATA_DIR and ACP_WORKTREE_DIR to folders outside this project.');
     }
     if (!(await ignored(top, shown))) {
       throw new Error(`Git does not ignore acp's folder ${shown}/ even with ${own} in it, so acp did not start: Git would offer acp's API token, logs and worktrees as files to commit.\n`

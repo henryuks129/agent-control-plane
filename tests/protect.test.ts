@@ -161,13 +161,17 @@ test('a token Git already tracks is reported with what to do, without showing it
   assert.deepEqual(git(root, 'ls-files', '.data').split('\n').filter(Boolean), ['.data/api-token'], 'the index is left as it was');
 });
 
-test("a project .gitignore that brings dot folders back does not expose acp's folders, and is left as it was", async () => {
+test("a project .gitignore that brings acp's folders or files back does not expose them, and is left as it was", async () => {
   // Git reads the project's .gitignore before info/exclude, so these undo an exclude line alone.
-  for (const rules of ['*.log\n!/.*\n', '*\n!.*\n!.*/**\n', '!.data/\n!worktrees/\n']) {
+  // The last ones ignore everything and bring back folders and some file types: a probe file
+  // stays ignored there while acp's own files do not, so a probe alone cannot be trusted.
+  for (const rules of ['*.log\n!/.*\n', '*\n!.*\n!.*/**\n', '!.data/\n!worktrees/\n', '',
+    '*\n!*/\n!*.txt\n', '*\n!*/\n!*.log\n', '*\n!*/\n!api-token\n']) {
     const root = repo();
     fs.writeFileSync(path.join(root, '.gitignore'), rules);
-    git(root, 'add', '.gitignore');
-    git(root, 'commit', '-q', '-m', 'rules');
+    // -f: a list starting with * ignores the .gitignore itself.
+    git(root, 'add', '-f', '.gitignore');
+    git(root, 'commit', '-q', '--allow-empty', '-m', 'rules');
     const folders = { dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') };
     await protectAcpFolders(root, folders);
     writeAcpFiles(folders.dataDir, folders.worktreeDir);
@@ -178,5 +182,6 @@ test("a project .gitignore that brings dot folders back does not expose acp's fo
     git(root, 'reset', '-q');
     git(root, 'clean', '-fd');
     assert.ok(fs.existsSync(path.join(folders.dataDir, 'api-token')), JSON.stringify(rules));
+    assert.ok(fs.existsSync(path.join(folders.dataDir, 'sessions', 's-1', 'output.log')), JSON.stringify(rules));
   }
 });
