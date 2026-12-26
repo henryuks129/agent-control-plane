@@ -21,6 +21,7 @@ import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer } from './core/switch.js';
+import { onActivate } from './core/activate.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -43,7 +44,7 @@ if (worker !== undefined) {
   app.on('second-instance', () => {
     const window = BrowserWindow.getAllWindows()[0];
     // With no project open yet, ask for one rather than show an empty window.
-    if (!window) return void (server ? openWindow() : chooseProject());
+    if (!window) return void (onActivate({ hasWindow: false, hasServer: Boolean(server) }) === 'open-window' ? openWindow() : chooseProject());
     if (window.isMinimized()) window.restore();
     window.focus();
   });
@@ -360,5 +361,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  if (!window && server) openWindow();
+  const next = onActivate({ hasWindow: Boolean(window), hasServer: Boolean(server) });
+  if (next === 'open-window') openWindow();
+  else if (next === 'choose-project') void chooseProject();
 });

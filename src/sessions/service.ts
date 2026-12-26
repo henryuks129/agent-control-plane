@@ -125,8 +125,35 @@ export async function projectOf(root: string): Promise<string> {
   try {
     // The system's own spelling of the path, so the same folder always compares equal (on Windows Git answers with forward slashes).
     return fs.realpathSync.native((await exec('git', ['rev-parse', '--show-toplevel'], { cwd: root })).stdout.trim());
-  } catch {
+  } catch (error) {
+    if (await gitMissing(error)) throw new Error(`Git is not installed, and acp needs it to keep each thread in its own worktree. ${installGit()}`);
     throw new Error('This folder is not a Git repository, so sessions cannot have their own worktrees. Run this from your project folder.');
+  }
+}
+
+/**
+ * Whether a failed Git command failed because Git cannot run at all: not
+ * found, or (on a Mac without the command line tools) the stand-in at
+ * /usr/bin/git that only asks for them to be installed.
+ */
+async function gitMissing(error: unknown): Promise<boolean> {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+  if (/xcode-select|developer tools|invalid active developer path/i.test(String((error as { stderr?: string }).stderr ?? ''))) return true;
+  try { await exec('git', ['--version']); return false; } catch { return true; }
+}
+
+function installGit(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return 'Install it with xcode-select --install in Terminal, then open the project again.';
+  if (platform === 'win32') return 'Install it from https://git-scm.com/download/win, then open the project again.';
+  return 'Install it with your package manager (for example sudo apt install git), then open the project again.';
+}
+
+/** The commit a thread starts from; a clear next step when the repository has none yet. */
+export async function checkHasCommit(project: string): Promise<string> {
+  try {
+    return (await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: project })).stdout.trim();
+  } catch {
+    throw new Error('This repository has no commits yet, and a thread starts from one. Make a first commit (git add -A, then git commit -m "First commit"), then start the thread again.');
   }
 }
 
@@ -253,7 +280,7 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   // Time first, so ids sort by age; the random part keeps two started in the
   // same millisecond apart.
   const id = `s-${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
-  const base = (await exec('git', ['rev-parse', 'HEAD'], { cwd: project })).stdout.trim();
+  const base = await checkHasCommit(project);
   const worktree = await new GitManager(project, where.worktreeDir).ensureWorktree(`session-${id}`);
   const branch = `acp/session-${id}`;
 
