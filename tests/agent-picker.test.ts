@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { AgentInfo } from '../src/app/contracts.js';
+import { agentState, groupModels } from '../src/app/agent-state.js';
+import { localModels, openCodeConfig } from '../src/app/local-models.js';
+import type { CommandRunner } from '../src/providers/detect.js';
+import { agentById } from '../src/providers/registry.js';
+
+const agent = (change: Partial<AgentInfo>): AgentInfo => ({
+  id: 'x', name: 'Agent X', readiness: 'ready', installed: true, version: null, signedIn: true, detail: 'Signed in', models: null, canStartThreads: true,
+  threadModes: ['ask', 'edit'], notYetTried: false, next: null, install: 'npm install -g x', connectCommand: 'acp connect x', usage: { remainingPercent: null, windows: [] }, ...change,
+});
+
+// ---- Why an agent can or cannot be picked ----
+
+test('a ready agent can be picked', () => {
+  assert.deepEqual(agentState(agent({})), { usable: true, label: 'Ready' });
+});
+
+test('an agent whose sign-in cannot be checked can be picked, and says so', () => {
+  assert.deepEqual(agentState(agent({ readiness: 'unchecked', signedIn: null })), { usable: true, label: 'Sign-in not checked' });
+});
+
+test('an agent that cannot be picked gives the reason and the fix', () => {
+  assert.deepEqual(agentState(agent({ readiness: 'not-installed', installed: false, canStartThreads: false })), { usable: false, label: 'Not installed', fix: 'Install it:', command: 'npm install -g x' });
+  assert.deepEqual(agentState(agent({ readiness: 'signed-out', signedIn: false, canStartThreads: false })), { usable: false, label: 'Signed out', fix: 'Sign in from your terminal:', command: 'acp connect x' });
+  assert.deepEqual(agentState(agent({ canStartThreads: false, threadModes: [] })), { usable: false, label: 'Single runs only', fix: 'Threads do not work with this agent yet. Use it from your terminal:', command: 'acp run x' });
+  // Found, but refused, such as an unsafe path on Windows: the reason is in the detail.
+  assert.deepEqual(agentState(agent({ readiness: 'unchecked', signedIn: null, canStartThreads: false, detail: 'its path is unsafe' })), { usable: false, label: 'Cannot be started', fix: 'its path is unsafe' });
+});
+
+test('an agent with no read-only mode cannot take over a read-only thread', () => {
+  const editOnly = agent({ threadModes: ['edit'] });
+  assert.equal(agentState(editOnly, 'edit').usable, true);
+  const refused = agentState(editOnly, 'ask');
+  assert.equal(refused.usable, false);
+  assert.equal(refused.label, 'Edits only');
+  assert.match(refused.fix!, /read-only.*new thread/i);
+});
+
+// ---- Models ----
+
+test('models are grouped as local, free and the rest, and searched by any part of the name', () => {
+  const models = [{ id: 'zai/glm-5.4', free: false }, { id: 'opencode/big-pickle', free: true }, { id: 'ollama/llama3.1', free: true, local: true }];
+  assert.deepEqual(groupModels(models, '').map(group => [group.title, group.models.map(model => model.id)]), [
+    ['On this computer', ['ollama/llama3.1']], ['Free', ['opencode/big-pickle']], ['Other models', ['zai/glm-5.4']],
+  ]);
+  assert.deepEqual(groupModels(models, ' PICKLE ').map(group => group.title), ['Free']);
+  assert.deepEqual(groupModels(models, 'none'), []);
+});
+
+test('OpenCode models served on this computer are local; Ollama cloud models are neither local nor free', () => {
+  const entry = (id: string, url: string) => `${id}\n${JSON.stringify({ id, api: { url }, cost: { input: 0, output: 0 } }, null, 2)}\n`;
+  const models = agentById('opencode')!.parseModels!([
+    // OpenCode leaves the address of a provider from its settings empty.
+    entry('ollama/llama3.1:8b', ''), entry('ollama/gpt-oss:120b-cloud', ''), entry('ollama/kimi-k2:cloud', ''),
+    entry('mine/qwen', 'http://127.0.0.1:8080/v1'), entry('opencode/big-pickle', 'https://opencode.ai/v1'), entry('far/x', 'https://localhost.example.com/v1'),
+  ].join(''));
+  assert.deepEqual(models, [
+    { id: 'ollama/llama3.1:8b', free: true, local: true }, { id: 'ollama/gpt-oss:120b-cloud', free: false }, { id: 'ollama/kimi-k2:cloud', free: false },
+    { id: 'mine/qwen', free: true, local: true }, { id: 'opencode/big-pickle', free: true }, { id: 'far/x', free: true },
+  ]);
+});
+
+// ---- Ollama ----
+
+const installed: CommandRunner = async binary => ({ code: 0, stdout: `${binary} 0.33.3`, stderr: '', missing: false });
+const absent: CommandRunner = async () => ({ code: null, stdout: '', stderr: '', missing: true });
+const serving = (...names: string[]) => (async () => new Response(JSON.stringify({ models: names.map(name => ({ name })) }))) as typeof fetch;
+const down = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+
+test('Ollama is reported as missing, stopped, or running with its local models', async () => {
+  let asked = false;
+  assert.deepEqual(await localModels(absent, (async () => { asked = true; throw new Error(); }) as typeof fetch), { ollama: 'not-installed', models: [], openCodeConfig: null });
+  assert.equal(asked, false, 'nothing is asked of a program that is not there');
+  assert.deepEqual(await localModels(installed, down), { ollama: 'stopped', models: [], openCodeConfig: null });
+  const running = await localModels(installed, serving('llama3.1:8b', 'gpt-oss:120b-cloud'));
+  assert.equal(running.ollama, 'running');
+  assert.deepEqual(running.models, ['llama3.1:8b'], 'a cloud model does not run here');
+  assert.deepEqual(JSON.parse(running.openCodeConfig!), JSON.parse(openCodeConfig(['llama3.1:8b'])));
+});
+
+test('an answer that is not Ollama\'s counts as stopped', async () => {
+  for (const reply of ['nonsense', '{"models":"no"}', 'null']) {
+    assert.equal((await localModels(installed, (async () => new Response(reply)) as typeof fetch)).ollama, 'stopped', reply);
+  }
+});
+
+test('the OpenCode settings name each model and the address on this computer', () => {
+  assert.deepEqual(JSON.parse(openCodeConfig(['a:1', 'b'])), {
+    $schema: 'https://opencode.ai/config.json',
+    provider: { ollama: { npm: '@ai-sdk/openai-compatible', name: 'Ollama', options: { baseURL: 'http://localhost:11434/v1' }, models: { 'a:1': {}, b: {} } } },
+  });
+});

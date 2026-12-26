@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
+import { AgentMenu, ModelMenu, usableAgents } from './Pickers';
 import { AgentMark, Soon } from './ui';
 
 interface Props {
@@ -13,6 +14,13 @@ interface Props {
   onAgent?: (id: string) => void;
   mode?: ThreadMode;
   onMode?: (mode: ThreadMode) => void;
+  /** The mode of the thread an agent would take over. An agent without it cannot be picked. */
+  needs?: ThreadMode;
+  /** null: the agent's own default. */
+  model?: string | null;
+  onModel?: (model: string | null) => void;
+  /** False when the thread already has a model, which can be changed but not taken away. */
+  canClearModel?: boolean;
   onSend: (text: string, context?: MessageContext) => Promise<boolean>;
   working?: boolean;
   onStop?: () => void;
@@ -34,9 +42,9 @@ const loadSlash = () => {
   return entries;
 };
 
-export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
+export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = null, onModel, canClearModel = true, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
   const [text, setText] = useState(initial);
-  const [menu, setMenu] = useState<'' | 'slash' | 'at' | 'plus' | 'folder' | 'skills'>('');
+  const [menu, setMenu] = useState<'' | 'slash' | 'at' | 'plus' | 'folder' | 'skills' | 'model'>('');
   // What + added to this message. Uploads happen as soon as a file is picked.
   const [files, setFiles] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -73,12 +81,12 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const current = agents.find(candidate => candidate.id === agent);
   const query = menu === 'slash' && text.startsWith('/') ? text.slice(1).split(/\s/)[0].toLowerCase() : '';
   const slashItems = useMemo(() => (slash ?? []).filter(entry => entry.label.slice(1).toLowerCase().startsWith(query)).slice(0, 40), [slash, query]);
-  const atItems = agents;
+  const atItems = usableAgents(agents, needs);
+  const editOnly = current?.canStartThreads && !current.threadModes.includes('ask');
   const items = menu === 'slash' ? slashItems.length : menu === 'at' ? atItems.length : 0;
 
   const pickSlash = (entry: SlashEntry) => { setText(`${entry.label} `); setMenu(''); area.current?.focus(); };
   const pickAgent = (candidate: AgentInfo) => {
-    if (!candidate.canStartThreads) return;
     onAgent?.(candidate.id);
     if (text.startsWith('@')) setText(text.replace(/^@\S*\s?/, ''));
     setMenu('');
@@ -202,15 +210,10 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           </div>
         )}
         {menu === 'at' && (
-          <div className="popover" role="menu" aria-label="Choose an agent">
-            {atItems.length === 0 && <div className="empty-row">No agents found yet</div>}
-            {atItems.map((candidate, i) => (
-              <button key={candidate.id} role="menuitem" className={i === selected ? 'sel' : ''} disabled={!candidate.canStartThreads} onMouseDown={event => event.preventDefault()} onClick={() => pickAgent(candidate)}>
-                <AgentMark agent={candidate.id} name={candidate.name} size="sm" />{candidate.name}
-                <span className="k">{candidate.canStartThreads ? 'ready' : candidate.readiness === 'ready' ? 'not in threads yet' : candidate.readiness.replace('-', ' ')}</span>
-              </button>
-            ))}
-          </div>
+          <AgentMenu agents={agents} needs={needs} selected={selected} onPick={pickAgent} />
+        )}
+        {menu === 'model' && current && onModel && (
+          <ModelMenu agent={current} model={model} canClear={canClearModel} onPick={next => { onModel(next); setMenu(''); area.current?.focus(); }} onClose={() => { setMenu(''); area.current?.focus(); }} />
         )}
         {(chips.length > 0 || uploading > 0) && (
           <div className="chips">
@@ -232,9 +235,14 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           ) : current ? (
             <span className="row xs secondary" style={{ padding: '0 6px' }}><AgentMark agent={current.id} name={current.name} size="sm" /><span className="lbl">{current.name}</span></span>
           ) : null}
+          {onModel && current?.canStartThreads && (
+            <button className="quiet" aria-label={`Choose the model. Now: ${model ?? 'default'}`} aria-haspopup="dialog" aria-expanded={menu === 'model'} onClick={() => setMenu(menu === 'model' ? '' : 'model')}>
+              <span className="model-name">{model ?? 'Default model'}</span><Icon name="down" />
+            </button>
+          )}
           {onMode && mode && (
-            <button className={`quiet ${mode === 'edit' ? 'on' : ''}`} aria-pressed={mode === 'edit'} onClick={() => onMode(mode === 'edit' ? 'ask' : 'edit')}
-              title={mode === 'edit' ? 'The agent may change files in its own worktree' : 'The agent reads and answers; it cannot change files'}>
+            <button className={`quiet ${mode === 'edit' ? 'on' : ''}`} aria-pressed={mode === 'edit'} disabled={editOnly} onClick={() => onMode(mode === 'edit' ? 'ask' : 'edit')}
+              title={editOnly ? `${current!.name} has no read-only mode` : mode === 'edit' ? 'The agent may change files in its own worktree' : 'The agent reads and answers; it cannot change files'}>
               <Icon name={mode === 'edit' ? 'file' : 'lock'} /><span className="lbl">{mode === 'edit' ? 'Can edit' : 'Read only'}</span>
             </button>
           )}
@@ -246,7 +254,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
         </div>
       </div>
       <div className="hint">
-        <span>{blocked ?? (working ? 'The agent is working. Follow-ups open when it finishes.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
+        <span>{blocked ?? (onMode && editOnly ? `${current!.name} has no read-only mode. It may change files in its own worktree.` : working ? 'The agent is working. Follow-ups open when it finishes.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
         <span className="row" style={{ gap: 4 }}><Icon name="lock" className="xs" />Changes need your approval</span>
       </div>
     </div>

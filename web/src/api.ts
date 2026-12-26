@@ -61,7 +61,7 @@ export const api = {
   threads: () => call<{ threads: ThreadSummary[] }>('/threads'),
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),
   start: (request: NewThreadRequest) => post<ThreadSummary>('/threads', request),
-  send: (id: string, text: string, context?: MessageContext, agent?: string) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text, context, agent } satisfies FollowUpRequest),
+  send: (id: string, text: string, context?: MessageContext, agent?: string, model?: string) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text, context, agent, model } satisfies FollowUpRequest),
   stop: (id: string) => post<ThreadSummary>(`/threads/${enc(id)}/stop`),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),
   fullDiff: (id: string, revision: string) => call<FullDiff>(`/threads/${enc(id)}/diff?revision=${enc(revision)}`),

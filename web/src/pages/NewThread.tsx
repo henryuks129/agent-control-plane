@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import { api, type MessageContext, type ThreadMode } from '../api';
 import { Composer } from '../components/Composer';
 import { Top } from '../components/Shell';
+import { agentState } from '../../../src/app/agent-state';
+import { NotYetTried } from '../components/Pickers';
 import { AgentMark, Banner, Symbol } from '../components/ui';
 import { Icon } from '../icons';
 import { Link, navigate } from '../router';
@@ -15,6 +17,7 @@ export function NewThreadPage() {
   const ready = agents?.agents.filter(agent => agent.canStartThreads) ?? [];
   const [agent, setAgent] = useState<string | null>(() => localStorage.getItem('acp-agent'));
   const [mode, setMode] = useState<ThreadMode>(() => (localStorage.getItem('acp-mode') === 'edit' ? 'edit' : 'ask'));
+  const [model, setModel] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 1000);
@@ -26,6 +29,20 @@ export function NewThreadPage() {
     if (!agent || !ready.some(candidate => candidate.id === agent)) setAgent(ready[0]?.id ?? null);
   }, [agents]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Each agent has its own model names, so the last choice is kept for each.
+  const models = agents?.agents.find(candidate => candidate.id === agent)?.models;
+  useEffect(() => {
+    const kept = agent ? localStorage.getItem(`acp-model:${agent}`) : null;
+    setModel(kept && models && !models.some(item => item.id === kept) ? null : kept);
+  }, [agent, models]);
+  // An agent with no read-only mode is only ever asked to edit; the message box says so.
+  const threadModes = agents?.agents.find(candidate => candidate.id === agent)?.threadModes ?? [];
+  const usedMode: ThreadMode = threadModes.length && !threadModes.includes(mode) ? 'edit' : mode;
+
+  const chooseModel = (next: string | null) => {
+    setModel(next);
+    if (next) localStorage.setItem(`acp-model:${agent}`, next); else localStorage.removeItem(`acp-model:${agent}`);
+  };
   const chooseAgent = (id: string) => { setAgent(id); localStorage.setItem('acp-agent', id); };
   const chooseMode = (next: ThreadMode) => { setMode(next); localStorage.setItem('acp-mode', next); };
 
@@ -33,7 +50,7 @@ export function NewThreadPage() {
     if (!agent) return false;
     setError(null);
     try {
-      const thread = await api.start({ agent, request, mode, context });
+      const thread = await api.start({ agent, request, mode: usedMode, model: model ?? undefined, context });
       await reloadThreads();
       navigate(`/threads/${thread.id}`);
       return true;
@@ -64,7 +81,7 @@ export function NewThreadPage() {
               <div className="row" style={{ flexWrap: 'wrap' }}>{STARTERS.map(text => <button key={text} onClick={() => setDraft(text)}>{text}</button>)}</div>
             </div></div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={agent} onAgent={chooseAgent} mode={mode} onMode={chooseMode} onSend={send} blocked={blocked} initial={draft} />
+          <Composer agents={agents?.agents ?? []} agent={agent} onAgent={chooseAgent} mode={usedMode} onMode={chooseMode} model={model} onModel={chooseModel} onSend={send} blocked={blocked} initial={draft} />
         </section>
         {panelOpen && (
           <aside className="panel open" aria-label="Agents">
@@ -75,8 +92,8 @@ export function NewThreadPage() {
               {agents?.agents.filter(candidate => candidate.installed).map(candidate => (
                 <button className="worker" key={candidate.id} disabled={!candidate.canStartThreads} onClick={() => chooseAgent(candidate.id)} style={candidate.id === agent ? { background: 'transparent' } : undefined}>
                   <AgentMark agent={candidate.id} name={candidate.name} />
-                  <span className="grow"><strong>{candidate.name}</strong><span className="sub">{candidate.detail}</span></span>
-                  {candidate.id === agent ? <span className="state"><Icon name="check" />Chosen</span> : candidate.canStartThreads ? <span className="state off">Ready</span> : <span className="state wait">{candidate.readiness === 'ready' ? 'Runs only' : 'Sign in'}</span>}
+                  <span className="grow"><strong>{candidate.name}</strong><span className="sub">{candidate.detail}</span>{candidate.canStartThreads && candidate.notYetTried && <NotYetTried />}</span>
+                  {candidate.id === agent ? <span className="state"><Icon name="check" />Chosen</span> : <span className={`state ${candidate.canStartThreads ? 'off' : 'wait'}`}>{agentState(candidate).label}</span>}
                 </button>
               ))}
               {agents && agents.agents.every(candidate => !candidate.installed) && <p className="sm muted">No agents installed on this computer.</p>}

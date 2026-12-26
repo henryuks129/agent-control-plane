@@ -151,8 +151,8 @@ button.item:hover{background:var(--panel)}
 .composer{max-width:760px;margin:0 auto;border:1px solid var(--strong-line);border-radius:var(--radius-lg);padding:13px 13px 9px;background:var(--surface);position:relative}
 .composer:focus-within{border-color:var(--accent)}
 .composer textarea{width:100%;border:0;padding:0;min-height:48px;resize:none;background:transparent;outline:0;display:block;line-height:1.55}
-.composer .bar{display:flex;align-items:center;gap:4px;margin-top:8px}
-.composer .bar button{font-size:var(--text-xs);min-height:30px}
+.composer .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:8px}
+.composer .bar button{font-size:var(--text-xs);min-height:30px;white-space:nowrap}
 .composer .send{min-width:34px;padding:6px}
 .hint{max-width:760px;margin:7px auto 0;font-size:11px;color:var(--muted);display:flex;justify-content:space-between;gap:12px}
 .voice-live{display:flex;align-items:center;gap:10px;font-size:var(--text-sm)}
@@ -328,3 +328,9 @@ dialog.modal::backdrop{background:#0007}
 .modal>*,.modal .row>*{min-width:0}
 .modal input{min-width:0;width:100%}
 .popover label.opt input{min-height:0;margin:0}
+.popover.wide{width:min(360px,calc(100vw - 32px))}
+.popover input:not([type=checkbox]){width:100%;margin-bottom:4px}
+.popover .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.popover .why{padding:6px 10px;font-size:var(--text-sm);color:var(--secondary)}
+.popover .why .fix{font-size:11px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.model-name{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

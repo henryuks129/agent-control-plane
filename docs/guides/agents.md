@@ -213,6 +213,10 @@ and with `--edit` changing files, inside the session's worktree. It refuses
 commands and everything outside the worktree. What an agent does without
 asking follows that agent and your own settings for it.
 
+In the app, the message box has a menu for the agent and one for its model.
+An agent that cannot take the thread is listed with the reason and the fix.
+For an agent that does not list its models, type the model's name.
+
 ## Not built yet
 
 - Threads with several tasks, live progress in a web app, and approving

@@ -33,6 +33,8 @@ export interface Model {
   id: string;
   /** True when the tool's own price list says it costs nothing. */
   free: boolean;
+  /** True when the model runs on this computer. */
+  local?: boolean;
 }
 
 export interface AgentDefinition {
@@ -104,6 +106,19 @@ export function checkModelName(model: string): string {
   // Claude Code documents a `[1m]` suffix for its long-context models.
   if (!/^[A-Za-z0-9][\w.:/@+-]*(?:\[1m\])?$/.test(model)) throw new Error(`"${model}" is not a model name. Use letters, digits and . _ - : / @ +, starting with a letter or digit.`);
   return model;
+}
+
+/** Ollama also lists models that run on its own servers, under names such as `gpt-oss:120b-cloud`. */
+export const isOllamaCloud = (name: string) => /[:-]cloud$/.test(name);
+
+/** Programs that serve models on the computer they are installed on. */
+const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio']);
+
+function runsLocally(id: string, address: string | undefined): boolean {
+  if (isOllamaCloud(id)) return false;
+  // OpenCode leaves the address empty for a provider from its settings file.
+  if (LOCAL_PROVIDERS.has(id.split('/')[0])) return true;
+  return address !== undefined && URL.canParse(address) && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(address).hostname);
 }
 
 const withModel = (model?: string) => (model ? ['--model', checkModelName(model)] : []);
@@ -199,9 +214,13 @@ const opencode: AgentDefinition = {
     const models: Model[] = [];
     for (const match of stripColour(output).replace(/\r\n/g, '\n').matchAll(/^(\S+\/\S+)\n(\{[\s\S]*?\n\})$/gm)) {
       try {
-        const cost = (JSON.parse(match[2]) as { cost?: { input?: number; output?: number } }).cost;
-        // A model with no price listed is not assumed to be free.
-        models.push({ id: match[1], free: cost?.input === 0 && cost?.output === 0 });
+        const { cost, api } = JSON.parse(match[2]) as { cost?: { input?: number; output?: number }; api?: { url?: string } };
+        const id = match[1];
+        // A model with no price listed is not assumed to be free. OpenCode
+        // shows zero for a provider from its settings, whatever it costs, so
+        // that says nothing about a model on Ollama's servers.
+        const free = cost?.input === 0 && cost?.output === 0 && !(id.startsWith('ollama/') && isOllamaCloud(id));
+        models.push({ id, free, ...(runsLocally(id, api?.url) ? { local: true } : {}) });
       } catch {
         // One entry OpenCode printed differently must not hide the others.
       }

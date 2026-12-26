@@ -127,6 +127,7 @@ export function ThreadPage({ id }: { id: string }) {
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 1000);
   // The agent the next follow-up goes to, when the person picked another one.
   const [nextAgent, setNextAgent] = useState<string | null>(null);
+  const [nextModel, setNextModel] = useState<string | null>(null);
   // Loads can finish out of order; only the latest one is shown.
   const generation = useRef(0);
 
@@ -147,7 +148,7 @@ export function ThreadPage({ id }: { id: string }) {
   }, [id, noteOffline]);
 
   useEffect(() => {
-    setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null);
+    setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null); setNextModel(null);
     void load();
     let lastStatus = '';
     return subscribe(id, message => {
@@ -189,9 +190,9 @@ export function ThreadPage({ id }: { id: string }) {
   const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
     try {
-      const next = await api.send(id, text, context, nextAgent && nextAgent !== thread.agent ? nextAgent : undefined);
+      const next = await api.send(id, text, context, nextAgent && nextAgent !== thread.agent ? nextAgent : undefined, nextModel ?? undefined);
       setThread(current => (current ? { ...current, ...next } : current));
-      setNextAgent(null);
+      setNextAgent(null); setNextModel(null);
       void reloadThreads();
       return true;
     } catch (failure) {
@@ -200,6 +201,8 @@ export function ThreadPage({ id }: { id: string }) {
       return false;
     }
   };
+  // Another agent has its own model names, so it starts from its default.
+  const moving = nextAgent !== null && nextAgent !== thread.agent;
   const stop = async () => {
     try { setThread({ ...thread, ...(await api.stop(id)) }); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
   };
@@ -229,7 +232,7 @@ export function ThreadPage({ id }: { id: string }) {
               {sendError && <Banner tone="bad" icon="alert">{sendError}</Banner>}
             </div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={nextAgent ?? thread.agent} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={`Follow up with ${agents?.agents.find(candidate => candidate.id === (nextAgent ?? thread.agent))?.name ?? thread.agentName}…`} />
+          <Composer agents={agents?.agents ?? []} agent={nextAgent ?? thread.agent} onAgent={next => { setNextAgent(next); setNextModel(null); }} needs={thread.mode} model={nextModel ?? (moving ? null : thread.model)} onModel={setNextModel} canClearModel={moving || !thread.model} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={`Follow up with ${agents?.agents.find(candidate => candidate.id === (nextAgent ?? thread.agent))?.name ?? thread.agentName}…`} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>

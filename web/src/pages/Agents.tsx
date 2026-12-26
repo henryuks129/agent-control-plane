@@ -2,7 +2,9 @@
 // own usage readings. Sign-in happens in the person's terminal, in the
 // maker's own tool; the app hands over the command.
 import { useState } from 'react';
-import { api, type AgentInfo } from '../api';
+import { agentState, groupModels } from '../../../src/app/agent-state';
+import { api, type AgentInfo, type LocalModels } from '../api';
+import { NotYetTried } from '../components/Pickers';
 import { Page } from '../components/Shell';
 import { AgentMark, Banner, Empty, Skeleton, timeAgo } from '../components/ui';
 import { Icon } from '../icons';
@@ -30,6 +32,7 @@ function Usage({ agent }: { agent: AgentInfo }) {
 
 function Card({ agent }: { agent: AgentInfo }) {
   const [connect, setConnect] = useState<{ command: string; steps: string | null } | null>(null);
+  const state = agentState(agent);
   const [pill, label] = PILL[agent.readiness];
   const ask = async () => { try { setConnect(await api.connect(agent.id)); } catch { setConnect({ command: agent.connectCommand, steps: null }); } };
   return (
@@ -38,11 +41,12 @@ function Card({ agent }: { agent: AgentInfo }) {
         <AgentMark agent={agent.id} name={agent.name} size="lg" />
         <div className="grow"><strong style={{ fontWeight: 600 }}>{agent.name}</strong>
           <div className="xs muted">{agent.installed ? <>{agent.detail}{agent.version && <> · <span className="mono">{agent.version}</span></>}</> : 'Not on this computer'}</div></div>
+        {agent.notYetTried && <NotYetTried />}
         <span className={`pill ${pill}`}>{label}</span>
         {agent.installed && agent.readiness !== 'ready' && <button className="quiet" style={{ fontSize: 12 }} onClick={() => void ask()}>Connect</button>}
       </div>
-      {agent.installed && agent.readiness === 'ready' && !agent.canStartThreads && <p className="xs muted" style={{ margin: '8px 0 0' }}>Ready for single runs (<span className="mono">acp run {agent.id}</span>). Threads do not work with this agent yet.</p>}
-      {!agent.installed && <p className="xs muted" style={{ margin: '8px 0 0' }}>Install with <code className="cmd">{agent.install}</code></p>}
+      {!state.usable && !connect && <p className="xs muted" style={{ margin: '8px 0 0' }}>{state.fix} {state.command && <code className="cmd">{state.command}</code>}</p>}
+      {state.usable && !agent.threadModes.includes('ask') && <p className="xs muted" style={{ margin: '8px 0 0' }}>No read-only mode: in a thread it may change files in its own worktree.</p>}
       {connect && (
         <div className="coord" style={{ marginTop: 10, flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
           <span className="sm">Run this in your terminal. It opens {agent.name}'s own sign-in; acp never sees your password.</span>
@@ -53,11 +57,27 @@ function Card({ agent }: { agent: AgentInfo }) {
       )}
       {agent.models && agent.models.length > 0 && (
         <div style={{ marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {agent.models.slice(0, 12).map(model => <span className="pill" key={model.id}>{model.id}{model.free ? ' · free' : ''}</span>)}
+          {groupModels(agent.models, '').flatMap(group => group.models).slice(0, 12).map(model => <span className="pill" key={model.id}>{model.id}{model.local ? ' · local' : model.free ? ' · free' : ''}</span>)}
           {agent.models.length > 12 && <span className="pill">+{agent.models.length - 12} more</span>}
         </div>
       )}
       <Usage agent={agent} />
+    </div>
+  );
+}
+
+function Local({ local, inOpenCode }: { local: LocalModels; inOpenCode: boolean }) {
+  return (
+    <div className="card">
+      <div className="row"><AgentMark agent="ollama" name="Ollama" size="lg" /><div className="grow"><strong style={{ fontWeight: 600 }}>Models on this computer</strong><div className="xs muted">Free and private, through Ollama and OpenCode</div></div>
+        <span className={`pill ${local.models.length && inOpenCode ? 'ok' : ''}`}>{local.ollama === 'not-installed' ? 'Ollama not installed' : local.ollama === 'stopped' ? 'Ollama not running' : `${local.models.length} model${local.models.length === 1 ? '' : 's'}`}</span></div>
+      <div className="xs muted" style={{ marginTop: 8 }}>
+        {local.ollama === 'not-installed' && <>Install Ollama from <span className="mono">ollama.com</span>, then press Check again.</>}
+        {local.ollama === 'stopped' && <>Start it, then press Check again: <code className="cmd">ollama serve</code></>}
+        {local.ollama === 'running' && local.models.length === 0 && <>No model is downloaded yet. Choose one that fits this computer's memory at <span className="mono">ollama.com/library</span>, then: <code className="cmd">ollama pull &lt;model&gt;</code></>}
+        {local.models.length > 0 && inOpenCode && <>Choose OpenCode in the message box, then pick a model under “On this computer”.</>}
+        {local.models.length > 0 && !inOpenCode && <>OpenCode does not list these yet. Add this to <span className="mono">~/.config/opencode/opencode.json</span>, keeping what is already there, then press Check again:<pre className="cmd" style={{ whiteSpace: 'pre-wrap' }}>{local.openCodeConfig}</pre></>}
+      </div>
     </div>
   );
 }
@@ -84,6 +104,7 @@ export function AgentsPage() {
       {!agents && agentsLoading && <Skeleton rows={4} />}
       {agents && installed.length === 0 && <Empty icon="agents" title="No agents found" action={<code className="cmd">npm install -g @openai/codex</code>}>Install one, then check again.</Empty>}
       <div className="grid">{installed.map(agent => <Card key={agent.id} agent={agent} />)}</div>
+      {agents && <><div className="section-title">Local models</div><Local local={agents.local} inOpenCode={agents.agents.some(agent => agent.id === 'opencode' && agent.models?.some(model => model.local))} /></>}
       {others.length > 0 && (
         <>
           <div className="section-title">Not installed <button className="link" onClick={() => setShowAll(value => !value)}>{showAll ? 'Hide' : `Show ${others.length}`}</button></div>

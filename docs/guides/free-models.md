@@ -58,29 +58,51 @@ brew install ollama
 ```
 
 ```bash
+ollama serve
+```
+
+```bash
 ollama pull llama3.1
 ```
 
-Ollama serves an OpenAI-compatible API at `http://localhost:11434/v1`. Add it
-to OpenCode as a provider, and ACP will see it as a local model. Nothing leaves
-your machine.
+Choose a model that fits your computer's memory. Models whose names end in
+`cloud` run on Ollama's servers, not on your computer, so ACP does not call
+them local or free.
 
-## 5. Add them to ACP
+Then tell OpenCode about it. Open **Agents** in the ACP app: under **Local
+models** it shows the settings for the models you have, ready to add to
+`~/.config/opencode/opencode.json`. They look like this:
 
-> Planned (ADR-0007 action items 1, 14). The commands below are the target
-> design and do not exist yet.
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama",
+      "options": { "baseURL": "http://localhost:11434/v1" },
+      "models": { "llama3.1:latest": {} }
+    }
+  }
+}
+```
+
+ACP only asks Ollama which models it has. It does not start Ollama, download a
+model or change your settings.
+
+## 5. Use them in ACP
+
+In the app, choose OpenCode in the message box, then open the model list beside
+it. Models are grouped as **On this computer**, **Free** and **Other models**,
+and you can search them. In the terminal:
 
 ```bash
-acp agents add opencode
+acp agents
 ```
 
 ```bash
-acp models
+acp new opencode --model ollama/llama3.1:latest "Explain this project"
 ```
-
-ACP reads which models OpenCode can use and tags each one by capability:
-reasoning, vision, fast or local. Star a paid agent as orchestrator, and it
-hands tasks to these models by capability.
 
 ## Privacy
 
