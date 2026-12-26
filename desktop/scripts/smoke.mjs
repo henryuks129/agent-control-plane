@@ -1,12 +1,14 @@
 // Starts a built app in smoke mode (ACP_DESKTOP_SMOKE=1): it opens the
 // project, starts acp's server, loads the web app, checks the page has no
-// Node, saves a screenshot and quits. Fails on anything else.
+// Node, saves a screenshot, switches to a second, fresh project and quits.
+// Fails on anything else.
 //
 //   node scripts/smoke.mjs [path/to/app/binary]
 //
 // With no path, it finds the unpacked app electron-builder left in release/.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,9 +29,14 @@ function findApp() {
 const app = process.argv[2] ?? findApp();
 const project = process.env.ACP_DESKTOP_PROJECT ?? path.dirname(desktop);
 const shot = process.env.ACP_DESKTOP_SMOKE_SHOT ?? path.join(release, `smoke-${process.platform}-${process.arch}.png`);
-console.log(`Starting ${app} on ${project}`);
+// The project the app switches to: new, with one commit, as a person's would be.
+const second = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-smoke-switch-')));
+const git = (...args) => execFileSync('git', args, { cwd: second, encoding: 'utf8' });
+git('init', '-q');
+git('-c', 'user.name=acp', '-c', 'user.email=acp@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init');
+console.log(`Starting ${app} on ${project}, then switching to ${second}`);
 
-const child = spawn(app, [], { env: { ...process.env, ACP_DESKTOP_SMOKE: '1', ACP_DESKTOP_PROJECT: project, ACP_DESKTOP_SMOKE_SHOT: shot }, stdio: ['ignore', 'pipe', 'pipe'] });
+const child = spawn(app, [], { env: { ...process.env, ACP_DESKTOP_SMOKE: '1', ACP_DESKTOP_PROJECT: project, ACP_DESKTOP_SMOKE_SHOT: shot, ACP_DESKTOP_SMOKE_SWITCH: second }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 child.stdout.on('data', chunk => { output += chunk; process.stdout.write(chunk); });
 child.stderr.on('data', chunk => process.stderr.write(chunk));
@@ -41,5 +48,18 @@ child.on('close', code => {
   if (code !== 0 || !line) { console.error(`Smoke test failed (exit ${code})`); process.exit(1); }
   const result = JSON.parse(line.slice('ACP_DESKTOP_SMOKE '.length));
   if (result.nodeInPage || result.cspBlocked.length || !result.text || !result.url.startsWith('http://127.0.0.1:')) { console.error('Smoke test failed', result); process.exit(1); }
+  // The switch in the real app: the old page is gone before the new server starts, nothing reaches the old one, and the new project stays clean.
+  const switchLine = output.split('\n').find(text => text.startsWith('ACP_DESKTOP_SMOKE_SWITCH '));
+  const switched = switchLine && JSON.parse(switchLine.slice('ACP_DESKTOP_SMOKE_SWITCH '.length));
+  const order = ['old server exited', 'blank page loaded', 'new server started'];
+  const problems = !switched ? ['the app did not switch projects'] : [
+    ...(JSON.stringify(switched.steps) === JSON.stringify(order) ? [] : [`steps were ${JSON.stringify(switched.steps)}, not ${JSON.stringify(order)}`]),
+    ...(switched.root && fs.realpathSync(switched.root) === second ? [] : [`the new server serves ${switched.root}, not ${second}`]),
+    ...(switched.oldServerReached ? ['the page could still reach the old server'] : []),
+    ...(switched.pageOrigin === switched.origin ? [] : [`the window shows ${switched.pageOrigin}, not the new server ${switched.origin}`]),
+    ...(switched.text ? [] : ['the web app drew nothing after the switch']),
+    ...(git('status', '--porcelain') === '' ? [] : [`git status in the new project is not clean:\n${git('status', '--porcelain')}`]),
+  ];
+  if (problems.length) { console.error(`Smoke test failed on the project switch:\n- ${problems.join('\n- ')}`); process.exit(1); }
   console.log(`Smoke test passed on ${result.platform}-${result.arch}; screenshot: ${shot}`);
 });

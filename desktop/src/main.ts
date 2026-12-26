@@ -146,6 +146,7 @@ async function startServer(project: string) {
   }));
   void closeLogWhenDone(log, [child.stdout, child.stderr], exited);
   await waitForHealth(origin, { exited: () => current.exit, instance });
+  smokeSteps?.push('new server started');
   return current;
 }
 
@@ -316,6 +317,36 @@ async function start() {
   if (SMOKE) await smoke();
 }
 
+/** In a smoke run's project switch, what happened, in order. */
+let smokeSteps: string[] | undefined;
+
+/** Waits up to 20 seconds for the web app to draw real text, not only its loading placeholder; returns its start. */
+async function drawnText(shown: BrowserWindow): Promise<string> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !(await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().length > 0"))) await new Promise(resolve => setTimeout(resolve, 250));
+  return shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().slice(0, 80) ?? ''");
+}
+
+/**
+ * CI only: switches to a second project the way the menu does, and reports
+ * the order things really happened in, whether the page could still reach
+ * the old server, and what the new one serves.
+ */
+async function smokeSwitch(shown: BrowserWindow, project: string) {
+  const old = server!;
+  const steps: string[] = [];
+  smokeSteps = steps;
+  old.process.once('exit', () => steps.push('old server exited'));
+  const blank = () => { if (shown.webContents.getURL() === 'about:blank') steps.push('blank page loaded'); };
+  shown.webContents.on('did-finish-load', blank);
+  try { await openProject(path.resolve(project)); } finally { shown.webContents.off('did-finish-load', blank); smokeSteps = undefined; }
+  const text = await drawnText(shown);
+  // A request from the new page to the old server's origin must not get through.
+  const oldServerReached = await shown.webContents.executeJavaScript(`fetch(${JSON.stringify(`${old.origin}/healthz`)}).then(() => true, () => false)`);
+  const overview = await fetch(`${server?.origin}/api/app/overview`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json()) as { project?: { root?: string } };
+  return { steps, root: overview.project?.root ?? null, oldServerReached, origin: server?.origin, pageOrigin: new URL(shown.webContents.getURL()).origin, text };
+}
+
 /** CI only: proves the packaged app starts acp and shows the web app. */
 async function smoke() {
   const shown = window ?? openWindow();
@@ -324,10 +355,7 @@ async function smoke() {
   shown.webContents.on('console-message', details => { if (/Content Security Policy/i.test(details.message)) blocked.push(details.message); });
   shown.webContents.reload();
   await new Promise<void>(resolve => shown.webContents.once('did-finish-load', () => resolve()));
-  // Wait for the web app to draw real text, not only its loading placeholder.
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && !(await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().length > 0"))) await new Promise(resolve => setTimeout(resolve, 250));
-  const text = await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().slice(0, 80) ?? ''");
+  const text = await drawnText(shown);
   const title = await shown.webContents.executeJavaScript('document.title');
   const hasNode = await shown.webContents.executeJavaScript("typeof require !== 'undefined' || typeof process !== 'undefined'");
   const desktop = await shown.webContents.executeJavaScript('JSON.stringify(window.acpDesktop)');
@@ -343,6 +371,8 @@ async function smoke() {
   if (!text) throw new Error('The web app drew nothing');
   if (!overview.project?.root) throw new Error(overview.project?.problem ?? 'The app could not read its project');
   if (/Connect to acp|Instance access token/.test(text)) throw new Error('Desktop reload lost authenticated access');
+  const second = process.env.ACP_DESKTOP_SMOKE_SWITCH;
+  if (second) console.log(`ACP_DESKTOP_SMOKE_SWITCH ${JSON.stringify(await smokeSwitch(shown, second))}`);
   await stopServer();
   app.exit(0);
 }
