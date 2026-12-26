@@ -94,6 +94,18 @@ async function restart(p: ReturnType<typeof setup>): Promise<SessionDeps> {
   return { ...p.deps, restartedAt: () => at };
 }
 
+/** For `acp follow`, which stays as long as something may start: a queue that wrongly may must fail the test, not hang it. */
+function givingUpAfter(ms: number, deps: SessionDeps): SessionDeps {
+  const since = Date.now();
+  let looks = 0;
+  // Asked for at every look, so an error here ends the following. Never at
+  // the first look: on a slow computer that one alone can come late.
+  return { ...deps, restartedAt: () => {
+    if (++looks > 1 && Date.now() - since > ms) throw new Error(`acp follow was still waiting after ${ms / 1000} s`);
+    return deps.restartedAt?.() ?? 0;
+  } };
+}
+
 // ---- Order ----
 
 test('messages sent while the agent works wait their turn and start one at a time, in order', async () => {
@@ -309,7 +321,7 @@ test('acp follow ends, rather than waiting for a queue a restart has paused', as
   const { id } = await p.start();
   await send(p, id, 'Second');
   await runTurn(p.where, id, { run: p.run });
-  const session = await followSession(p.where, id, () => {}, await restart(p));
+  const session = await followSession(p.where, id, () => {}, givingUpAfter(5000, await restart(p)));
   assert.equal(session.status, 'done');
 });
 
@@ -665,7 +677,7 @@ test('the background worker itself starts the next message, and acp follow stays
   await send(p, id, 'Second');
   const work = () => runSessionsCommand('sessions:work', [id], p.where, { ...p.deps, write: () => {} });
   let output = '';
-  const following = followSession(p.where, id, text => { output += text; }, { ...p.deps, pollMs: 1 });
+  const following = followSession(p.where, id, text => { output += text; }, givingUpAfter(60_000, p.deps));
   await work();
   assert.equal(p.started.length, 2);
   await work();
