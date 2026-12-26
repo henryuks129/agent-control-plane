@@ -115,11 +115,22 @@ async function until(check: () => boolean, what: string, ms = 20_000) {
 const gone = (pid: number) => processStarted(pid) === null;
 const store = <T>(f: Fixture, work: (s: import('../src/app/decisions.js').DecisionStore) => T) => withDecisions(f.dataDir, work);
 
-test('a server killed while Git writes leaves the approval to Git until Git exits', async () => {
+test('a server killed while Git writes leaves the approval to Git until Git exits (on Windows, Git ends with it)', async () => {
   const f = await prepared();
   const server = startServer(f);
   const git = Number(await line(server, 'recorded '));
   await kill(server);
+  if (process.platform === 'win32') {
+    // On Windows a child that was not started detached runs in its parent's
+    // job, which ends with it: Git does not outlive a killed server. What it
+    // left is settled from the files like any interrupted write.
+    await until(() => gone(git), 'Git has ended with its server');
+    assert.equal(await holdsResult(f.root, f.before), true);
+    assert.equal(store(f, s => s.beingWritten('thread')), false);
+    assert.equal(store(f, s => s.settle('thread', s.pendingKey('thread'), 'drop')), true);
+    assert.equal(await withProjectLock(f.root, async () => 'taken', { waitMs: 2_000 }), 'taken');
+    return;
+  }
   // The server is gone, the files are still as they were, but Git can still write them.
   assert.equal(await holdsResult(f.root, f.before), true);
   assert.equal(store(f, s => s.beingWritten('thread')), true);

@@ -301,7 +301,8 @@ export async function holdsResult(root: string, expected: Expected[]): Promise<b
  * Writes the patch into the project's files. It does not stage, commit or merge.
  *
  * Git writes the files in a child process, which outlives this one if this
- * one is killed. `onStarted` records that child before it can write
+ * one is killed (on macOS and Linux; on Windows Node runs it in this
+ * process's job, which ends with it). `onStarted` records that child before it can write
  * anything: Git reads its patch from its input, and gets it only once
  * `onStarted` has returned. If this process dies before then, Git reads an
  * empty input and writes nothing; if `onStarted` throws, Git is stopped
