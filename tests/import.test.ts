@@ -2323,3 +2323,123 @@ test('after the record is lost, importing a hook again and turning it off clears
   const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
   assert.equal(settings.hooks, undefined);
 });
+
+// ---- Risk review of 2a834f0 ----
+
+function acpHookEntries(root: string): string[] {
+  const file = path.join(root, '.claude/settings.local.json');
+  if (!fs.existsSync(file)) return [];
+  const hooks = JSON.parse(fs.readFileSync(file, 'utf8')).hooks ?? {};
+  return Object.values(hooks).flatMap(groups => (groups as { hooks: { command: string }[] }[])
+    .flatMap(group => group.hooks.map(entry => entry.command).filter(command => command.startsWith(': acp-hook '))));
+}
+
+function changePreToolUse(home: string, matcher: string, command = 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh" pre') {
+  write(path.join(pluginDirOf(home), 'hooks/hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher, hooks: [{ type: 'command', command, timeout: 10 }] }],
+  } }));
+}
+
+function leftOnWithoutRecord(home: string, root: string) {
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  fs.rmSync(path.join(root, '.acp/local/plugins.json'));
+}
+
+test('turning a hook off clears the entry ACP left under a matcher the plugin no longer uses', () => {
+  const { home, root } = fixture();
+  leftOnWithoutRecord(home, root);
+  changePreToolUse(home, 'Edit');
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  const off = disableHook(root, 'helper-PreToolUse-1');
+  assert.equal(off.ok, true, off.message);
+  assert.match(off.message, /Turned off/);
+  assert.deepEqual(acpHookEntries(root), []);
+});
+
+test('turning a hook on and off again leaves none of its entries when its matcher changed', () => {
+  const { home, root } = fixture();
+  leftOnWithoutRecord(home, root);
+  changePreToolUse(home, 'Edit');
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  assert.equal(disableHook(root, 'helper-PreToolUse-1').ok, true);
+  assert.deepEqual(acpHookEntries(root), []);
+});
+
+test('turning a hook on and off again leaves none of its entries when its command changed', () => {
+  const { home, root } = fixture();
+  leftOnWithoutRecord(home, root);
+  changePreToolUse(home, 'Bash', 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh" post');
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  assert.equal(disableHook(root, 'helper-PreToolUse-1').ok, true);
+  assert.deepEqual(acpHookEntries(root), []);
+});
+
+test('a plugin part is not written when the project tells Git to include its staging copies', () => {
+  const { home, root } = fixture();
+  write(path.join(root, '.gitignore'), '!.acp/local/*.tmp\n');
+  const report = importItems(scanAgents({ home, root }), ['claude:mcp:notes'], { root, mode: 'copy' });
+  assert.deepEqual(report.imported, []);
+  assert.match(report.refused.join('\n'), /Git would still include/);
+  assert.equal(fs.existsSync(path.join(root, '.acp/local/plugins.json')), false);
+});
+
+test('a hook stays on in both places when its settings cannot be written while turning it off', t => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  const original = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', function (this: unknown, target: fs.PathOrFileDescriptor, ...args: unknown[]) {
+    if (/\.claude\/settings\.local\.json\..*\.tmp$/.test(portable(target))) throw new Error('disk full');
+    return (original as (...all: unknown[]) => void).call(this, target, ...args);
+  });
+  let off;
+  try {
+    off = disableHook(root, 'helper-PreToolUse-1');
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.equal(off.ok, false);
+  assert.match(off.message, /could not be written/);
+  assert.equal(loadPluginRecord(root).hooks['helper-PreToolUse-1'].enabled, true);
+  assert.equal(acpHookEntries(root).length, 1);
+});
+
+test('a hook change that fails unexpectedly names the hook and what went wrong', () => {
+  const { home, root } = fixture();
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  write(path.join(root, '.acp/.import.lock'), `${process.pid}\n`);
+  const result = runImportCommand(['--enable-hook', 'helper-PreToolUse-1'], { home, root });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.output, /^Could not complete the change to helper-PreToolUse-1: .*another import/);
+});
+
+test("a linked skill is checked against the project's own ignore rules, whatever GIT_DIR says", () => {
+  const { home, root } = fixture();
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-other-repo-'));
+  execFileSync('git', ['init', '-q'], { cwd: other });
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = path.join(other, '.git');
+  let report;
+  try {
+    report = importItems(scanAgents({ home, root }), ['claude:skill:review-helper'], { root, mode: 'link' });
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
+  }
+  assert.deepEqual(report.imported, ['claude:skill:review-helper'], report.refused.join('\n'));
+});
+
+test('turning a hook on again keeps only its current entry when an old one was left behind', () => {
+  const { home, root } = fixture();
+  leftOnWithoutRecord(home, root);
+  changePreToolUse(home, 'Edit', 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh" post');
+  importItems(scanAgents({ home, root }), ['claude:hook:helper-PreToolUse-1'], { root, mode: 'copy' });
+  assert.equal(enableHook(root, 'helper-PreToolUse-1').ok, true);
+  const entries = acpHookEntries(root);
+  assert.equal(entries.length, 1, entries.join('\n'));
+  assert.match(entries[0], /check\.sh" post$/);
+  const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.local.json'), 'utf8'));
+  assert.equal(settings.hooks.PreToolUse[0].matcher, 'Edit');
+});

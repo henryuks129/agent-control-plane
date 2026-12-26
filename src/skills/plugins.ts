@@ -399,6 +399,27 @@ function pluginStillHas(hook: HookRecord): boolean {
 
 const shellQuote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
+/**
+ * Takes out of `hooks` every entry `drop` picks, then any group or event
+ * left empty. Says whether anything went.
+ */
+function dropEntries(hooks: Record<string, unknown>, drop: (event: string, group: Record<string, unknown>, entry: unknown) => boolean): boolean {
+  let removed = false;
+  for (const event of Object.keys(hooks)) {
+    if (!Array.isArray(hooks[event])) continue;
+    const kept = (hooks[event] as unknown[]).map(group => {
+      if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(entry => drop(event, group, entry))) return group;
+      removed = true;
+      return { ...group, hooks: group.hooks.filter(entry => !drop(event, group, entry)) };
+    }).filter(group => !isObject(group) || !Array.isArray(group.hooks) || group.hooks.length > 0);
+    if (kept.length) hooks[event] = kept;
+    else delete hooks[event];
+  }
+  return removed;
+}
+
+const markedFor = (name: string) => (entry: unknown) => isObject(entry) && typeof entry.command === 'string' && entry.command.startsWith(`: acp-hook ${name}; `);
+
 export function enableHook(root: string, pick: string): HookResult {
   const { record, problem: unreadable } = readPluginRecord(root);
   if (!record) return { ok: false, message: `${pick} was not turned on: ${unreadable}.` };
@@ -413,11 +434,17 @@ export function enableHook(root: string, pick: string): HookResult {
   // even when two hooks run the same command.
   const command = `: acp-hook ${name}; CLAUDE_PLUGIN_ROOT=${shellQuote(hook.pluginRoot)}; export CLAUDE_PLUGIN_ROOT; ${hook.command}`;
   const hooks = isObject(settings.hooks) ? settings.hooks : {};
+  // An entry of this hook's left by an interrupted change or a lost record,
+  // under a matcher or with a command the plugin no longer has, goes: once
+  // on, the hook runs only as it is now.
+  const marked = markedFor(name);
+  const current = (event: string, group: Record<string, unknown>, entry: unknown) => event === hook.event
+    && (group.matcher || undefined) === hook.matcher && isObject(entry) && entry.command === command;
+  const stale = dropEntries(hooks, (event, group, entry) => marked(entry) && !current(event, group, entry));
   const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
   // A retry after a failed step finds the entry already there and does not add it twice.
-  const present = groups.some(group => isObject(group) && (group.matcher || undefined) === hook.matcher && Array.isArray(group.hooks)
-    && group.hooks.some(entry => isObject(entry) && entry.command === command));
-  if (hook.enabled && present) return { ok: true, message: `${name} is already on.` };
+  const present = groups.some(group => isObject(group) && Array.isArray(group.hooks) && group.hooks.some(entry => current(hook.event, group, entry)));
+  if (hook.enabled && present && !stale) return { ok: true, message: `${name} is already on.` };
   // The record is a file in the project; the installed plugin is the source.
   // The hook must still be there, exactly as recorded, before it can run.
   if (!pluginStillHas(hook)) return { ok: false, message: `${name} was not turned on: the plugin ${hook.plugin} no longer has this hook as it was imported (${where(hook)}). Import it again to review it.` };
@@ -442,6 +469,8 @@ export function enableHook(root: string, pick: string): HookResult {
     if (hook.timeout !== undefined) entry.timeout = hook.timeout;
     groups.push({ ...(hook.matcher ? { matcher: hook.matcher } : {}), hooks: [entry] });
     hooks[hook.event] = groups;
+  }
+  if (!present || stale) {
     settings.hooks = hooks;
     try {
       // Claude Code keeps this file on this computer; readSettings made sure Git does too.
@@ -474,23 +503,14 @@ export function disableHook(root: string, pick: string): HookResult {
   const { settings, problem } = readSettings(root);
   if (!settings) return { ok: false, message: `${name} was not turned off: ${problem}. Remove its entry (it starts with ": acp-hook ${name};") from ${SETTINGS} by hand.` };
   const hooks = isObject(settings.hooks) ? settings.hooks : {};
-  const groups = Array.isArray(hooks[hook.event]) ? hooks[hook.event] as unknown[] : [];
-  // Only the one entry ACP wrote for this hook goes: the same command can be
-  // on for another matcher, and anything the person added stays. Its marker
-  // finds it even when an earlier failed step left the record saying off.
-  const ours = (entry: unknown) => isObject(entry) && typeof entry.command === 'string'
-    && (entry.command === hook.enabledCommand || entry.command.startsWith(`: acp-hook ${name}; `));
-  let removed = false;
-  const kept = groups.map(group => {
-    if (removed || !isObject(group) || !Array.isArray(group.hooks) || (group.matcher || undefined) !== hook.matcher) return group;
-    const at = group.hooks.findIndex(ours);
-    if (at < 0) return group;
-    removed = true;
-    return { ...group, hooks: group.hooks.filter((_entry, i) => i !== at) };
-  }).filter(group => !isObject(group) || !Array.isArray(group.hooks) || group.hooks.length > 0);
+  // Every entry carrying this hook's marker goes, under any event and
+  // matcher: one left by an interrupted change or a lost record may sit
+  // where the plugin no longer puts it, or run an older command. Entries
+  // the person added carry no marker and stay.
+  const marked = markedFor(name);
+  const removed = dropEntries(hooks, (_event, _group, entry) => marked(entry)
+    || (isObject(entry) && entry.command === hook.enabledCommand));
   if (!hook.enabled && !removed) return { ok: true, message: `${name} is already off.` };
-  if (kept.length) hooks[hook.event] = kept;
-  else delete hooks[hook.event];
   if (Object.keys(hooks).length) settings.hooks = hooks;
   else delete settings.hooks;
   // The record is saved first, as when turning a hook on; if the settings

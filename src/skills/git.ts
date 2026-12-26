@@ -57,13 +57,17 @@ export function keepOutOfGit(root: string, relative: string): string | undefined
     // A process killed between the two steps leaves that copy, whole, so it
     // is kept out of Git too.
     addIgnoreLine(repository.exclude, `/${literal}.*.tmp`);
-    try {
-      git(root, ['check-ignore', '-q', '--', relative]);
-      return undefined;
-    } catch (error) {
-      if ((error as { status?: number }).status !== 1) throw error;
-      return `Git would still include ${relative}: a rule in the project (a ! line in .gitignore, say) brings it back. Remove that rule to keep it on this computer`;
+    // A sample staging name is asked about too, since a `!*.tmp` rule would
+    // bring a leftover copy back while leaving the file itself ignored.
+    for (const name of [relative, `${relative}.0.${'0'.repeat(32)}.tmp`]) {
+      try {
+        git(root, ['check-ignore', '-q', '--', name]);
+      } catch (error) {
+        if ((error as { status?: number }).status !== 1) throw error;
+        return `Git would still include ${name === relative ? relative : `the copy of ${relative} that ACP writes first`}: a rule in the project (a ! line in .gitignore, say) brings it back. Remove that rule to keep it on this computer`;
+      }
     }
+    return undefined;
   } catch (error) {
     const reason = String((error as { stderr?: unknown }).stderr ?? '').trim() || (error instanceof Error ? error.message : String(error));
     return `Git could not say whether ${relative} stays out of it (${reason})`;

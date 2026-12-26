@@ -54,10 +54,12 @@ note of which hooks ACP turned on, so before you remove it, first take ACP's
 entries out of `.claude/settings.local.json`: each one's command starts with
 `: acp-hook <name>;`. If the record is already gone, import those hooks
 again and run `acp import --disable-hook <name>` for each: ACP finds its
-entry by that marker and takes it out. A staging
+entries by that marker and takes them out, even where the plugin has since
+changed the hook's matcher or command. A staging
 copy left by a write that was stopped partway
 (`<file>.<number>.<random>.tmp`) is kept out of Git too, and the next write
-clears it. A name that one MCP
+clears it. If a rule in the project, such as `!*.tmp` in `.gitignore`, would
+bring those copies back into Git, ACP refuses to write the file. A name that one MCP
 server already has, shared or from a plugin, is refused for the other.
 
 ## Plugin hooks are off until you turn them on
@@ -87,7 +89,9 @@ program on your `PATH`, or files a script calls), and once the hook is on,
 Claude Code runs the plugin's files as they are at that moment. Turn a hook off
 before you update its plugin, and import it again to review the new version.
 
-`acp import --disable-hook <name>` takes out only the entry ACP added.
+`acp import --disable-hook <name>` takes out only the entries ACP added for
+that hook, under any event and matcher. Turning a hook on again also takes
+out any older entry of its own, so it runs only as it is now.
 
 A hook is refused on import when its command, or a plugin file it names
 through `${CLAUDE_PLUGIN_ROOT}`, looks like it holds a secret, when such a file is missing, when a name
