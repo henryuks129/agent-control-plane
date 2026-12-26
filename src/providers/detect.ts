@@ -3,6 +3,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { launchFor } from '../process/launch.js';
 import { AGENTS, type AgentDefinition, type AgentId, type Model } from './registry.js';
+import { API_PROVIDERS } from '../keys/providers.js';
+import { copiedFromDotEnv } from '../process/dotenv.js';
 
 export interface CommandResult {
   /** The exit code, or null if the program never started or was stopped. */
@@ -31,6 +33,14 @@ export type CommandRunner = (
     input?: string;
     /** Called with each piece of standard output as it arrives, for callers that show progress somewhere other than this terminal. */
     onStdout?: (chunk: string) => void;
+    /** The same for standard error. */
+    onStderr?: (chunk: string) => void;
+    /**
+     * Variables added to the program's environment, for this program only.
+     * How an API key reaches OpenCode: never as an argument, which the
+     * process list shows, and never in a file.
+     */
+    env?: Record<string, string>;
     /** Called with the started program's process ID, so a caller can find what it leaves running. */
     onSpawn?: (pid: number) => void;
   },
@@ -98,7 +108,7 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...options.env }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     if (child.pid !== undefined) options.onSpawn?.(child.pid);
 
     let stdout = '';
@@ -119,7 +129,8 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
     // Decoded as a stream, so a character split across two pieces arrives whole.
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', chunk => { stdout += chunk; if (options.stream) process.stdout.write(chunk); options.onStdout?.(String(chunk)); });
-    child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); });
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); options.onStderr?.(String(chunk)); });
     child.on('error', error => finish({ code: null, stdout, stderr: String(error), missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
   });
@@ -193,8 +204,18 @@ export async function listAgents(run: CommandRunner): Promise<AgentStatus[]> {
  * ACP_API_TOKEN, which is for the person's tools and would let an agent
  * drive the sessions API.
  */
+// The keys and settings acp manages. One copied into acp's environment from
+// the project's .env (where acp may have saved it) goes only to a run that
+// asked for that service, which passes it itself and filters the output; a
+// value set in the shell is the person's own to pass on.
+const MANAGED = new Set(API_PROVIDERS.flatMap(provider => [provider.keyEnv, ...(provider.extra ?? []).map(setting => setting.env)]).map(name => name.toUpperCase()));
+
 export function agentEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   // Matched without case: Windows keeps the casing a variable was set with
   // but finds it under any casing.
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !['ACP_API_TOKEN', 'ACP_DESKTOP_INSTANCE'].includes(name.toUpperCase())));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => {
+    const upper = name.toUpperCase();
+    if (['ACP_API_TOKEN', 'ACP_DESKTOP_INSTANCE'].includes(upper)) return false;
+    return !(MANAGED.has(upper) && copiedFromDotEnv.has(name));
+  }));
 }

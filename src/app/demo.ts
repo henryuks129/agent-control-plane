@@ -37,6 +37,8 @@ export const api = {
   slash: () => read({entries: []}), capabilities: () => read({commands: [], skills: [], mcp: []}),
   browse: (_path: string) => read({path: root, parent: null, entries: []}), projectFolders: (_path: string) => read({path: '.', parent: null, entries: []}),
   start: (_request: NewThreadRequest) => blocked(), send: (_id: string, _text: string, ..._rest: unknown[]) => blocked(), stop: (_id: string) => blocked(), decide: (_id: string, _request: DecideRequest) => blocked(), connect: (_id: string) => blocked(), addProject: (_path: string) => blocked(), cloneProject: (_url: string, _parent: string) => blocked(), removeProject: (_id: string) => blocked(), upload: (_file: File) => blocked(),
+  // The demo holds no keys and calls no model service.
+  keys: () => read({ providers: [] }), saveKey: (_id: string, _request: unknown) => blocked(), testKey: (_id: string) => blocked(), removeKey: (_id: string) => blocked(), apiModels: (_refresh = false) => read({ models: [], errors: [] }),
 };
 export function subscribe(id: string, onMessage: (message: StreamMessage) => void, onConnection: (connected: boolean) => void): () => void {
   let closed = false;

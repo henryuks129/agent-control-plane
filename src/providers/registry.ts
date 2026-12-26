@@ -83,6 +83,17 @@ export interface AgentDefinition {
   requestFile?: boolean;
   /** How the request is written to standard input, when not as plain text. */
   encodeInput?(prompt: string): string;
+  /**
+   * True when the tool can run acp's API-key models (`acp-<service>/<model>`),
+   * given the service in its environment (src/keys/opencode.ts).
+   */
+  apiModels?: boolean;
+  /**
+   * Arguments put right after the subcommand (the run's first argument) for
+   * an API-key model, given the tool's version, so the run gets a process of
+   * its own that sees the key.
+   */
+  apiModelArgs?(version?: string): string[];
 }
 
 /** The command the user would type to sign in, for messages. */
@@ -179,6 +190,17 @@ const opencode: AgentDefinition = {
   signInArgs: ['auth', 'login'],
   signInSteps: 'Choose a provider and paste its key. OpenCode keeps the key; acp never sees it.',
   readOnly: true,
+  apiModels: true,
+  // OpenCode 2 runs every command through one shared background service,
+  // started with its own environment, so a run's key and provider settings
+  // would not reach it. `--standalone` gives the run a private server that
+  // starts from the run's environment. OpenCode 1 always starts its own
+  // server for `run` and does not know the flag. Versions before 2.2 read it
+  // only in some positions, so it goes right after `run`, which all 2.x read.
+  apiModelArgs(version) {
+    const major = Number(/^(\d+)\./.exec(version ?? '')?.[1]);
+    return major >= 2 ? ['--standalone'] : [];
+  },
   parseStatus(output) {
     // Older OpenCode prints "<provider>   <kind>   stored"; 1.19 and later print
     // "●  <provider> <kind>" between a header and a count. On Windows the

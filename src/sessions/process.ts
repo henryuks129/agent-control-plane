@@ -7,11 +7,25 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentEnv, runCommand } from '../providers/detect.js';
 import type { SessionDeps } from './service.js';
+import { withoutDotEnvCopies } from '../process/dotenv.js';
 
 /** ACP's own entry point, whether it runs built (`.js`) or from the sources (`.ts`). */
 function entryPoint(): string {
   const built = fileURLToPath(new URL('../cli/main.js', import.meta.url));
   return fs.existsSync(built) ? built : fileURLToPath(new URL('../cli/main.ts', import.meta.url));
+}
+
+/**
+ * The worker's environment. It loads .env itself, so copies from it are
+ * left out: a key removed since acp started is not passed on as the shell's.
+ * The data folder is the exception: the session was made in this one, and a
+ * worker reading a changed setting would not find it.
+ */
+export function workerEnv(where: { root: string; dataDir: string }, env: NodeJS.ProcessEnv = agentEnv()): NodeJS.ProcessEnv {
+  // ACP_KEYS_ROOT names the folder whose .env Settings saves keys to, so a
+  // thread in another project reads the same store. Only the folder is
+  // passed, never a key, and the store is read again each turn.
+  return { ...withoutDotEnvCopies(env), ACP_DATA_DIR: where.dataDir, ACP_KEYS_ROOT: where.root };
 }
 
 /** `spawnWorker` stands in for spawn in tests. */
@@ -36,7 +50,7 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
         // Without ACP_API_TOKEN: the token is for the person's own tools.
         const child = spawnWorker(process.execPath, [...process.execArgv, entryPoint(), 'sessions:work', sessionId, ...(turn ? [String(turn)] : [])], {
           cwd: where.root,
-          env: agentEnv(),
+          env: workerEnv(where),
           detached: true,
           stdio: ['ignore', 'ignore', errors],
           windowsHide: true,
