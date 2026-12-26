@@ -1,5 +1,8 @@
 <!doctype html>
-<html lang="en">
+<!-- data-release: "none" until the first release is published on GitHub, then
+     "published". It is the only switch: it shows the downloads and hides the
+     words that say there are none yet (site/README.md). -->
+<html lang="en" data-release="none">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -24,6 +27,26 @@ a:focus-visible,button:focus-visible{outline:2px solid #8AA4FF;outline-offset:2p
 h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 .lede{color:#A1A1AA;font-size:16px;line-height:1.55}
 .hero-title{margin:0 auto;max-width:820px;font-size:64px;line-height:1.04;font-weight:600;letter-spacing:-0.035em}
+[data-release="none"] .released,[data-release="published"] .unreleased{display:none!important}
+.systems{margin:32px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
+.system{border:1px solid #1E1E22;background:#0B0B0D;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:10px}
+.system h3{margin:0;font-size:18px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.system p{margin:0;color:#A1A1AA;font-size:14px;line-height:1.55}
+.suggested{font-size:12px;font-weight:500;color:#86EFAC;border:1px solid #1F3A2A;border-radius:999px;padding:3px 10px}
+.file{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;box-sizing:border-box;padding:8px 14px;border:1px solid #26262B;border-radius:10px;color:#EDEDEF;font-size:14.5px}
+.file:hover{border-color:#8A8A93}
+.file .mono{color:#A1A1AA;font-size:12.5px}
+.system .also{font-size:13px}
+.also a,.note a{text-decoration:underline;text-underline-offset:3px}
+.open-steps{margin-top:16px;border:1px solid #1E1E22;border-radius:14px}
+.open-steps details+details{border-top:1px solid #1E1E22}
+.open-steps summary{cursor:pointer;padding:14px 22px;font-size:15px;font-weight:600;min-height:20px}
+.open-steps summary:focus-visible{outline:2px solid #8AA4FF;outline-offset:-2px;border-radius:14px}
+.open-steps ol,.open-steps details p{margin:0 22px 16px;color:#A1A1AA;font-size:14.5px;line-height:1.6;max-width:720px}
+.open-steps ol{padding-left:20px}
+.open-steps strong,.note strong{color:#EDEDEF;font-weight:600}
+.note{margin:16px auto 0;color:#A1A1AA;font-size:14px;line-height:1.6;max-width:620px}
+.note .mono,.open-steps .mono{color:#EDEDEF;font-size:13px;overflow-wrap:anywhere}
 .term-box{width:1180px;max-width:100%;overflow-x:auto}
 .term-scale{width:1280px;transform:scale(.92);transform-origin:top left;height:760px}
 @media (max-width:720px){
@@ -50,6 +73,7 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 <span style="display: flex; align-items: center; gap: 9px; font-weight: 600;"><span style="width: 20px; height: 20px; border-radius: 5px; background: #EDEDEF;" aria-hidden="true"></span>ACP <span style="font-weight: 400; color: #6B6B74;">Agent Control Plane</span></span>
 <nav aria-label="Main" style="display: flex; flex-wrap: wrap; align-items: center; gap: 24px; font-size: 14px;">
 <a href="https://github.com/henryuks129/agent-control-plane/tree/main/docs/guides">Docs</a><a href="#access">Security</a><a href="https://github.com/henryuks129/agent-control-plane/issues/new">Report a problem</a><a href="https://github.com/henryuks129/agent-control-plane">GitHub</a>
+<a class="released" href="#download">Download</a>
 <a href="#start" style="color: #000; background: #EDEDEF; padding: 8px 14px; border-radius: 8px; font-weight: 600;">Get started</a>
 </nav>
 </header>
@@ -60,7 +84,8 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 <h1 class="hero-title">All your coding agents.<br><span style="color: #6B6B74;">One memory.</span></h1>
 <p style="margin: 22px auto 0; max-width: 560px; font-size: 18px; line-height: 1.5; color: #A1A1AA;">Bring Claude Code, Codex, free and local models. They plan together, work in parallel and hand off without losing the thread. You review every change before it lands.</p>
 <div style="margin-top: 32px; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;">
-<a class="btn" href="#start">Get started</a>
+<a class="btn released" href="#download" data-download>Download the app</a>
+<a class="btn unreleased" href="#start">Get started</a>
 <a class="btn-ghost" href="#preview">Try the web app preview</a>
 </div>
 <p class="mono" style="margin: 18px 0 0; font-size: 13px; color: #8A8A93;">or in a terminal: <span style="color: #EDEDEF;">docker compose up -d</span></p>
@@ -196,13 +221,68 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 <a href="https://github.com/henryuks129/agent-control-plane/issues/new" style="border: 1px solid #1E1E22; border-radius: 14px; padding: 22px; color: #EDEDEF; display: flex; flex-direction: column; gap: 8px;"><span style="font-weight: 600;">Report a problem</span><span style="color: #A1A1AA; font-size: 14px; line-height: 1.5;">Tell us what happened in plain words and we'll track it.</span></a>
 </section>
 
+<section aria-labelledby="download" class="wrap">
+<h2 id="download">The desktop app</h2>
+<div class="unreleased">
+<p class="lede" style="margin: 12px 0 24px; max-width: 620px;">The first release is not out yet. It will be here for macOS, Windows and Linux. Until then, acp runs in your browser and your terminal.</p>
+<a class="btn-ghost" href="#start">Run acp today</a>
+</div>
+<div class="released">
+<p class="lede" style="margin: 12px 0 0; max-width: 620px;">acp in its own window, on your own computer. It uses the Git and the coding agents you already have, so install those first.</p>
+<ul class="systems">
+<li class="system" data-system="mac">
+<h3>macOS <span class="suggested" hidden>Looks like yours</span></h3>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-mac-apple-silicon.dmg"><span>Apple silicon (M1 or later)</span><span class="mono">.dmg</span></a>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-mac-intel.dmg"><span>Intel</span><span class="mono">.dmg</span></a>
+<p>Not sure? Open the Apple menu, then <strong>About This Mac</strong>. “Chip: Apple” means Apple silicon; “Processor: Intel” means Intel. Needs macOS 13 or later.</p>
+<p class="also">Also as .zip: <a href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-mac-apple-silicon.zip">Apple silicon</a>, <a href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-mac-intel.zip">Intel</a></p>
+</li>
+<li class="system" data-system="windows">
+<h3>Windows <span class="suggested" hidden>Looks like yours</span></h3>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-windows-x64.exe"><span>Intel or AMD (most PCs)</span><span class="mono">.exe</span></a>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-windows-arm64.exe"><span>Arm (Snapdragon)</span><span class="mono">.exe</span></a>
+<p>Not sure? Open Settings, System, About and read <strong>System type</strong>: it says x64 or ARM.</p>
+</li>
+<li class="system" data-system="linux">
+<h3>Linux <span class="suggested" hidden>Looks like yours</span></h3>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-linux-x64.deb"><span>Debian, Ubuntu · x64</span><span class="mono">.deb</span></a>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-linux-arm64.deb"><span>Debian, Ubuntu · Arm64</span><span class="mono">.deb</span></a>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-linux-x64.AppImage"><span>Other Linux · x64</span><span class="mono">.AppImage</span></a>
+<a class="file" href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/acp-linux-arm64.AppImage"><span>Other Linux · Arm64</span><span class="mono">.AppImage</span></a>
+<p>Not sure? Run <span class="mono">uname -m</span>: x86_64 is x64, aarch64 is Arm64.</p>
+</li>
+</ul>
+<h3 id="first-open" style="margin: 40px 0 0; font-size: 18px; font-weight: 600;">Opening it the first time</h3>
+<p class="lede" style="margin: 8px 0 0; max-width: 720px; font-size: 14.5px;">acp is not signed by a known developer yet, so macOS and Windows warn you before the first start. Continue only if you downloaded it from this page. You allow this one app; your computer's protection stays on.</p>
+<div class="open-steps">
+<details><summary>macOS</summary><ol>
+<li>Open the .dmg and drag acp to <strong>Applications</strong>.</li>
+<li>Open acp. macOS says it could not check the app. Choose <strong>Done</strong>, not Move to Trash.</li>
+<li>Open <strong>System Settings</strong>, then <strong>Privacy &amp; Security</strong>. Scroll down to Security and choose <strong>Open Anyway</strong> next to acp. The button stays for about an hour after you tried to open the app.</li>
+<li>Enter your password and choose to open it. After that, acp opens like any other app.</li>
+</ol><p>If macOS says the app is damaged, do not try to get around it. Delete it and download it again.</p></details>
+<details><summary>Windows</summary><ol>
+<li>Open the .exe. If Windows shows <strong>Windows protected your PC</strong>, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+<li>Follow the installer. It installs for your account only.</li>
+</ol><p>With <strong>Smart App Control</strong> on, Windows 11 can block acp and has no way to allow a single app. Leave it on and <a href="#start">run acp in Docker</a> instead.</p></details>
+<details><summary>Linux</summary><ol>
+<li>On Debian and Ubuntu, install the .deb from the folder it is in: <span class="mono">sudo apt install ./acp-linux-x64.deb</span></li>
+<li>Elsewhere, make the AppImage a program and start it: <span class="mono">chmod +x acp-linux-x64.AppImage</span>, then <span class="mono">./acp-linux-x64.AppImage</span></li>
+</ol><p>On Ubuntu 24.04 and later use the .deb: Ubuntu stops the AppImage from starting.</p></details>
+</div>
+<p class="note" style="margin-left: 0;"><a href="https://github.com/henryuks129/agent-control-plane/blob/main/docs/guides/desktop.md">Full guide: what you need, checking your download, and fixes</a> · <a href="https://github.com/henryuks129/agent-control-plane/releases/latest/download/SHA256SUMS.txt">SHA-256 checksums</a></p>
+</div>
+</section>
+
 <section id="start" aria-labelledby="start-title" style="max-width: 1240px; margin: 0 auto; padding: 140px 32px; text-align: center; box-sizing: border-box;">
 <h2 id="start-title" style="font-size: 44px; letter-spacing: -0.035em;">Bring the agents you already pay for.</h2>
-<p class="lede" style="margin: 14px auto 0; max-width: 520px;">The desktop app is on its way. Run ACP today on your own machine:</p>
+<p class="lede" style="margin: 14px auto 0; max-width: 520px;">Run ACP today on your own machine, in Docker:</p>
 <pre class="mono" style="margin: 28px auto 0; max-width: 620px; text-align: left; background: #0B0B0D; border: 1px solid #1E1E22; border-radius: 12px; padding: 18px 20px; font-size: 13.5px; line-height: 1.8; color: #EDEDEF; overflow-x: auto;"><span style="color: #6B6B74;">$</span> git clone https://github.com/henryuks129/agent-control-plane.git
 <span style="color: #6B6B74;">$</span> cd agent-control-plane
 <span style="color: #6B6B74;">$</span> docker compose up -d</pre>
-<p style="margin: 14px 0 0; font-size: 13px; color: #6B6B74;">Then open <span class="mono" style="color: #A1A1AA;">http://127.0.0.1:4317</span></p>
+<p style="margin: 40px 0 0;"><a class="btn-ghost" href="http://127.0.0.1:4317">Open acp on this computer</a></p>
+<p class="note">For the computer acp already runs on, at <span class="mono">127.0.0.1:4317</span>. <strong>Page does not load?</strong> Then acp is not running there. Start it with <span class="mono">docker compose up -d</span>, or <span class="mono">acp start</span> in your project folder if you installed the command, and try again. If it asks for an access token, copy it from <span class="mono">.data/api-token</span> in that project, or with Docker run <span class="mono">docker compose exec acp cat /var/lib/acp/api-token</span>.</p>
+<p class="note released">The desktop app has its own window and does not use this address.</p>
 </section>
 </main>
 
@@ -213,6 +293,6 @@ h2{margin:0;font-size:36px;font-weight:600;letter-spacing:-0.03em}
 </div>
 </footer>
 
-
+<script src="download.js"></script>
 </body>
 </html>
