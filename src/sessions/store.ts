@@ -34,6 +34,8 @@ export interface Session {
   base: string;
   /** The agent's own conversation ID. */
   agentSessionId?: string;
+  /** A recorded conversation that is not resumed (see toSession). Kept so that taking a turn back loses nothing. */
+  withheldSessionId?: string;
   status: SessionStatus;
   /** Why the session needs the person. */
   reason?: string;
@@ -386,7 +388,7 @@ export class SessionStore {
     this.db.prepare('DELETE FROM session_turns WHERE session_id=? AND n=?').run(before.id, n);
     this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(before.id);
     this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,mode=?,plan=?,agent_session_id=?,updated_at=? WHERE id=?')
-      .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.mode, before.plan ?? null, before.agentSessionId ?? null, before.updatedAt, before.id);
+      .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.mode, before.plan ?? null, before.agentSessionId ?? before.withheldSessionId ?? null, before.updatedAt, before.id);
     this.questions.reopen(before.id, n);
     if (this.queue.starting(before.id, n)) {
       this.queue.putBack(before.id, n);
@@ -628,6 +630,10 @@ export class SessionStore {
 const newLaunch = () => randomBytes(8).toString('hex');
 
 function toSession(row: any): Session {
+  // OpenCode keeps the folder a conversation began in, whatever later turns
+  // are given. An older ACP began them in the project itself, so only one
+  // recorded as begun in the worktree is resumed; the rest start again.
+  const withheld = row.agent === 'opencode' && row.placed_session_id !== row.agent_session_id;
   return {
     id: row.id,
     name: row.name,
@@ -640,10 +646,8 @@ function toSession(row: any): Session {
     worktree: row.worktree,
     branch: row.branch,
     base: row.base,
-    // OpenCode keeps the folder a conversation began in, whatever later turns
-    // are given. An older ACP began them in the project itself, so only one
-    // recorded as begun in the worktree is resumed; the rest start again.
-    agentSessionId: row.agent === 'opencode' && row.placed_session_id !== row.agent_session_id ? undefined : row.agent_session_id ?? undefined,
+    agentSessionId: withheld ? undefined : row.agent_session_id ?? undefined,
+    withheldSessionId: withheld ? row.agent_session_id ?? undefined : undefined,
     status: row.status,
     reason: row.reason ?? undefined,
     pid: row.pid ?? undefined,
