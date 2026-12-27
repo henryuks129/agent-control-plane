@@ -12,18 +12,21 @@ cd agent-control-plane
 docker compose up -d
 ```
 
-The first run builds the image, which takes a minute or two. Then open ACP
-in your browser:
+The first run builds the image, which takes a minute or two. Then open the
+link ACP prints:
+
+```bash
+docker compose logs acp
+```
+
+Click the line that starts `acp: open ACP in your browser`. ACP in a
+container cannot see which user on your computer a browser belongs to, so
+that link opens it, once, within 15 minutes. For a new link, for example
+for another browser, run:
 
 ```bash
 docker compose exec acp acp open
 ```
-
-It prints an address to open, once, within two minutes. ACP in a container
-cannot see which user on your computer a browser belongs to, so this
-single-use address is how your browser gets in. Run it again whenever you
-need to sign a browser in, for example after a restart. `docker compose logs`
-shows the same command.
 
 ## 2. Check it is healthy
 
@@ -73,8 +76,7 @@ ACP without Docker.
   an `Origin` can pass these checks: they are not caller authentication.
   Keep the listener private. Direct local installations connect a browser
   automatically; containers ask for `docker compose exec acp acp open`, and
-  reverse-proxy requests open the read-only sample preview. Programmatic
-  API clients still authenticate with the instance access token. Opening
+  reverse-proxy requests open the read-only sample preview. Opening
   the preview does not give access to the container's agents or files.
 - **Runs as a normal user**, not root, with every Linux capability dropped
   and no way to gain new privileges.

@@ -51,6 +51,44 @@ test('acp open explains when acp is not running or the token is wrong', async ()
   await running(async base => {
     printed.length = 0;
     assert.equal(await openAcp(base, 'wrong-token-'.repeat(3), {say:line => printed.push(line), launch:async () => {}, linger:0}), 1);
-    assert.match(printed.join('\n'), /refused/);
+    assert.match(printed.join('\n'), /different ACP/);
   });
 });
+
+async function started(env: NodeJS.ProcessEnv) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-start-'));
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
+  const server = startUi({dataDir:dir, worktreeDir:path.join(dir,'worktrees')}, 0, '127.0.0.1', {ACP_API_TOKEN:token, ...env});
+  try { await new Promise<void>(resolve => server.once('listening', resolve)); await new Promise(resolve => setImmediate(resolve)); }
+  finally { console.log = log; }
+  const base = `http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const close = async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); fs.rmSync(dir,{recursive:true,force:true}); };
+  return {base, lines, close};
+}
+
+test('where acp cannot see whose browser it is, acp start prints a link that opens it with one click, once', async () => {
+  const {base, lines, close} = await started({ACP_OPEN_COMMAND:'docker compose exec acp acp open'});
+  try {
+    const line = lines.find(text => text.includes('#acp-code='));
+    assert.ok(line, lines.join('\n'));
+    assert.match(line, /docker compose exec acp acp open/);
+    const code = /#acp-code=([A-Za-z0-9_-]+)/.exec(line)![1];
+    const open = () => fetch(base+'/api/access',{method:'POST',headers:{origin:base,'content-type':'application/json','x-acp-open-code':code},body:'{}'});
+    assert.equal((await open()).status, 200);
+  } finally { await close(); }
+  // Inside the desktop app, or at a public address, no link is printed.
+  for (const env of [{ACP_OPEN_COMMAND:'acp open', ACP_DESKTOP_INSTANCE:'desk'}, {ACP_OPEN_COMMAND:'acp open', ACP_PUBLIC_BASE_URL:'https://workspace.example'}]) {
+    const quiet = await started(env);
+    await quiet.close();
+    assert.ok(!quiet.lines.some(text => text.includes('#acp-code=')), JSON.stringify(env));
+  }
+});
+
+test('the desktop app\'s own token, added outside the page, also pins the tab to its server', async () => running(async base => {
+  const opened = await fetch(base+'/api/access',{method:'POST',headers:{origin:base,'content-type':'application/json',authorization:`Bearer ${token}`},body:'{}'});
+  assert.equal(opened.status, 200);
+  assert.ok(opened.headers.get('x-acp-instance-id'));
+  assert.equal(opened.headers.get('set-cookie'), null);
+}));

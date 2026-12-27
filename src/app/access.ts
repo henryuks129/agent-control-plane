@@ -84,11 +84,11 @@ export function accessGate(token: string, options: AccessOptions = {}) {
     if (++wrongCodes >= wrongCodesAllowed) { codes.clear(); wrongCodes = 0; }
     return false;
   }
-  function mint(): string {
+  function mint(seconds = codeLifetime): string {
     for (const [code, expires] of codes) if (expires <= now()) codes.delete(code);
     if (codes.size >= 4) codes.delete(codes.keys().next().value!);
     const code = randomBytes(24).toString('base64url');
-    codes.set(code, now() + codeLifetime * 1000);
+    codes.set(code, now() + seconds * 1000);
     return code;
   }
   const bearer = (request: http.IncomingMessage) => request.headers.authorization !== undefined && authorized(request);
@@ -146,12 +146,15 @@ export function accessGate(token: string, options: AccessOptions = {}) {
       grants.set(request, () => authorized(request));
     }
     if (url.pathname === '/api/access') {
-      if (browser) response.setHeader('x-acp-instance-id', instance);
+      // The desktop app adds its token in its own main process, unseen by the page; its tab is pinned too.
+    if (browser || request.headers.authorization !== undefined) response.setHeader('x-acp-instance-id', instance);
       response.writeHead(200, {'content-type':'application/json'});
       response.end(JSON.stringify({authorized:true}));
       return true;
     }
     return false;
   };
-  return Object.assign(gate, {authorized});
+  /** A link acp prints itself where it cannot see whose browser connects: one click, once. */
+  const link = (seconds: number) => options.codes ? mint(seconds) : undefined;
+  return Object.assign(gate, {authorized, link});
 }

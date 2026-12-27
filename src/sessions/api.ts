@@ -75,7 +75,7 @@ function checkToken(token: string, where: string): string {
 function withFileLock<T>(file: string, work: () => T): T {
   const lock = `${file}.lock`;
   try { fs.mkdirSync(lock); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Another ACP holds the API token publication lock. Retry after it finishes; remove a stale lock only after all ACP servers have stopped.');
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Another ACP is setting up this data folder. Try again in a moment.');
     throw error;
   }
   try {
@@ -118,7 +118,7 @@ export function apiToken(dataDir: string, env: NodeJS.ProcessEnv = process.env, 
         try {
           restrict(draft);
         } catch (error) {
-          throw new Error(`ACP could not make ${file} private to your account (${error instanceof Error ? error.message : String(error)}), so it did not write a token there. Set ACP_API_TOKEN instead.`);
+          throw new Error(`ACP could not make ${file} private to your account (${error instanceof Error ? error.message : String(error)}), so it did not start. Keep ACP's data folder (ACP_DATA_DIR) inside your own user folder.`);
         }
       }
       fs.appendFileSync(draft, `${randomBytes(32).toString('base64url')}\n`);
@@ -161,7 +161,7 @@ export function createSessionsApi(given: Where, deps: SessionDeps, options: { to
 
     if (!(options.authorized ? options.authorized(request) : holdsToken(request, options.token))) {
       response.setHeader('www-authenticate', 'Bearer');
-      json(response, 401, { error: `The sessions API needs Authorization: Bearer <token>. The token is in ${path.join(where.dataDir, 'api-token')}, or set it with ACP_API_TOKEN.` });
+      json(response, 401, { error: 'This workspace is private. Open ACP in your browser on the computer running it.' });
       return true;
     }
 

@@ -20,7 +20,7 @@ export async function openAcp(base: string, token: string, deps: {say: (line: st
     deps.say(`acp is not running at ${base}. Start it with \`acp start\`, then run \`acp open\` again.`);
     return 1;
   }
-  if (response.status === 401) { deps.say(`acp at ${base} refused the request: it was started with a different access token.`); return 1; }
+  if (response.status === 401) { deps.say(`acp at ${base} is a different ACP, with its own data folder. Run \`acp open\` from the folder you started that one in.`); return 1; }
   if (response.status === 404) { deps.say(`acp at ${base} serves a public address, so it does not open browsers with a code.`); return 1; }
   if (!response.ok) { deps.say(`acp at ${base} answered ${response.status}.`); return 1; }
   const {code, expiresIn} = await response.json() as {code: string; expiresIn: number};

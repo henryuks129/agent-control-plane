@@ -16,11 +16,17 @@ import { createAppApi } from '../app/api.js';
 import { serveWeb } from '../app/static.js';
 import { apiToken, createSessionsApi } from '../sessions/api.js';
 import { accessGate } from '../app/access.js';
+import { localBase } from './open.js';
 
 import { realSessionDeps } from '../sessions/process.js';
+import { watchQueues } from '../sessions/queue.js';
+import { computerStart, SERVER_BUSY_MS } from '../sessions/service.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { allowedHostNames, hostRefusal, trustedOrigins, writeRefusal } from './guard.js';
+
+// Long enough to find the line in a log, short enough that an old log is no key.
+const startLinkSeconds = 15 * 60;
 
 /** acp's version, from its package.json, whether it runs from the sources or the build. */
 function version(): string {
@@ -51,14 +57,28 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   // a code from `acp open`. A public address gets neither route.
   const openCommand = env.ACP_OPEN_COMMAND?.trim() || 'acp open';
   const authorize = accessGate(token, {local:localNames.includes(host) && !publicAddress, codes:!publicAddress, openCommand});
+  // For every way into the server, so none can start what was queued before it.
+  let startedAt = 0;
+  const sessionDeps = (where: Parameters<typeof realSessionDeps>[0]) => ({ ...realSessionDeps(where), restartedAt: () => Math.max(computerStart(), startedAt) });
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,realSessionDeps(where),{token,trusted:origins,authorized:authorize.authorized});}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,sessionDeps(where),{token,trusted:origins,authorized:authorize.authorized});}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
-  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir,version:version()};app=createAppApi(where,realSessionDeps(where),origins);}return app(request,response,url);};
+  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir,version:version()};app=createAppApi(where,sessionDeps(where),origins);}return app(request,response,url);};
 
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
+    // Every answer names the desktop launch, so the app can refuse a page
+    // from another program that took the port after this server exited.
+    if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
+    // No connection is kept open for the desktop app. A request cut off when the server dies
+    // is resent by the browser on a new connection, with its token and past the app's checks,
+    // to whatever listens on the port by then; only a reused connection is resent.
+    // Left open: a request that passed the app's checks in the moments before it heard of the
+    // exit. Its token opens nothing, because the app makes a new one for every server start
+    // (first open, switch, Try Again) and this server keeps it in memory only. Its body, a
+    // prompt say, can still reach the newcomer.
+    if (env.ACP_DESKTOP_INSTANCE) response.setHeader('Connection', 'close');
     try {
       const wrongHost=hostRefusal(request.headers.host,allowedHosts);
       if (wrongHost) return json(response,403,{error:wrongHost});
@@ -69,10 +89,7 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       if (await appApi(request, response, url)) return;
       if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
       if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: settings.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:settings.dataDir})); }
-      if (url.pathname === '/healthz') {
-        if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
-        return json(response, 200, { status: 'ok' });
-      }
+      if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
       if (serveWeb(request, response, url)) return;
       return json(response, 404, { error: 'Not found' });
     } catch (error) {
@@ -81,8 +98,22 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   });
   server.listen(port, host, () => {
     console.log(`acp: http://${host}:${port}`);
-    // Where browsers cannot be matched to this user, say how to open one.
-    if (!publicAddress && (env.ACP_OPEN_COMMAND?.trim() || !['linux','darwin'].includes(process.platform) || !localNames.includes(host))) console.log(`acp: to open it in your browser, run: ${openCommand}`);
+    // Where browsers cannot be matched to this user (Windows for now, a
+    // container), print a link that opens it with one click, used once. The
+    // desktop app needs none: it adds its own token, unseen by the page.
+    if (!publicAddress && !env.ACP_DESKTOP_INSTANCE && (env.ACP_OPEN_COMMAND?.trim() || !['linux','darwin'].includes(process.platform) || !localNames.includes(host))) {
+      const address = server.address();
+      const code = authorize.link(startLinkSeconds);
+      if (code && address && typeof address === 'object') console.log(`acp: open ACP in your browser (this link works once, for ${startLinkSeconds / 60} minutes; for a new one run ${openCommand}): ${localBase(host, address.port)}/#acp-code=${code}`);
+    }
+    // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
+    startedAt = Date.now();
+    const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };
+    const stopWatching = watchQueues(where, sessionDeps(where));
+    // Stopped when the close is asked for, not when it ends: an open event stream
+    // keeps the server up, and nothing queued may start while it shuts down.
+    const close = server.close.bind(server);
+    server.close = (done?: (error?: Error) => void) => { stopWatching(); return close(done); };
   });
   return server;
 }

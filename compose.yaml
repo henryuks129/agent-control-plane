@@ -1,6 +1,7 @@
 # Run ACP in a container on your own computer.
 #   docker compose up -d      start it
-#   docker compose exec acp acp open   open it in your browser (single-use address)
+#   docker compose logs acp   click the "open ACP in your browser" link (works once)
+#   docker compose exec acp acp open   print a new link
 #   docker compose logs -f    watch what it is doing
 #   docker compose down       stop it (your data stays in the acp-data volume)
 # Step-by-step guide: docs/guides/docker.md
