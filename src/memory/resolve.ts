@@ -27,7 +27,7 @@ export interface MemoryBundle {
   sections: MemorySection[];
   /** Relevant rules that did not fit the budget. The agent can ask for them by name. */
   omittedRules: string[];
-  /** Memory files left out because they link outside the project. Named so the agent can say so; their text is never read. */
+  /** Memory files left out because each is a link, or is in a linked folder. Named so the agent can say so; their text is never read. */
   refused?: string[];
 }
 
@@ -148,7 +148,7 @@ export function renderBundle(bundle: MemoryBundle): string {
   }
   if (bundle.refused?.length) {
     // The agent is told, so it does not act as if no such rule existed; the text itself is never read.
-    parts.push(`Memory files left out because they link outside the project: ${bundle.refused.join(', ')}. Tell the user; they can replace each link with the file itself.`);
+    parts.push(`Memory files left out because each is a link, or is in a linked folder: ${bundle.refused.join(', ')}. Tell the user; they can replace each link with the file itself.`);
   }
   return parts.join('\n\n') + '\n';
 }

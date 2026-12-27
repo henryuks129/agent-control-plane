@@ -17,7 +17,7 @@ import { parseRule, type Rule } from './rules.js';
 export interface ProjectMemory {
   knowledge: string;
   rules: Rule[];
-  /** Memory files left out because they lead outside the project, relative to its root. */
+  /** Memory files left out because each is a link, or is in a linked folder, relative to the root. */
   refused?: string[];
 }
 
@@ -95,6 +95,9 @@ export function requireOwnPath(root: string, relative: string): void {
 export function initProjectMemory(root: string): string[] {
   const created: string[] = [];
 
+  // A dangling link would make the template land wherever it points.
+  requireOwnPath(root, '.acp/knowledge.md');
+  requireOwnPath(root, '.acp/rules');
   const knowledge = path.join(root, '.acp', 'knowledge.md');
   if (!fs.existsSync(knowledge)) {
     fs.mkdirSync(path.dirname(knowledge), { recursive: true });

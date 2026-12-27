@@ -272,7 +272,7 @@ export function syncProject(root: string, options: { check?: boolean } = {}): Sy
   for (const rule of memory.rules) {
     for (const kind of findSecrets(`${rule.body}\n${rule.check ?? ''}`)) report.problems.push(`${kind} found in .acp/rules/${rule.name}.md. Remove it, then sync again.`);
   }
-  for (const file of memory.refused ?? []) report.problems.push(`${file} points outside the project, so ACP did not read it. Replace the link with the file itself.`);
+  for (const file of memory.refused ?? []) report.problems.push(`${file} is a link, or is in a linked folder, so ACP did not read it. Replace the link with the file itself.`);
   if (report.problems.length > 0) return report;
 
   // Nothing to share yet. Do not add an empty block to someone's AGENTS.md.

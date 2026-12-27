@@ -176,7 +176,7 @@ test('a knowledge file that links outside the project is not read, and sync says
   const memory = loadProjectMemory(root);
   assert.equal(memory.knowledge, '');
   assert.deepEqual(memory.refused, ['.acp/knowledge.md']);
-  assert.match(syncProject(root).problems.join(' '), /\.acp\/knowledge\.md.*outside/);
+  assert.match(syncProject(root).problems.join(' '), /\.acp\/knowledge\.md is a link, or is in a linked folder/);
 });
 
 test('a .acp folder that links outside the project is not read', () => {
@@ -374,7 +374,7 @@ test('memory left out because it links outside the project is named in what agen
   const bundle = resolveMemory({ project: loadProjectMemory(root), files: ['src/a.ts'] });
   assert.deepEqual(bundle.refused, ['.acp/rules/outside.md']);
   const text = renderBundle(bundle);
-  assert.match(text, /\.acp\/rules\/outside\.md/);
+  assert.match(text, /left out because each is a link, or is in a linked folder: \.acp\/rules\/outside\.md/);
   assert.doesNotMatch(text, /Private rule/);
 });
 
@@ -538,4 +538,14 @@ test('a checkpoint is not written through a linked .acp/local, nor read through 
   fs.mkdirSync(path.join(other, '.acp', 'local', 'checkpoints'), { recursive: true });
   fs.symlinkSync(path.join(elsewhere, 'private.md'), path.join(other, '.acp', 'local', 'checkpoints', 'task-two.md'));
   assert.equal(readCheckpoint(other, 'task two'), null);
+});
+
+
+test('setup does not create the knowledge file where a dangling link points', () => {
+  const root = tempProject();
+  const elsewhere = tempProject();
+  fs.mkdirSync(path.join(root, '.acp'));
+  fs.symlinkSync(path.join(elsewhere, 'made-by-acp.md'), path.join(root, '.acp', 'knowledge.md'));
+  assert.throws(() => initProjectMemory(root), /link/);
+  assert.equal(fs.existsSync(path.join(elsewhere, 'made-by-acp.md')), false);
 });
