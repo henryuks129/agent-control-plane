@@ -125,13 +125,14 @@ test('a code is given only for a fresh proof of the secret, each proof once', as
   const challenge = await fetch(base+'/api/access/challenge',{method:'POST',headers:{'content-type':'application/json','x-acp-challenge':mine},body:'{}'});
   assert.equal(challenge.status, 200);
   const {nonce, proof} = await challenge.json() as {nonce: string; proof: string};
-  assert.equal(proof, createHmac('sha256', token).update(`acp-server\n${mine}`).digest('base64url'), 'the server proves it holds the secret');
-  const answer = createHmac('sha256', token).update(`acp-client\n${nonce}`).digest('base64url');
+  const port = new URL(base).port;
+  assert.equal(proof, createHmac('sha256', token).update(`acp-server\n${port}\n${mine}`).digest('base64url'), 'the server proves it holds the secret, for this port');
+  const answer = createHmac('sha256', token).update(`acp-client\n${port}\n${nonce}`).digest('base64url');
   const ask = (headers: Record<string,string>) => fetch(base+'/api/access/code',{method:'POST',headers:{'content-type':'application/json',...headers},body:'{}'});
   assert.equal((await ask({'x-acp-nonce':nonce,'x-acp-proof':'x'.repeat(answer.length)})).status, 401, 'a wrong proof');
   assert.equal((await ask({'x-acp-nonce':nonce,'x-acp-proof':answer})).status, 401, 'the nonce was spent by the wrong try');
   const again = await (await fetch(base+'/api/access/challenge',{method:'POST',headers:{'content-type':'application/json','x-acp-challenge':mine},body:'{}'})).json() as {nonce: string};
-  const right = createHmac('sha256', token).update(`acp-client\n${again.nonce}`).digest('base64url');
+  const right = createHmac('sha256', token).update(`acp-client\n${port}\n${again.nonce}`).digest('base64url');
   assert.equal((await ask({'x-acp-nonce':again.nonce,'x-acp-proof':right})).status, 200);
   assert.equal((await ask({'x-acp-nonce':again.nonce,'x-acp-proof':right})).status, 401, 'used once');
 }));
@@ -149,4 +150,40 @@ test('acp start prints a link only where it is needed and can work', async () =>
   assert.equal(startHint('192.168.1.20', 'win32', {}, false), 'lan');
   assert.equal(startHint('127.0.0.1', 'win32', {ACP_DESKTOP_INSTANCE:'d'}, false), 'none');
   assert.equal(startHint('0.0.0.0', 'win32', {}, true), 'none');
+});
+
+/** A program on another port that hands everything on to the real acp, or sends acp open there. */
+async function standIn(real: string, mode: 'relay' | 'redirect') {
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', async () => {
+      if (mode === 'redirect') { response.writeHead(307, {location: real + request.url}); response.end(); return; }
+      const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) => !['host','connection','content-length'].includes(name))) as Record<string,string>;
+      const answer = await fetch(real + request.url, {method:request.method, headers, body:request.method === 'POST' ? body : undefined});
+      response.writeHead(answer.status, Object.fromEntries(answer.headers));
+      response.end(await answer.text());
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {base:`http://127.0.0.1:${(server.address() as {port:number}).port}`, close:() => { server.closeAllConnections(); server.close(); }};
+}
+
+test('a program on another port cannot pass acp open on to the real acp, by relaying or redirecting', async () => running(async real => {
+  for (const mode of ['relay', 'redirect'] as const) {
+    const fake = await standIn(real, mode);
+    const printed: string[] = [];
+    let launched = false;
+    try {
+      assert.equal(await openAcp(fake.base, token, {say:line => printed.push(line), launch:async () => { launched = true; }, linger:0}), 1, mode);
+    } finally { fake.close(); }
+    assert.equal(launched, false, mode);
+    assert.match(printed.join('\n'), /not your ACP/, mode);
+  }
+}));
+
+test('acp open says why when acp listens only on a LAN address', async () => {
+  const printed: string[] = [];
+  assert.equal(await openAcp('http://192.0.2.10:4317', token, {say:line => printed.push(line), launch:async () => {}, linger:0}), 1);
+  assert.match(printed.join('\n'), /only at 127\.0\.0\.1 or localhost/);
 });

@@ -113,3 +113,15 @@ test('any good code that arrives is spent, even where it was not needed', async 
   assert.equal((await call({headers:{cookie, 'x-acp-open-code':second}})).status, 200, 'already signed in');
   assert.equal((await call({headers:{'x-acp-open-code':second}})).status, 401, 'another browser cannot use it after');
 });
+
+test('a challenge lasts a minute', async () => {
+  const {proofOf} = await import('../src/app/access.js');
+  let now = 1000;
+  const call = harness({local:false, codes:true, owner:owner('unknown'), now:() => now});
+  const asked = await call({path:'/api/access/challenge', headers:{'x-acp-challenge':'c'.repeat(32)}});
+  assert.equal(asked.status, 200);
+  const nonce = asked.body.nonce as string;
+  now += 61_000;
+  const late = await call({path:'/api/access/code', headers:{'x-acp-nonce':nonce, 'x-acp-proof':proofOf(token, 'client', 4317, nonce)}});
+  assert.equal(late.status, 401);
+});

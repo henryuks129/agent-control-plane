@@ -7,8 +7,13 @@ let redirecting = false;
 // A single-use code from `acp open`. Used for the first request only.
 let openCode: string | undefined;
 
+// One notice at a time: the event stream retries every second.
+let notice: HTMLElement | undefined;
+
 function say(text: string) {
+  if (notice?.isConnected) { notice.textContent = text; return; }
   const note = document.createElement('p');
+  notice = note;
   note.setAttribute('role', 'alert');
   note.textContent = text;
   const root = document.getElementById('root')!;
@@ -38,6 +43,8 @@ async function connect(): Promise<boolean> {
   const actual = response.headers.get('x-acp-instance-id');
   if (!response.ok || !actual || (instance && actual !== instance)) return false;
   instance = actual;
+  notice?.remove();
+  notice = undefined;
   return true;
 }
 
@@ -49,6 +56,7 @@ function ensureAccess(): Promise<boolean> {
 /** A refused request has not run its handler. Renew once, then replay only a reusable body. */
 export async function accessFetch(input: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(input, init);
+  if (response.ok && notice) { notice.remove(); notice = undefined; }
   if (response.status !== 401 || init?.signal?.aborted || (init?.body !== undefined && typeof init.body !== 'string')) return response;
   if (await ensureAccess()) {
     await response.body?.cancel();

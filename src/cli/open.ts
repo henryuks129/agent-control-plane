@@ -17,7 +17,15 @@ export type Launch = (file: string) => Promise<void>;
 export async function openAcp(base: string, token: string, deps: {say: (line: string) => void; launch?: Launch; linger?: number}): Promise<number> {
   // The secret is never sent. Another account can listen on this port while
   // acp is not running; it would then learn nothing, and get no proof back.
-  const post = (route: string, headers: Record<string,string>) => fetch(`${base}${route}`, {method:'POST', headers:{'content-type':'application/json', ...headers}, body:'{}', signal:AbortSignal.timeout(5000)});
+  const target = new URL(base);
+  // Browsers open the workspace only at a loopback name.
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) {
+    deps.say(`acp listens on ${target.hostname} alone, and browsers open the workspace only at 127.0.0.1 or localhost. Set ACP_UI_HOST to 127.0.0.1, or to 0.0.0.0 to keep ${target.hostname} too.`);
+    return 1;
+  }
+  const port = target.port || (target.protocol === 'https:' ? '443' : '80');
+  // Never follow a redirect: the answer must come from the port asked, and a redirect is "not your ACP".
+  const post = (route: string, headers: Record<string,string>) => fetch(`${base}${route}`, {method:'POST', redirect:'manual', headers:{'content-type':'application/json', ...headers}, body:'{}', signal:AbortSignal.timeout(5000)});
   const mine = randomBytes(24).toString('base64url');
   let challenge: Response;
   try { challenge = await post('/api/access/challenge', {'x-acp-challenge':mine}); }
@@ -27,13 +35,13 @@ export async function openAcp(base: string, token: string, deps: {say: (line: st
   }
   if (challenge.status === 404) { deps.say(`acp at ${base} serves a public address, so it does not open browsers with a code.`); return 1; }
   const offered = challenge.ok ? await challenge.json().catch(() => ({})) as {nonce?: unknown; proof?: unknown} : {};
-  const expected = Buffer.from(proofOf(token, 'server', mine));
+  const expected = Buffer.from(proofOf(token, 'server', port, mine));
   const given = Buffer.from(typeof offered.proof === 'string' ? offered.proof : '');
   if (typeof offered.nonce !== 'string' || given.length !== expected.length || !timingSafeEqual(given, expected)) {
     deps.say(`What answers at ${base} is not your ACP (it may be another one, with its own data folder, or another program). Nothing was sent to it and no browser was opened.`);
     return 1;
   }
-  const response = await post('/api/access/code', {'x-acp-nonce':offered.nonce, 'x-acp-proof':proofOf(token, 'client', offered.nonce)}).catch(() => undefined);
+  const response = await post('/api/access/code', {'x-acp-nonce':offered.nonce, 'x-acp-proof':proofOf(token, 'client', port, offered.nonce)}).catch(() => undefined);
   if (!response?.ok) { deps.say(`acp at ${base} did not give a code${response ? ` (it answered ${response.status})` : ''}. Run \`acp open\` again.`); return 1; }
   const {code, expiresIn} = await response.json() as {code: string; expiresIn: number};
   const address = `${base}/#acp-code=${code}`;

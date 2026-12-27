@@ -57,3 +57,27 @@ test('when the app is already showing, the notice goes over it and nothing on th
     void seen;
   } finally { globalThis.fetch = original; }
 });
+
+test('refusals show one notice, not one each, and it goes once access works again', async () => {
+  const {accessFetch} = await import('../web/src/access.js');
+  const original = globalThis.fetch;
+  let refuse = true;
+  globalThis.fetch = async input => input === '/api/access'
+    ? (refuse ? new Response(JSON.stringify({error:'To open this workspace, run `acp open` on the computer running acp.', open:'acp open'}), {status:401}) : new Response('{}', {status:200, headers:{'x-acp-instance-id':'one'}}))
+    : new Response('{}', {status:refuse ? 401 : 200});
+  page('');
+  const shown = new Set<object>();
+  const removed = new Set<object>();
+  Object.assign(globalThis.document, {
+    getElementById:() => ({childElementCount:3, replaceChildren:() => {}}),
+    body:{append:(node: {isConnected: boolean}) => { node.isConnected = true; shown.add(node); }},
+    createElement:() => { const node = {setAttribute:() => {}, textContent:'', style:{cssText:''}, isConnected:false, remove:() => { removed.add(node); node.isConnected = false; }}; return node; },
+  });
+  try {
+    for (let i = 0; i < 5; i++) await accessFetch('/api/app/threads');
+    assert.equal(shown.size, 1, 'one notice');
+    refuse = false;
+    assert.equal((await accessFetch('/api/app/threads')).status, 200);
+    assert.equal(removed.size, 1, 'gone once access works');
+  } finally { globalThis.fetch = original; }
+});
