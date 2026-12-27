@@ -41,13 +41,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: check
+      - name: Check the branch, the version and the tag
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(node -p "require('./desktop/package.json').version")"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
             echo "::error::The tag is $GITHUB_REF_NAME but desktop/package.json says $tag."
+            exit 1
+          fi
+          # Checked by name: an older branch can hold a commit that is on main too.
+          if [ "$GITHUB_REF_TYPE" != tag ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::This was started from $GITHUB_REF_NAME. Run it from main."
             exit 1
           fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -59,6 +65,10 @@ jobs:
           if grep -qxF "$tag" <<<"$published"; then
             echo "::notice::$tag is already published. For a new release, raise the version in desktop/package.json."
             echo "build=false" >>"$GITHUB_OUTPUT"
+          elif tagged=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") && [ "$tagged" != "$GITHUB_SHA" ]; then
+            # GitHub would publish under the tag that exists, whatever was built.
+            echo "::error::The tag $tag is on another commit ($tagged). Raise the version in desktop/package.json."
+            exit 1
           else
             echo "build=true" >>"$GITHUB_OUTPUT"
           fi
@@ -78,13 +88,15 @@ jobs:
     name: Draft release
     needs: [plan, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.plan.outputs.tag }}
+      # The draft's title until its files are checked.
+      UNCHECKED: 'NOT READY: acp ${{ needs.plan.outputs.tag }}'
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -93,13 +105,22 @@ jobs:
       - name: Check the files against their checksums
         working-directory: files
         run: sha256sum --check --strict SHA256SUMS.txt
-      - name: Make the draft
+      - name: Make the draft, marked not ready
+        id: make
         run: |
           # GitHub allows two drafts for one tag; never leave the maintainer to guess which is right.
           existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
           if grep -qxF "$TAG" <<<"$existing"; then
             echo "::error::A release or draft for $TAG already exists. Delete the draft, then run this job again."
             exit 1
+          fi
+          # Again, after the builds: a tag made meanwhile would name other sources than these files.
+          if [ -n "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref')" ]; then
+            tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::The tag $TAG is on another commit ($tagged). Raise the version in desktop/package.json."
+              exit 1
+            fi
           fi
           cat >notes.md <<NOTES
           The acp desktop app for macOS, Windows and Linux.
@@ -117,13 +138,36 @@ jobs:
 
           SHA256SUMS.txt holds each file's SHA-256 checksum.
           NOTES
-          gh release create "$TAG" files/* --draft --target "$GITHUB_SHA" \
-            --title "acp $TAG" --notes-file notes.md
-          # Every file must have arrived whole before anyone is told to publish.
-          sent=$(cd files && for file in *; do echo "$file $(stat -c %s "$file")"; done | LC_ALL=C sort)
-          held=$(gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"' | LC_ALL=C sort)
-          if [ "$sent" != "$held" ]; then
-            echo "::error::The draft for $TAG is not complete. Delete it, then run this job again."
+          # From here a failure may leave a draft, which the last step removes.
+          echo "made=true" >>"$GITHUB_OUTPUT"
+          # A pre-release never becomes the latest release, so a draft someone
+          # publishes too early does not reach the download links.
+          gh release create "$TAG" files/* --draft --prerelease --target "$GITHUB_SHA" \
+            --title "$UNCHECKED" --notes-file notes.md
+      - name: Check what GitHub stored, then mark the draft ready
+        run: |
+          id=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft and .tag_name == env.TAG and .name == env.UNCHECKED) | .id')
+          if [ -z "$id" ]; then
+            echo "::error::The draft for $TAG is gone, or was published before it was checked."
             exit 1
           fi
-          echo "Draft made. Publish it from https://github.com/$GH_REPO/releases" >>"$GITHUB_STEP_SUMMARY"
+          # Downloaded again and compared byte by byte, the checksum file included.
+          gh release download "$TAG" --dir stored
+          if ! diff -rq files stored; then
+            echo "::error::GitHub does not hold the files that were built for $TAG."
+            exit 1
+          fi
+          state=$(gh api -X PATCH "repos/$GH_REPO/releases/$id" -f name="acp $TAG" -F prerelease=false \
+            --jq '"\(.draft) \(.prerelease) \(.target_commitish)"')
+          if [ "$state" != "true false $GITHUB_SHA" ]; then
+            echo "::error::The draft for $TAG is not as expected: $state"
+            exit 1
+          fi
+          echo "The draft **acp $TAG** is checked, from commit $GITHUB_SHA. Publish it from https://github.com/$GH_REPO/releases" >>"$GITHUB_STEP_SUMMARY"
+      - name: Remove a draft that did not pass
+        # Only one this run made, and only while it is an unchecked draft: never
+        # an earlier draft, a checked one or a published release.
+        if: (failure() || cancelled()) && steps.make.outputs.made == 'true'
+        run: |
+          gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft and .tag_name == env.TAG and .name == env.UNCHECKED) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done

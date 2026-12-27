@@ -134,20 +134,26 @@ For the maintainer. A release holds what is on `main`.
    a pull request.
 2. Merge `dev` into `main`.
 3. On GitHub, open **Actions**, **Release**, **Run workflow**, and choose the
-   branch `main`. It builds, checks and starts the app on all six systems,
-   then makes a draft. If any build fails, there is no draft.
-4. Open **Releases** and the draft. It should hold ten installers and
-   `SHA256SUMS.txt`. Download the one for your computer and try it with the
+   branch `main`; it refuses any other. It builds, checks and starts the app
+   on all six systems, makes a draft, then downloads the draft's files and
+   compares them with what was built. A run that fails removes its own draft.
+4. **Wait until the run is green.** Its summary names the draft and the
+   commit. Then open **Releases** and that draft: its title is `acp` and the
+   version. While the title starts with **NOT READY**, or if the run failed,
+   do not publish it; delete it if it is still there. Otherwise download the file for your computer and try it with the
    steps above.
 5. Choose **Publish release**, with "Set as the latest release" on and
    "pre-release" off: the landing page links to the latest release. This also
-   makes the version's tag. The workflow starts again for the tag, sees that
-   the version is published and stops.
+   makes the version's tag, so do not make that tag yourself while a draft
+   waits. The workflow starts again for the tag, sees that the version is
+   published and stops.
 6. The first time only: turn on the downloads on the landing page and deploy
    it. Do this after step 5, never before: until a release is published, every
    download link is a dead link, and a draft does not count.
 
-If a draft is wrong, delete it and run the workflow again.
+If a draft is wrong, delete it and run the workflow again. Delete it first:
+the workflow finds an earlier draft only at the end, after all six builds,
+because only its last job is allowed to see drafts.
 
 **If a job never starts.** GitHub sometimes has no Apple silicon Mac free. It
 gives up on the waiting job after about 15 minutes, and no setting in the

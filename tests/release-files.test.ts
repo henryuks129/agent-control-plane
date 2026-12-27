@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -86,8 +87,6 @@ test('the release is started by a version tag or by hand, never by a pull reques
   const create = /gh release create[^\n]*(?:\\\n[^\n]*)*/.exec(workflow)?.[0] ?? '';
   assert.match(create, /--draft/);
   assert.doesNotMatch(workflow, /--draft=false|gh release (?:edit|delete)/);
-  // A draft that lost a file on the way must fail the run, not wait to be published.
-  assert.match(job(workflow, 'draft'), /gh release view "\$TAG" --json assets/);
 });
 
 test('every action in the desktop and release workflows is pinned to a commit', () => {
@@ -113,4 +112,162 @@ test('the guide names every released file, and its first-open steps never switch
   assert.ok(guide.includes(release.CHECKSUMS));
   for (const words of [/not signed/, /Privacy & Security/, /Open Anyway/, /Run anyway/, /Smart App Control/, /US\$99 a year/]) assert.match(guide, words);
   assert.doesNotMatch(guide, /spctl|master-disable|--no-sandbox|apparmor_restrict|xattr|right-click|Control-click and/i);
+});
+
+// ---- The workflow's own steps, run against a stand-in for gh that keeps
+// releases in a folder. The real gh is never reached: the stand-in comes
+// first on PATH, and the steps get no token. The steps run on Linux only.
+
+const TAG = 'v9.9.9';
+const SHA = 'a'.repeat(40);
+const posix = { skip: process.platform === 'win32' ? 'the steps are for a Linux runner' : false };
+
+/** The script of a named step. */
+function step(name: string): string {
+  const lines = repoFile('.github/workflows/release.yml').split('\n');
+  const at = lines.findIndex(line => line.trim() === `- name: ${name}`);
+  assert.ok(at >= 0, `the step "${name}" exists`);
+  const run = lines.findIndex((line, index) => index > at && line.trim() === 'run: |');
+  const end = lines.findIndex((line, index) => index > run && line.trim() !== '' && !line.startsWith(' '.repeat(10)));
+  return lines.slice(run + 1, end < 0 ? undefined : end).map(line => line.slice(10)).join('\n');
+}
+
+const GH = `#!/bin/bash
+set -eo pipefail
+db="$STATE/releases.json"
+filter=.; method=GET; name=; args=("$@")
+for ((i = 0; i < \${#args[@]}; i++)); do case "\${args[i]}" in
+  --jq) filter="\${args[i+1]}";; -X) method="\${args[i+1]}";; name=*) name="\${args[i]#name=}";;
+  --title) title="\${args[i+1]}";; --target) target="\${args[i+1]}";; --dir) dir="\${args[i+1]}";; repos/*) path="\${args[i]}";;
+esac; done
+save() { cat >"$db.new"; mv "$db.new" "$db"; }
+case "$1 $2:$method" in
+  "release create:"*)
+    pre=false; [[ " $* " == *" --prerelease "* ]] && pre=true
+    jq --arg t "$3" --arg n "$title" --arg c "$target" --argjson p $pre '. + [{id: 7, tag_name: $t, name: $n, target_commitish: $c, draft: true, prerelease: $p}]' "$db" | save
+    for file in "\${@:4}"; do [ -f "$file" ] && [[ "$file" == files/* ]] && cp "$file" "$STATE/assets/"; [ -z "$FAIL_UPLOAD" ] || exit 1; done
+    [ -z "$DAMAGE" ] || printf 'XXX' >"$STATE/assets/$DAMAGE"
+    [ -z "$PUBLISHED_EARLY" ] || jq 'map(.draft = false)' "$db" | save;;
+  "release download:"*) mkdir -p "$dir"; cp "$STATE/assets/"* "$dir/";;
+  "api "*:PATCH) jq --arg n "$name" 'map(if .id == 7 then .name = $n | .prerelease = false else . end)' "$db" | save; jq -r ".[] | select(.id == 7) | $filter" "$db";;
+  "api "*:DELETE) jq --argjson id "\${path##*/}" 'map(select(.id != $id))' "$db" | save;;
+  "api "*) case "$path" in
+    */releases) jq -r "$filter" "$db";;
+    */matching-refs/*) jq -r "$filter" "$STATE/tags.json";;
+    */commits/*) printf '%s\\n' "$TAGGED";;
+    *) exit 9;; esac;;
+  *) exit 9;;
+esac
+`;
+
+interface Release { id: number; tag_name: string; name: string; target_commitish: string; draft: boolean; prerelease: boolean }
+
+function bench(releases: Release[] = [], tagged = '') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-release-run-'));
+  const at = (...parts: string[]) => path.join(root, ...parts);
+  for (const folder of ['bin', 'state/assets', 'work/files']) fs.mkdirSync(at(folder), { recursive: true });
+  fs.writeFileSync(at('bin/gh'), GH, { mode: 0o755 });
+  fs.writeFileSync(at('state/releases.json'), JSON.stringify(releases));
+  fs.writeFileSync(at('state/tags.json'), JSON.stringify(tagged ? [{ ref: `refs/tags/${TAG}` }] : []));
+  fs.writeFileSync(at('work/files/a.dmg'), 'abc');
+  fs.writeFileSync(at('work/files/SHA256SUMS.txt'), 'sum');
+  const run = (name: string, env: Record<string, string> = {}, cwd = at('work')) => {
+    fs.writeFileSync(at('output'), '');
+    const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step(name)], { cwd, encoding: 'utf8', env: {
+      PATH: [at('bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(':'), HOME: root, STATE: at('state'), TAGGED: tagged,
+      TAG, UNCHECKED: `NOT READY: acp ${TAG}`, GH_REPO: 'o/r', GITHUB_REPOSITORY: 'o/r', GITHUB_SHA: SHA, GITHUB_OUTPUT: at('output'), GITHUB_STEP_SUMMARY: at('summary'), ...env } });
+    return { ok: result.status === 0, said: result.stdout + result.stderr, output: fs.readFileSync(at('output'), 'utf8') };
+  };
+  return { run, at, releases: () => JSON.parse(fs.readFileSync(at('state/releases.json'), 'utf8')) as Release[] };
+}
+
+const MAKE = 'Make the draft, marked not ready';
+const CHECK = 'Check what GitHub stored, then mark the draft ready';
+const CLEAN = 'Remove a draft that did not pass';
+
+test('a draft is marked not ready, and kept from becoming the latest release, until its stored files are checked', posix, () => {
+  const { run, releases } = bench();
+  const made = run(MAKE);
+  assert.ok(made.ok, made.said);
+  assert.match(made.output, /made=true/);
+  assert.deepEqual(releases().map(({ name, draft, prerelease }) => ({ name, draft, prerelease })), [{ name: `NOT READY: acp ${TAG}`, draft: true, prerelease: true }]);
+  const checked = run(CHECK);
+  assert.ok(checked.ok, checked.said);
+  assert.deepEqual(releases().map(({ name, draft, prerelease, target_commitish }) => ({ name, draft, prerelease, target_commitish })), [{ name: `acp ${TAG}`, draft: true, prerelease: false, target_commitish: SHA }]);
+});
+
+test('a stored file that differs, even at the same length, fails the run and its draft is removed', posix, () => {
+  const { run, releases } = bench();
+  assert.ok(run(MAKE, { DAMAGE: 'a.dmg' }).ok);
+  assert.equal(run(CHECK).ok, false);
+  assert.match(releases()[0].name, /^NOT READY/);
+  assert.ok(run(CLEAN).ok);
+  assert.deepEqual(releases(), []);
+});
+
+test('an upload that breaks off leaves nothing behind', posix, () => {
+  const { run, releases } = bench();
+  const made = run(MAKE, { FAIL_UPLOAD: '1' });
+  assert.equal(made.ok, false);
+  assert.match(made.output, /made=true/, 'so the clean-up step runs');
+  assert.ok(run(CLEAN).ok);
+  assert.deepEqual(releases(), []);
+});
+
+test('a release or draft that was there before is refused and never touched', posix, () => {
+  const before: Release = { id: 3, tag_name: TAG, name: `acp ${TAG}`, target_commitish: SHA, draft: true, prerelease: false };
+  const { run, releases } = bench([before]);
+  const made = run(MAKE);
+  assert.equal(made.ok, false);
+  assert.match(made.said, /already exists/);
+  assert.doesNotMatch(made.output, /made=true/, 'so the clean-up step is skipped');
+  assert.ok(run(CLEAN).ok);
+  assert.deepEqual(releases(), [before]);
+});
+
+test('a draft published before it was checked is reported and not deleted', posix, () => {
+  const { run, releases } = bench();
+  assert.ok(run(MAKE, { PUBLISHED_EARLY: '1' }).ok);
+  assert.equal(run(CHECK).ok, false);
+  assert.ok(run(CLEAN).ok);
+  assert.equal(releases().length, 1);
+  assert.equal(releases()[0].prerelease, true, 'and it is not the latest release');
+});
+
+test('a version tag on another commit stops the draft; one on this commit does not', posix, () => {
+  const other = bench([], 'b'.repeat(40));
+  const made = other.run(MAKE);
+  assert.equal(made.ok, false);
+  assert.match(made.said, /another commit/);
+  assert.deepEqual(other.releases(), []);
+  assert.ok(bench([], SHA).run(MAKE).ok);
+});
+
+test('only main itself, or a matching tag on it, is planned for release', posix, () => {
+  const { run, at } = bench();
+  const repo = at('repo');
+  fs.mkdirSync(path.join(repo, 'desktop'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'desktop/package.json'), JSON.stringify({ version: TAG.slice(1) }));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-qm', 'one');
+  const old = git('rev-parse', 'HEAD');
+  git('commit', '-qm', 'two', '--allow-empty');
+  const main = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', main);
+  git('commit', '-qm', 'not on main', '--allow-empty');
+  const beyond = git('rev-parse', 'HEAD');
+  const plan = (sha: string, ref: string) => run('Check the branch, the version and the tag', { GITHUB_SHA: sha, GITHUB_REF: ref, GITHUB_REF_TYPE: ref.startsWith('refs/tags/') ? 'tag' : 'branch', GITHUB_REF_NAME: ref.split('/').pop()! }, repo);
+
+  const good = plan(main, 'refs/heads/main');
+  assert.ok(good.ok, good.said);
+  assert.match(good.output, /build=true/);
+  // An older branch whose commit is on main is still not main.
+  assert.match(plan(old, 'refs/heads/old').said, /Run it from main/);
+  assert.match(plan(beyond, `refs/tags/${TAG}`).said, /Only what is on main/);
+  assert.match(plan(main, 'refs/tags/v1.0.0').said, /package\.json says/);
+  git('tag', TAG, old);
+  assert.match(plan(main, 'refs/heads/main').said, /another commit/);
+  assert.ok(plan(old, `refs/tags/${TAG}`).ok);
 });
