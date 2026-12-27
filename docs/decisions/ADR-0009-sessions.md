@@ -286,6 +286,39 @@ choice stands for that choice.
 **Storage.** `session_questions`: session, turn, questions, state, and the
 session as it was, to go back to when the answer's turn does not start.
 
+### 11. Plan first
+
+The person can ask for a plan before anything changes. The agent works that
+turn in the read-only mode it already has (§2) and replies with the plan. The
+session then shows `needs you`, and the person either goes ahead or says what
+to change, which gives a new plan. Only the go-ahead lets the agent edit, in
+the session's own worktree as always; the result still needs approval.
+
+**Held by the mode, not by the prompt.** While a plan is wanted the session's
+stored mode is `ask`, so each agent's own read-only mode applies: Codex's
+sandbox, and the plan modes of Claude Code and OpenCode. The go-ahead sets it
+to `edit` in the transaction that opens its turn. An older ACP that opens such
+a session therefore also only reads. An agent without a read-only mode is
+refused.
+
+**A go-ahead is for the plan that was read.** It names the turn that wrote the
+plan and is refused when a newer turn exists. A turn that failed or was stopped
+leaves nothing to go ahead with; the next message carries on planning.
+
+**The queue** waits while a plan is ready, and goes on after the go-ahead has
+had its turn. Words about the plan do not wait behind it: what is queued was
+written for after the work. A message that itself asks for a plan is never
+queued, because the queue would lose that wish and let the agent edit; a busy
+session refuses it.
+
+**Skills** chosen for the request stay until its plan has been carried out.
+
+**In the terminal.** `acp new <agent> --plan "<request>"` starts with a plan
+and `acp go <session>` goes ahead. `acp send` says what to change.
+
+**Storage.** One column, `sessions.plan`: `writing` or `ready`. The plan is
+the agent's message in the session's output, not a second copy.
+
 ## Consequences
 
 - Several agents can work in one project at once, each on its own branch,

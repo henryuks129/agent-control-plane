@@ -5,14 +5,15 @@
 import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
 import type { QueuePause } from '../app/contracts.js';
-import { answerQuestion, readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
+import { answerQuestion, goAhead, readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
 import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
 import { runTurn } from './worker.js';
 
 export const SESSIONS_USAGE = `Session commands:
-  acp new <agent> [--name n] [--edit] [--model m] [--files a,b] [--timeout min] "<request>"
+  acp new <agent> [--name n] [--edit | --plan] [--model m] [--files a,b] [--timeout min] "<request>"
                                   start a session: the agent works in the background in its own worktree
+                                  (--plan: it writes a plan first and edits after your go-ahead)
   acp sessions [--all]            this project's sessions (--all: every project's)
   acp sessions <session>          one session: its turns and its checkpoint
   acp send <session> "<message>"  a follow-up, in the same agent conversation once ACP has recorded it;
@@ -24,6 +25,7 @@ export const SESSIONS_USAGE = `Session commands:
   acp answer <session> "<answer>"...
                                   answer what the agent asked: one answer for each question,
                                   as the number of a choice or in your own words
+  acp go <session>                let the agent carry out the plan it wrote
   acp stop <session>              stop the agent, or cancel its question; the worktree and branch are kept`;
 
 type Result = { output: string; exitCode: number };
@@ -80,7 +82,11 @@ function asked(session: Session): string[] {
   ];
 }
 
+/** What the person can do with a finished plan. */
+const planned = (session: Session) => `Go ahead with: acp go ${session.name}, or say what to change with: acp send ${session.name} "<message>"`;
+
 function ended(session: Session): string {
+  if (session.plan === 'ready') return `${session.name}'s plan is ready. ${planned(session)}`;
   if (session.question && session.status === 'needs you') return [`${session.name} needs your answer: ${session.reason}.`, ...asked(session)].join('\n');
   if (session.status === 'done') return `${session.name} is done. Review with: ${reviewCommand(session)}, or send a follow-up with: acp send ${session.name} "<message>"`;
   if (session.status === 'needs you') return `${session.name} needs you: ${session.reason ?? 'the last turn did not finish'}.`;
@@ -101,11 +107,13 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     let name: string | undefined;
     let model: string | undefined;
     let mode: 'ask' | 'edit' = 'ask'; // the safe choice unless the person asks for edits
+    let planFirst = false;
     let files: string[] = [];
     let timeoutMinutes: number | undefined;
     const words: string[] = [];
     for (let i = 1; i < args.length; i++) {
       if (args[i] === '--edit') mode = 'edit';
+      else if (args[i] === '--plan') planFirst = true;
       else if (args[i] === '--name') name = args[++i];
       else if (args[i] === '--model') model = args[++i];
       else if (args[i] === '--files') files = (args[++i] ?? '').split(',').map(file => file.trim()).filter(Boolean);
@@ -116,7 +124,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     }
     const request = words.join(' ').trim();
     if (!agent || !request) return { output: SESSIONS_USAGE, exitCode: 1 };
-    const session = await startSession(where, { agent, request, name, mode, model, files, timeoutMinutes }, deps);
+    const session = await startSession(where, { agent, request, name, mode, model, files, timeoutMinutes, planFirst }, deps);
     if (session.status === 'needs you') return { output: notStarted(session), exitCode: 1 };
     return {
       output: [
@@ -150,6 +158,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
           'Turns:',
           ...turns.map(turn => `  ${turn.n}. ${turn.request.split('\n')[0]}${turn.outcome ? `  (${turn.outcome})` : '  (working)'}`),
           ...(session.question && session.status !== 'working' ? ['', 'Needs your answer:', ...asked(session)] : []),
+          ...(session.plan === 'ready' ? ['', planned(session)] : []),
           ...(queue.messages.length ? ['', 'Queued:', ...queue.messages.map((message, i) => `  ${i + 1}. ${message.text.split('\n')[0]}`)] : []),
           ...(queue.paused ? [pausedLine(session, queue.paused)] : []),
           ...(session.checkpoint ? ['', renderCheckpoint(session.checkpoint)] : []),
@@ -198,13 +207,21 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     return { output: `Answered ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
   }
 
+  if (command === 'sessions:go') {
+    if (args.length !== 1) return { output: SESSIONS_USAGE, exitCode: 1 };
+    const { session: current } = await showSession(where, args[0], deps);
+    const session = await goAhead(where, args[0], current.turns, deps);
+    if (session.status === 'needs you') return { output: notStarted(session), exitCode: 1 };
+    return { output: `${session.name} carries out its plan (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
+  }
+
   if (command === 'sessions:follow') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await followSession(where, args[0], deps.write, { ...deps, startNext: () => startQueued(where, deps) });
     // The turn may have ended well and what waited behind it still not start.
     const { messages, paused } = readQueue(where, session.id);
     const left = paused ? `\n${plural(messages.length, 'message')} still waiting. ${pausedLine(session, paused)}` : '';
-    return { output: `\n${ended(session)}${left}`, exitCode: session.status === 'needs you' ? 1 : 0 };
+    return { output: `\n${ended(session)}${left}`, exitCode: session.status === 'needs you' && session.plan !== 'ready' ? 1 : 0 };
   }
 
   if (command === 'sessions:stop') {

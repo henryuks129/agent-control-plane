@@ -2,7 +2,7 @@ import { accessHeaders } from './access';
 // The typed client for acp's `/api/app` endpoints. Types come from the
 // server's own contract file, so the two cannot drift apart unnoticed.
 import type {
-  AnswerRequest, Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
+  AnswerRequest, Attachment, Capabilities, FolderListing, FollowUpRequest, GoAheadRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   EditQueuedRequest, SentMessage, SlashEntry, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary,
   ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
@@ -61,11 +61,12 @@ export const api = {
   threads: () => call<{ threads: ThreadSummary[] }>('/threads'),
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),
   start: (request: NewThreadRequest) => post<ThreadSummary>('/threads', request),
-  send: (id: string, text: string, context?: MessageContext, agent?: string) => post<SentMessage>(`/threads/${enc(id)}/messages`, { text, context, agent, queue: true } satisfies FollowUpRequest),
+  send: (id: string, text: string, context?: MessageContext, agent?: string, planFirst?: boolean) => post<SentMessage>(`/threads/${enc(id)}/messages`, { text, context, agent, planFirst, queue: true } satisfies FollowUpRequest),
   editQueued: (id: string, message: string, edit: EditQueuedRequest) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/edit`, edit),
   moveQueued: (id: string, message: string, direction: 'up' | 'down') => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/move`, { direction }),
   removeQueued: (id: string, message: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/remove`),
   resumeQueue: (id: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/resume`),
+  goAhead: (id: string, turn: number) => post<ThreadSummary>(`/threads/${enc(id)}/go`, { turn } satisfies GoAheadRequest),
   answer: (id: string, answer: AnswerRequest) => post<ThreadSummary>(`/threads/${enc(id)}/answer`, answer),
   stop: (id: string) => post<ThreadSummary>(`/threads/${enc(id)}/stop`),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),

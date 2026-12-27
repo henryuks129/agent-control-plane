@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
-import { AgentMark, Soon } from './ui';
+import { AgentMark } from './ui';
 
 interface Props {
   agents: AgentInfo[];
@@ -13,6 +13,9 @@ interface Props {
   onAgent?: (id: string) => void;
   mode?: ThreadMode;
   onMode?: (mode: ThreadMode) => void;
+  /** Whether the agent plans first and waits for a go-ahead. Without `onPlanFirst` there is no choice to make. */
+  planFirst?: boolean;
+  onPlanFirst?: (planFirst: boolean) => void;
   onSend: (text: string, context?: MessageContext) => Promise<boolean>;
   /** The agent is busy: a message sent now waits in the thread's queue. */
   working?: boolean;
@@ -35,7 +38,7 @@ const loadSlash = () => {
   return entries;
 };
 
-export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
+export function Composer({ agents, agent, onAgent, mode, onMode, planFirst = false, onPlanFirst, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
   const [text, setText] = useState(initial);
   const [menu, setMenu] = useState<'' | 'slash' | 'at' | 'plus' | 'folder' | 'skills'>('');
   // What + added to this message. Uploads happen as soon as a file is picked.
@@ -233,13 +236,18 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           ) : current ? (
             <span className="row xs secondary" style={{ padding: '0 6px' }}><AgentMark agent={current.id} name={current.name} size="sm" /><span className="lbl">{current.name}</span></span>
           ) : null}
-          {onMode && mode && (
+          {onMode && mode && !planFirst && (
             <button className={`quiet ${mode === 'edit' ? 'on' : ''}`} aria-pressed={mode === 'edit'} onClick={() => onMode(mode === 'edit' ? 'ask' : 'edit')}
               title={mode === 'edit' ? 'The agent may change files in its own worktree' : 'The agent reads and answers; it cannot change files'}>
               <Icon name={mode === 'edit' ? 'file' : 'lock'} /><span className="lbl">{mode === 'edit' ? 'Can edit' : 'Read only'}</span>
             </button>
           )}
-          <button className="quiet" disabled title="Plan first is not built yet"><Icon name="plan" /><span className="lbl">Plan first</span><Soon /></button>
+          {onPlanFirst && (
+            <button className={`quiet ${planFirst ? 'on' : ''}`} aria-pressed={planFirst} onClick={() => onPlanFirst(!planFirst)}
+              title={planFirst ? 'The agent writes a plan and changes nothing until you say go ahead' : 'Ask for a plan before anything changes'}>
+              <Icon name="plan" /><span className="lbl">Plan first</span>
+            </button>
+          )}
           <span className="spacer" />
           <button className="quiet icon-btn" disabled aria-label="Hold to talk (not built yet)" title="Voice is not built yet"><Icon name="mic" /></button>
           {working && onStop && <button className="quiet icon-btn" onClick={onStop} aria-label="Stop the agent" title="Stop the agent"><Icon name="stop" /></button>}

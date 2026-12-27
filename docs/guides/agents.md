@@ -251,3 +251,19 @@ acp answer fix-login 2 "240 px"
 ```
 
 What is queued waits until you have answered. Stop cancels the question.
+
+### Ask for a plan first
+
+Press "Plan first" in the message box. The agent can only read; it replies with
+a plan. Press "Go ahead" to let it edit in its own worktree, or say in the
+message box what to change and get a new plan. In the terminal:
+
+```bash
+acp new codex --plan "Move the settings into one file"
+```
+
+```bash
+acp go move-the-settings-into
+```
+
+What is queued starts after the plan has been carried out.

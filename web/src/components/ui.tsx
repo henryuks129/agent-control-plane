@@ -32,8 +32,8 @@ export function AgentMark({ agent, name, size = '' }: { agent: string; name?: st
 
 const STATUS_LABEL: Record<ThreadStatus, string> = { working: 'Working', 'needs-you': 'Needs you', done: 'Done', stopped: 'Stopped' };
 
-/** An open question is what the person can act on, so it is named before the status. */
-export const statusLabel = (thread: Pick<ThreadSummary, 'status' | 'question'>) => (thread.question ? 'Needs your answer' : STATUS_LABEL[thread.status]);
+/** An open question or a finished plan is what the person can act on, so it is named before the status. */
+export const statusLabel = (thread: Pick<ThreadSummary, 'status' | 'question' | 'plan'>) => (thread.question ? 'Needs your answer' : thread.plan === 'ready' ? 'Plan ready' : STATUS_LABEL[thread.status]);
 
 export function StatusDot({ status }: { status: ThreadStatus }) {
   const cls = status === 'working' ? '' : status === 'needs-you' ? 'wait' : 'off';
@@ -41,7 +41,7 @@ export function StatusDot({ status }: { status: ThreadStatus }) {
   return <span className={`dot ${cls}`} title={STATUS_LABEL[status]} />;
 }
 
-export function StateLabel({ thread }: { thread: Pick<ThreadSummary, 'status' | 'question'> }) {
+export function StateLabel({ thread }: { thread: Pick<ThreadSummary, 'status' | 'question' | 'plan'> }) {
   const { status } = thread;
   if (status === 'done') return <span className="state"><Icon name="check" />Done</span>;
   if (status === 'working') return <span className="state"><span className="dot" />Working</span>;

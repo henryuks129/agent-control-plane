@@ -125,6 +125,8 @@ export interface ThreadSummary {
   decided: 'approved' | 'rejected' | null;
   /** What the agent waits for the person to answer, or null. */
   question: ThreadQuestion | null;
+  /** The person asked for a plan first. `ready`: it waits for their go-ahead, or for what to change. Until then the agent only reads. */
+  plan: 'writing' | 'ready' | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -245,6 +247,8 @@ export interface NewThreadRequest {
   agent: string;
   request: string;
   mode?: ThreadMode;
+  /** Write a plan, and edit only after the person's go-ahead. `mode` is then not used. */
+  planFirst?: boolean;
   model?: string;
   name?: string;
   context?: MessageContext;
@@ -259,6 +263,13 @@ export interface FollowUpRequest {
   model?: string;
   /** Wait in the thread's queue when the agent is working. Without it, a busy thread refuses the message. */
   queue?: boolean;
+  /** Write a plan, and edit only after the person's go-ahead. Such a message never waits: a busy thread refuses it. */
+  planFirst?: boolean;
+}
+
+export interface GoAheadRequest {
+  /** The turn whose plan the person read, so a go-ahead is never taken for a newer one. */
+  turn: number;
 }
 
 /** A file uploaded for a message. Kept in acp's data folder until a message uses it. */

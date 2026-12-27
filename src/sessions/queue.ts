@@ -22,6 +22,8 @@ export interface Message {
   agent?: string;
   model?: string;
   context?: unknown;
+  /** Write a plan and wait for the person's go-ahead before editing. */
+  planFirst?: boolean;
 }
 
 /** Sends a message now, with what + added to it. */
@@ -31,6 +33,7 @@ export async function sendMessage(where: Where, ref: string, message: Message, d
   return sendFollowUp(where, ref, context && words ? `${words}${contextBlock(context)}` : words, deps, {
     agent: message.agent,
     model: message.model,
+    planFirst: message.planFirst,
     queued,
     halted,
     // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
@@ -45,6 +48,8 @@ export async function sendMessage(where: Where, ref: string, message: Message, d
 export async function sendOrQueue(where: Where, ref: string, message: Message, deps: SessionDeps): Promise<{ session: Session; queued: boolean }> {
   const text = message.text.trim();
   if (!text) throw new Error('A follow-up needs a message.');
+  // The queue keeps no such wish, and losing it would let the agent edit unasked: refused instead while the agent is busy.
+  if (message.planFirst) return { session: await sendMessage(where, ref, message, deps), queued: false };
   if (message.model) checkModelName(message.model);
   const project = await projectOf(where.root);
   // What is wrong already is said now, while the person is looking; it is
@@ -92,6 +97,10 @@ export async function answerQuestion(where: Where, ref: string, answer: { questi
   if (session.question?.id === question.id) throw new Error('ACP could not start its background worker, so your answer was not sent. Try again');
   return session;
 }
+
+/** The person's go-ahead for the plan that turn `turn` wrote: the agent carries it out and may edit from now on. */
+export const goAhead = (where: Where, ref: string, turn: number, deps: SessionDeps, halted?: () => boolean): Promise<Session> =>
+  sendFollowUp(where, ref, 'Go ahead with the plan.', deps, { goAhead: turn, halted });
 
 export function readQueue(where: Pick<Where, 'dataDir' | 'busyMs'>, sessionId: string): ThreadQueue {
   return withStore(where, store => ({

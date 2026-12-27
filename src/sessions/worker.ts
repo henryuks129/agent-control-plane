@@ -112,6 +112,10 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   return composePrompt(request, [memory, note, canAsk ? ASK_NOTE : '', history].filter(Boolean).join('\n'));
 }
 
+/** Sent with every request while the person waits for a plan. Said each time, since a follow-up reaches an agent that has already written one. */
+const PLAN_NOTE = `# Plan first
+Do not change anything yet: you can only read. Work out how you would do this and reply with the whole plan: what will change and where, in what order, how it will be checked, and anything uncertain. Keep it short enough to read in a minute. The person sees only your reply, so do not put the plan in a file or a plan tool. They will answer with a go-ahead or with changes; after changes, reply with the whole plan again.`;
+
 export async function gitState(session: Session, inspect: (args: string[]) => Promise<string> = async args => (await exec('git', args, { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout): Promise<{ changed: string[]; commits: number; gitInspection: { changed: boolean; commits: boolean } }> {
   // Independent measurements: one unavailable command must not erase the other.
   const [status, count, committed] = await Promise.allSettled([
@@ -214,7 +218,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const chosenId = firstTurn ? newAgentSessionId(session.agent) : session.agentSessionId;
   const configFile = path.resolve(dataDir, 'sessions', session.id, 'ask-tool.json');
   const ask = deps.askTool && session.launch ? askSetup(session.agent, deps.askTool(session.id, n, session.launch), { configFile, platform: process.platform, env: process.env }) : undefined;
-  const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier, ask !== undefined) : request;
+  const asked = session.plan ? `${request}\n\n${PLAN_NOTE}` : request;
+  const prompt = firstTurn ? await promptFor(session, dataDir, asked, earlier, ask !== undefined) : asked;
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
   let reported = session.agentSessionId;
@@ -343,8 +348,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const measured = { ...checkpoint, ...(await gitState(session)) };
   const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured });
   if (ended) {
-    append(log, ended.asked ? '\n· asked you a question\n' : `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
-    emit('status', ended.asked ? 'asked you a question' : ended.reason ?? ended.status, ended.status);
+    const said = ended.asked ? 'asked you a question' : ended.planned ? 'wrote a plan' : undefined;
+    append(log, said ? `\n· ${said}\n` : `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
+    emit('status', said ?? ended.reason ?? ended.status, ended.status);
   }
 
 

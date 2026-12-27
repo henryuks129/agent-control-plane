@@ -25,6 +25,7 @@
 //   POST /threads/:id/messages         a follow-up: FollowUpRequest (may move to another agent or model; `queue` lets it wait)
 //   POST /threads/:id/queue/resume     start a paused queue again
 //   POST /threads/:id/queue/:message/edit | move | remove   change a message that still waits
+//   POST /threads/:id/go               let the agent carry out its plan: GoAheadRequest
 //   POST /threads/:id/stop             stop the agent
 //   GET  /threads/:id/changes          what the thread changed, from Git
 //   GET  /threads/:id/diff?revision=…  the whole diff of that revision, when the page's copy was cut
@@ -51,7 +52,7 @@ import { listAgents, type AgentStatus } from '../providers/detect.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
-import { answerQuestion, editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
+import { answerQuestion, editQueued, goAhead, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
 import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
@@ -112,6 +113,12 @@ async function readBody(request: http.IncomingMessage): Promise<Record<string, u
   return value;
 }
 
+const optionalBoolean = (value: unknown, field: string) => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') throw new HttpError(400, `${field} must be true or false`);
+  return value;
+};
+
 const optionalString = (value: unknown, field: string) => {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') throw new HttpError(400, `${field} must be a string`);
@@ -170,6 +177,7 @@ function toSummary(session: Session, decision: ReviewDecision | null = null): Th
     decided: decision?.verdict ?? null,
     // The turn that asked may still be going on, and a closed thread takes no answer.
     question: session.status === 'working' || decision ? null : session.question ?? null,
+    plan: session.plan ?? null,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
   };
@@ -345,6 +353,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     checks.push(session.status === 'done' ? { name: 'Agent finished', state: 'passed', detail: `Turn ${session.turns} ended normally` }
       : session.status === 'working' ? { name: 'Agent finished', state: 'unknown', detail: 'Still working' }
       : session.question ? { name: 'Agent finished', state: 'unknown', detail: 'Waiting for your answer' }
+      : session.plan === 'ready' ? { name: 'Agent finished', state: 'unknown', detail: 'Its plan waits for your go-ahead' }
       : { name: 'Agent finished', state: 'failed', detail: session.status === 'stopped' ? 'Stopped by you' : session.reason ?? 'The last turn did not finish' });
     checks.push(changes.files.length
       ? { name: 'Changes', state: 'passed', detail: `${plural(changes.files.length, 'file')} · +${changes.added} −${changes.removed}` }
@@ -559,7 +568,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         const session = (await showSession(where, ref, deps)).session;
         const thread = toSummary(session, withDecisions(where.dataDir, store => store.get(session.id)));
         const queue = readQueue(where, session.id);
-        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}|${thread.question?.id}|${JSON.stringify(queue)}`;
+        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}|${thread.question?.id}|${thread.plan}|${JSON.stringify(queue)}`;
         if (key !== last && send({ type: 'thread', thread, queue })) last = key;
       } catch { /* read again next time */ }
     };
@@ -647,6 +656,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         if (area === 'threads' && !ref) {
           const mode = input.mode ?? 'ask';
           if (mode !== 'ask' && mode !== 'edit') throw new HttpError(400, 'mode must be "ask" or "edit"');
+          const planFirst = optionalBoolean(input.planFirst, 'planFirst');
           const words = optionalString(input.request, 'request') ?? '';
           const context = resolveContext(await projectRoot(), where.dataDir, input.context);
           const session = await startSession(where, {
@@ -655,6 +665,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
             name: optionalString(input.name, 'name'),
             model: optionalString(input.model, 'model'),
             mode,
+            planFirst,
             // Chosen folders also pick the path rules the agent is given.
             files: context?.folders ?? [],
             // Saved before the agent starts, so a turn never runs without the record the page shows it from.
@@ -668,7 +679,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           // A decided thread is closed: more work there could never be approved.
           // Taken in turn with approvals, so a follow-up and an approval are never both let in.
           // sendFollowUp refuses a closed thread whichever API it comes through.
-          const message = { text: optionalString(input.text, 'text') ?? '', agent: optionalString(input.agent, 'agent'), model: optionalString(input.model, 'model'), context: input.context };
+          const message = { text: optionalString(input.text, 'text') ?? '', agent: optionalString(input.agent, 'agent'), model: optionalString(input.model, 'model'), context: input.context, planFirst: optionalBoolean(input.planFirst, 'planFirst') };
           const followUp = async () => input.queue === true
             ? sendOrQueue(where, ref, message, deps)
             : { session: await sendMessage(where, ref, message, deps), queued: false };
@@ -682,6 +693,14 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           if (typeof question !== 'string' || !Array.isArray(answers) || !answers.every(answer => typeof answer === 'string')) throw new HttpError(400, 'Name the question and give a list of answers');
           // Taken in turn with approvals, as a follow-up is.
           const send = () => answerQuestion(where, ref, { question, answers }, deps);
+          const turn = approvals.then(send, send);
+          approvals = turn.catch(() => {});
+          return json(response, 200, toSummary(await turn)), true;
+        }
+        if (area === 'threads' && ref && action === 'go') {
+          const { turn: read } = input;
+          if (!Number.isInteger(read)) throw new HttpError(400, 'Name the turn whose plan you read');
+          const send = () => goAhead(where, ref, read as number, deps);
           const turn = approvals.then(send, send);
           approvals = turn.catch(() => {});
           return json(response, 200, toSummary(await turn)), true;
