@@ -4,6 +4,7 @@
 
 import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
+import type { QueuePause } from '../app/contracts.js';
 import { followSession, readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
 import { listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
@@ -32,6 +33,7 @@ const PAUSED = {
   restarted: 'this was queued before acp or this computer last started',
   'not-started': 'the next message could not start',
 };
+const pausedLine = (session: Session, paused: QueuePause) => `Queue paused: ${PAUSED[paused.why]}${paused.detail ? ` (${paused.detail})` : ''}. Carry on with: acp send ${session.name} --resume`;
 const agentName = (session: Session) => agentById(session.agent)?.name ?? session.agent;
 
 function table(sessions: Session[], showProject: boolean): string {
@@ -134,7 +136,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
           'Turns:',
           ...turns.map(turn => `  ${turn.n}. ${turn.request.split('\n')[0]}${turn.outcome ? `  (${turn.outcome})` : '  (working)'}`),
           ...(queue.messages.length ? ['', 'Queued:', ...queue.messages.map((message, i) => `  ${i + 1}. ${message.text.split('\n')[0]}`)] : []),
-          ...(queue.paused ? [`Queue paused: ${PAUSED[queue.paused.why]}${queue.paused.detail ? ` (${queue.paused.detail})` : ''}. Carry on with: acp send ${session.name} --resume`] : []),
+          ...(queue.paused ? [pausedLine(session, queue.paused)] : []),
           ...(session.checkpoint ? ['', renderCheckpoint(session.checkpoint)] : []),
         ].join('\n'),
         exitCode: 0,
@@ -173,7 +175,10 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   if (command === 'sessions:follow') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await followSession(where, args[0], deps.write, deps);
-    return { output: `\n${ended(session)}`, exitCode: session.status === 'needs you' ? 1 : 0 };
+    // The turn may have ended well and what waited behind it still not start.
+    const { messages, paused } = readQueue(where, session.id);
+    const left = paused ? `\n${plural(messages.length, 'message')} still waiting. ${pausedLine(session, paused)}` : '';
+    return { output: `\n${ended(session)}${left}`, exitCode: session.status === 'needs you' ? 1 : 0 };
   }
 
   if (command === 'sessions:stop') {

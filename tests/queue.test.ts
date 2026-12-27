@@ -304,6 +304,19 @@ test('acp follow starts what waits when no worker is left to', async () => {
   assert.deepEqual(await p.requests(id), ['First', 'Second']);
 });
 
+test('acp follow says that messages still wait, and why, when it ends with the queue paused', async () => {
+  const p = setup();
+  const id = await goneBeforeConfirming(p);
+  const deps = { ...p.deps, startWorker: () => undefined, write: () => {} };
+  await startQueued(p.where, deps);
+  const { output } = await runSessionsCommand('sessions:follow', [id], p.where, deps);
+  assert.match(output, /is done/);
+  assert.match(output, /1 message still waiting\. Queue paused: the next message could not start \(.*could not start.*\)\. Carry on with: acp send \S+ --resume/);
+  // Nothing waits any more: nothing to add.
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  assert.doesNotMatch((await runSessionsCommand('sessions:follow', [id], p.where, deps)).output, /waiting|paused/);
+});
+
 test('acp sessions starts what waits when no worker is left to', async () => {
   const p = setup();
   const id = await goneBeforeConfirming(p);
