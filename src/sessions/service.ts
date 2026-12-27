@@ -406,7 +406,9 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     // The queue is held first: a message about to start is either held here
     // or already the open turn, which is then the one stopped.
     const waiting = store.queue.next(id) !== undefined;
-    store.queue.pause(id, 'stopped');
+    // With nothing to stop, a queue that is paused already keeps its reason:
+    // it can be the only thing that says a message may have run before.
+    if (waiting || store.get(id)!.status === 'working') store.queue.pause(id, 'stopped');
     const found = store.get(id)!;
     if (found.status !== 'working') {
       if (waiting) return found;
@@ -476,12 +478,19 @@ export function readOutput(dataDir: string, sessionId: string, from: number): { 
   return { text: buffer.toString('utf8'), next: size };
 }
 
+/** How long `acp follow` leaves the next message to the worker, and then waits between looks. */
+const START_NEXT_MS = 2000;
+
 /**
  * Prints the session's output and keeps printing as it grows, until the
  * current turn and any queued message that may still start have ended.
  * Returns the session as it ended.
+ *
+ * `startNext` starts what waits. The worker does that after its turn, but one
+ * that was lost never will, and with the app closed nothing else looks: the
+ * following would wait for good.
  */
-export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Checks & { pollMs?: number }): Promise<Session> {
+export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Checks & { pollMs?: number; startNext?: () => Promise<void> }): Promise<Session> {
   const project = await projectOf(where.root);
   const id = withStore(where, store => find(store, project, ref).id);
   let offset = 0;
@@ -490,20 +499,36 @@ export async function followSession(where: Where, ref: string, write: (text: str
     if (text) write(text);
     offset = next;
   };
-  for (;;) {
-    drain();
-    const { session, more } = withStore(where, store => {
-      reconcile(store, deps);
-      // The queue is read first: a message leaves it only as its turn opens,
-      // so one that starts in between shows as a working session.
-      const more = store.queue.next(id) !== undefined && !store.closed(id);
-      return { session: store.get(id)!, more };
-    });
-    if (session.status !== 'working' && !more) {
-      // The worker writes its last lines before it marks the turn ended.
+  let idleSince: number | undefined;
+  let starting: Promise<void> | undefined;
+  try {
+    for (;;) {
       drain();
-      return session;
+      const { session, more } = withStore(where, store => {
+        reconcile(store, deps);
+        // The queue is read first: a message leaves it only as its turn opens,
+        // so one that starts in between shows as a working session.
+        const more = store.queue.next(id) !== undefined && !store.closed(id);
+        return { session: store.get(id)!, more };
+      });
+      // What a start of its own still changes belongs in the answer too.
+      if (session.status !== 'working' && !more && !starting) {
+        // The worker writes its last lines before it marks the turn ended.
+        drain();
+        return session;
+      }
+      if (session.status === 'working' || starting) idleSince = undefined;
+      else if (Date.now() - (idleSince ??= Date.now()) >= START_NEXT_MS) {
+        // Not awaited: it may start other threads too, and checking their
+        // agents can take a minute, which must not hold up this one's output.
+        // Another process may hold the database; the next look tries again.
+        starting = deps.startNext?.().catch(() => {}).finally(() => { starting = undefined; });
+      }
+      await new Promise(resolve => setTimeout(resolve, deps.pollMs ?? 500));
     }
-    await new Promise(resolve => setTimeout(resolve, deps.pollMs ?? 500));
+  } finally {
+    // Also when a look fails: the command exits after this, which would cut
+    // off a message being started.
+    await starting;
   }
 }

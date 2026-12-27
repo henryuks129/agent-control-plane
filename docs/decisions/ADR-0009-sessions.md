@@ -207,8 +207,9 @@ again.
 
 **Who starts the next message.** The worker, after its own turn, so a queue
 moves on with the app closed, as a turn does. The server also looks every two
-seconds, for a slot freed by a stop or a lost worker. When several sessions
-wait for a slot, the one idle longest goes first.
+seconds, for a slot freed by a stop or a lost worker, and so does
+`acp follow` while the session it follows is idle with messages waiting. When
+several sessions wait for a slot, the one idle longest goes first.
 
 **Approval.** A turn is opened only if the session has no decision, checked
 under the same lock an approval is recorded with. So an approval and a queued
