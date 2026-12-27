@@ -568,3 +568,15 @@ test('a snippet folds the text as the search does, so a word-final sigma still m
   assert.match(snippet(`${'x'.repeat(100)} ΟΣ`, 'ος'), /ΟΣ/);
   assert.match(snippet(`${'x'.repeat(100)} ος`, 'ΟΣ'), /ος/);
 });
+
+test('an import with nothing removed says what was checked, not that the chat holds no secret', async () => {
+  const { root, home, dataDir } = setup();
+  claudeChats(home, root);
+  const deps = { home, rpc: noAppServer };
+  const chats = JSON.parse((await runChatsCommand(['--json'], { root, dataDir }, deps)).output) as Array<{ id: string; kind: string }>;
+  const helper = chats.find(chat => chat.kind !== 'main')!;
+  const imported = await runChatsCommand(['--import', helper.id], { root, dataDir }, deps);
+  assert.equal(imported.exitCode, 0);
+  assert.doesNotMatch(imported.output, /No secrets/i);
+  assert.match(imported.output, /known secret patterns/i);
+});
