@@ -147,23 +147,30 @@ const SPECIFIC_SECRETS: Array<[string, RegExp]> = [
 // (OPENAI_API_KEY, AWS_SECRET_ACCESS_KEY, openaiApiKey, "password"). The name
 // must end there, so `tokenizer`, `max_tokens` and `passwordHash` are code.
 const SECRET_WORD = String.raw`(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|pwd)`;
-const ASSIGNED_NAME = String.raw`(?<![A-Za-z0-9_.$-])[A-Za-z0-9_.-]*?${SECRET_WORD}(?![A-Za-z0-9])["']?\s*(?::=|=>|[:=])\s*`;
+// A name may follow `$`, as in PHP, PowerShell and Perl (`$password = ...`).
+const ASSIGNED_NAME = String.raw`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,64}?${SECRET_WORD}(?![A-Za-z0-9])["']?\s*(?::=|=>|[:=])\s*`;
 // A bare value: a long run of the characters keys are made of, as the check
 // has always matched. Only a call or an index after it (`fetchToken(user)`)
 // shows it is code.
 const BARE_VALUE = String.raw`[A-Za-z0-9_\-/+][A-Za-z0-9_\-/+=]{15,}(?![A-Za-z0-9_\-/+=(\[])`;
 // A quoted value runs to its own closing quote, spaces and the other quote
 // included, so a password is judged, and removed, whole.
-const QUOTED_VALUE = String.raw`(?<quote>["'])(?<quoted>(?:(?!\k<quote>)[^\r\n]){8,}?)\k<quote>`;
-const ASSIGNED = new RegExp(String.raw`(?<name>${ASSIGNED_NAME})(?:${QUOTED_VALUE}|(?<bare>${BARE_VALUE}))`, 'gi');
+// Backticks count as quotes, and a quote with a backslash before it does not
+// end the value.
+const QUOTED_VALUE = String.raw`(?<quote>["'${'`'}])(?<quoted>(?:\\.|(?!\k<quote>)[^\r\n\\]){8,}?)\k<quote>`;
+// A quote with no end (a log or chat line cut off) is read as a bare value.
+const ASSIGNED = new RegExp(String.raw`(?<name>${ASSIGNED_NAME})(?:${QUOTED_VALUE}|(?<open>["'${'`'}]?)(?<bare>${BARE_VALUE}))`, 'gi');
 
 // Only recognisable placeholder forms are let through, never a value that
 // merely contains such a word: a real key can hold "sample" or "your".
-// - a reference to a value kept elsewhere: $VAR, ${VAR}, {{ x }}, %(x)s, #{x}, <your key>
+// - a whole reference to a value kept elsewhere: $VAR, ${VAR}, {{ x }}, %(x)s, %{x}, #{x}, <your key>, ...
 // - one character repeated (xxxx, ****)
 // - wording made only of placeholder words, one of them a marker
 //   (your-api-key-here, REPLACE_WITH_YOUR_SECRET, changeme)
-const REFERENCE = /^(?:\$|\{\{|%\(|%\{|#\{|<[^<>]*>$|\.\.\.)/;
+// The whole value must have one of these forms; one that only starts like
+// them ("$ecretPassw0rd!", "{{abc...") is judged like any other value. $ and
+// a name is a variable, as in a shell or PHP, so "$dbPassw0rd" passes.
+const REFERENCE = /^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^{}]+\}|\{\{[^{}]*\}\}|%\([A-Za-z0-9_]+\)[sdr]|%\{[^{}]+\}|#\{[^{}]+\}|<[^<>]+>|\.{3,}|…)$/;
 const PLACEHOLDER_WORDS = new Set(['your', 'my', 'the', 'a', 'an', 'api', 'key', 'secret', 'token', 'password', 'passwd', 'pass', 'pwd', 'access', 'auth', 'client', 'private', 'bot', 'app', 'id', 'here', 'goes', 'put', 'insert', 'enter', 'replace', 'with', 'me', 'change', 'changeme', 'example', 'sample', 'placeholder', 'dummy', 'redacted', 'value', 'todo', 'xxx', 'fake', 'test', 'own', 'real', 'actual']);
 const PLACEHOLDER_MARKERS = new Set(['your', 'my', 'here', 'insert', 'enter', 'replace', 'change', 'changeme', 'example', 'sample', 'placeholder', 'dummy', 'redacted', 'todo', 'xxx', 'fake', 'test']);
 
@@ -191,9 +198,11 @@ function looksSecret(value: string, quoted: boolean): boolean {
 function assignedSecrets(text: string): Array<{ index: number; name: string; value: string; whole: string }> {
   const found: Array<{ index: number; name: string; value: string; whole: string }> = [];
   for (const match of text.matchAll(ASSIGNED)) {
-    const { name, quote, quoted, bare } = match.groups!;
+    const { quote, quoted, open, bare } = match.groups!;
     const whole = match[0];
     const value = quoted ?? bare;
+    // The opening quote of a value that never closes stays with the name.
+    const name = match.groups!.name + (open ?? '');
     if (looksSecret(value, quote !== undefined)) found.push({ index: match.index, name, value: quote ? `${quote}${value}${quote}` : value, whole });
   }
   return found;
@@ -223,7 +232,7 @@ export function redactSecrets(text: string): { text: string; count: number } {
   for (const [, pattern] of SPECIFIC_SECRETS) remove(new RegExp(pattern.source, 'g'));
   // From the end, so earlier positions stay right as the text changes.
   for (const secret of assignedSecrets(out).reverse()) {
-    const quote = /^["']/.test(secret.value) ? secret.value[0] : '';
+    const quote = /^["'`]/.test(secret.value) ? secret.value[0] : '';
     out = `${out.slice(0, secret.index)}${secret.name}${quote}${REMOVED}${quote}${out.slice(secret.index + secret.whole.length)}`;
     count++;
   }

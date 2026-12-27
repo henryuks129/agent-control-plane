@@ -16,6 +16,8 @@ const FAKE = {
   slack: ['xox' + 'b', '0'.repeat(12), '0'.repeat(13), 'FAKEfakeFAKEfakeFAKEfake'].join('-'),
   google: 'AI' + 'za' + 'Fake'.repeat(8) + 'Fak',
   long: 'fake0' + 'value1'.repeat(4),
+  /** A 20-character mixed run. */
+  v: 'Fk3' + 'q9Zx'.repeat(4) + 'W',
 };
 
 function tempProject(): string {
@@ -387,6 +389,19 @@ const CAUGHT: string[] = [
   `maps key ${FAKE.google}`,
   'ghp_' + 'Fake'.repeat(9),
   'sk-' + 'Fake0'.repeat(5),
+  // A name after $ (PHP, PowerShell, Perl).
+  `$password = '${FAKE.v}';`,
+  `$password = "${FAKE.v}"`,
+  // A quote with no end: a log or chat line cut off.
+  `password="${FAKE.v}`,
+  `token='${FAKE.v}`,
+  // Values that only start like a reference.
+  '"password": "$ecretPassw0rd!"',
+  'password = "$2b$10$' + FAKE.v + '"',
+  `password = "...${FAKE.v}"`,
+  `password = "{{${FAKE.v}"`,
+  // A value in backticks.
+  'password = `' + FAKE.v + '`',
 ];
 
 const CLEAN: string[] = [
@@ -412,6 +427,17 @@ const CLEAN: string[] = [
   'const apiKey = process.env.OPENAI_API_KEY;',
   'password: "{{ .Values.dbPassword }}"',
   'SECRET=$SECRET_FROM_VAULT',
+  '"password": "${DB_PASSWORD}"',
+  '"password": "$DB_PASSWORD"',
+  // $ and a name is a variable, as in a shell or PHP, so this reads as one too.
+  '"password": "$ecretPassw0rd"',
+  '"token": "{{ secrets.TOKEN }}"',
+  'password = "%(db_password)s"',
+  'password = "#{db_password}"',
+  'password = "..."',
+  '"password": "your-password-here"',
+  'const token = fetchTokenFromServer(user);',
+  'passwordHash: "abc12345"',
   '"node_modules/js-tokens": { "version": "4.0.0", "integrity": "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==" }',
 ];
 
@@ -434,4 +460,32 @@ test('a very long line is checked quickly', () => {
   findSecrets(line);
   redactSecrets(line);
   assert.ok(performance.now() - started < 2000, `took ${Math.round(performance.now() - started)} ms`);
+});
+
+
+test('a quoted value runs past an escaped quote and is removed whole', () => {
+  const text = 'password="abcdefgh1\\"restOfIt99"';
+  assert.deepEqual(findSecrets(text), ['assigned secret']);
+  assert.equal(redactSecrets(text).text, 'password="[secret removed]"');
+});
+
+// The assignment pattern the check used before this change. Every line it
+// caught must still be caught, so coverage cannot quietly shrink again.
+const OLD_ASSIGNED = /\b(?:api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']?[A-Za-z0-9_\-/+=]{16,}/i;
+
+test('every assignment the earlier check caught is still caught', () => {
+  const names = ['api_key', 'apikey', 'api-key', 'API_KEY', 'secret', 'token', 'Token', 'password', 'passwd'];
+  const separators = ['=', ':', ' = ', ': '];
+  const values = [FAKE.v, 'abcdefghijklmnopqrst', 'abcd/efgh+ijkl=mnop', 'a1-b2_c3-d4_e5-f6-g7', '0123456789012345'];
+  const starts = ['', '$', 'export ', '  ', '{ "'];
+  let checked = 0;
+  for (const name of names) for (const separator of separators) for (const value of values) for (const start of starts) {
+    for (const [open, close] of [['', ''], ['"', '"'], ["'", "'"], ['"', ''], ["'", '']]) {
+      const text = `${start}${name}${start === '{ "' ? '"' : ''}${separator}${open}${value}${close}`;
+      if (!OLD_ASSIGNED.test(text)) continue;
+      checked++;
+      assert.notDeepEqual(findSecrets(text), [], `no longer caught: ${text}`);
+    }
+  }
+  assert.ok(checked > 500, `only ${checked} lines checked`);
 });
