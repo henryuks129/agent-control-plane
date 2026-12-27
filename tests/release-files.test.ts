@@ -104,3 +104,11 @@ test('pull requests gather the release files too, after every build passed, with
   // A Mac app whose signature is broken is called "damaged" once downloaded, with no way to open it.
   assert.match(job(workflow, 'build'), /codesign --verify --deep --strict/);
 });
+
+test('the guide names every released file, and its first-open steps never switch off protection for the whole computer', () => {
+  const guide = repoFile('docs/guides/desktop.md').replace(/\s+/g, ' ');
+  for (const { name } of release.FILES) if (!name.endsWith('.zip')) assert.ok(guide.includes(name), name);
+  assert.ok(guide.includes(release.CHECKSUMS));
+  for (const words of [/not signed/, /Privacy & Security/, /Open Anyway/, /Run anyway/, /Smart App Control/, /US\$99 a year/]) assert.match(guide, words);
+  assert.doesNotMatch(guide, /spctl|master-disable|--no-sandbox|apparmor_restrict|xattr|right-click|Control-click and/i);
+});

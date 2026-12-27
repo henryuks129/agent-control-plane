@@ -144,7 +144,8 @@ For the maintainer. A release holds what is on `main`.
    "pre-release" off: the landing page links to the latest release. This also
    makes the version's tag. The workflow starts again for the tag, sees that
    the version is published and stops.
-6. The first time only: in `site/index.html`, change `data-release="none"` to
-   `data-release="published"` through a pull request, then deploy the page.
+6. The first time only: turn on the downloads on the landing page and deploy
+   it. Do this after step 5, never before: until a release is published, every
+   download link is a dead link, and a draft does not count.
 
 If a draft is wrong, delete it and run the workflow again.
