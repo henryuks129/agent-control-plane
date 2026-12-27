@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
+import { keepsMenuOpen } from '../message-box';
 import { AgentMark, Soon } from './ui';
 
 interface Props {
@@ -48,13 +49,15 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const [browse, setBrowse] = useState<FolderListing | null>(null);
   const [plusError, setPlusError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const box = useRef<HTMLDivElement>(null);
-  // The + menus stay open while you work in them; a click elsewhere closes them.
+  // A menu stays open while you work in it; a press anywhere else, the rest of
+  // the message box included, closes it. So does Escape, wherever the focus is.
   useEffect(() => {
     if (!menu) return;
-    const outside = (event: MouseEvent) => { if (!box.current?.contains(event.target as Node)) setMenu(''); };
-    document.addEventListener('mousedown', outside);
-    return () => document.removeEventListener('mousedown', outside);
+    const outside = (event: PointerEvent) => { if (!keepsMenuOpen(event.target as Element | null)) setMenu(''); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setMenu(''); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [menu]);
   const [slash, setSlash] = useState<SlashEntry[] | null>(null);
   const [slashError, setSlashError] = useState<string | null>(null);
@@ -156,7 +159,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
 
   return (
     <div className="composer-wrap">
-      <div className="composer" ref={box} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(event.dataTransfer.files); } }}>
+      <div className="composer" onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(event.dataTransfer.files); } }}>
         <input ref={picker} type="file" multiple hidden onChange={event => { if (event.target.files) void addFiles(event.target.files); event.target.value = ''; }} />
         {menu === 'plus' && (
           <div className="popover" role="menu" aria-label="Add to this message">
@@ -224,9 +227,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
         <textarea id="ask" ref={area} rows={2} value={text} onChange={event => change(event.target.value)} onKeyDown={keys} onBlur={() => setTimeout(() => setMenu(current => (current === 'slash' || current === 'at' ? '' : current)), 120)}
           placeholder={placeholder ?? 'Ask acp to build, fix, or explore…'} disabled={sending} />
         <div className="bar">
-          <button className={`quiet icon-btn ${menu === 'plus' ? 'on' : ''}`} aria-label="Add files, a folder, a command or skills" aria-haspopup="menu" aria-expanded={menu === 'plus'} onClick={() => setMenu(menu === 'plus' ? '' : 'plus')}><Icon name="plus" /></button>
+          <button className={`quiet icon-btn ${menu === 'plus' ? 'on' : ''}`} aria-label="Add files, a folder, a command or skills" aria-haspopup="menu" aria-expanded={menu === 'plus'} data-menu-button onClick={() => setMenu(menu === 'plus' ? '' : 'plus')}><Icon name="plus" /></button>
           {onAgent ? (
-            <button className="quiet" aria-label="Choose the agent" onClick={() => { setMenu(menu === 'at' ? '' : 'at'); setSelected(0); }}>
+            <button className="quiet" aria-label="Choose the agent" aria-haspopup="menu" aria-expanded={menu === 'at'} data-menu-button onClick={() => { setMenu(menu === 'at' ? '' : 'at'); setSelected(0); }}>
               {current ? <AgentMark agent={current.id} name={current.name} size="sm" /> : <Icon name="agents" />}
               <span className="lbl">{current?.name ?? 'Choose an agent'}</span><Icon name="down" />
             </button>
