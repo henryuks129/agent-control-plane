@@ -58,20 +58,65 @@ async function ignored(top: string, shown: string): Promise<boolean> {
   }
 }
 
-/**
- * The entries of `folder` that show it is not acp's, or none when it is:
- * missing or empty, already marked with acp's own ignore-all list, or as acp
- * left it before it marked its folders (a data folder with its database or
- * token; a worktree folder holding only Git worktrees).
- */
-function othersFiles(folder: string, kind: 'data' | 'worktree'): string[] {
-  let entries: string[];
-  try { entries = fs.readdirSync(folder); } catch { return []; }
-  const marked = () => { try { return fs.readFileSync(path.join(folder, '.gitignore'), 'utf8').split(/\r?\n/).includes('*'); } catch { return false; } };
-  if (entries.length === 0 || marked()) return [];
-  if (kind === 'data') return entries.includes('acp.sqlite') || entries.includes(TOKEN_FILE) ? [] : entries;
-  return entries.filter(entry => entry !== '.DS_Store' && !fs.existsSync(path.join(folder, entry, '.git')));
+/** Entries that say nothing about who owns a folder: left by the system, or kept only so Git keeps the folder. */
+const NOTHING = new Set(['.DS_Store', '.gitkeep', 'Thumbs.db', 'desktop.ini']);
+/** What acp writes in its data folder, older versions included. */
+const DATA_NAMES = new Set(['acp.sqlite', TOKEN_FILE, `${TOKEN_FILE}.lock`, 'memory', 'sessions', 'attachments', 'artifacts']);
+
+/** The temporary file acp writes its list through, left if it stopped before renaming it. */
+const STAGED_LIST = /^\.gitignore\.\d+\.[a-z0-9]+\.tmp$/;
+
+class Unreadable extends Error {}
+
+/** Outside `top`: `..` itself or a path through it. A name such as `..acp` is inside. */
+const outside = (relative: string) => relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+
+function emptyFolder(full: string): boolean {
+  try { return fs.statSync(full).isDirectory() && fs.readdirSync(full).every(entry => NOTHING.has(entry)); } catch { return false; }
 }
+
+/** acp's own list: `*` and nothing else, so a list that brings files back is the person's. */
+function marked(folder: string): boolean {
+  try {
+    const rules = fs.readFileSync(path.join(folder, '.gitignore'), 'utf8').split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    return rules.length === 1 && rules[0] === '*';
+  } catch { return false; }
+}
+
+/** A linked worktree: its .git file points into a repository's worktrees folder. A submodule's points into modules. */
+function linkedWorktree(full: string): boolean {
+  try { return /^gitdir: .*[\\/]worktrees[\\/][^\\/\r\n]+\s*$/m.test(fs.readFileSync(path.join(full, '.git'), 'utf8')); } catch { return false; }
+}
+
+/**
+ * The entries of `folder` that are not acp's, or none when the folder is
+ * missing, already carries acp's list, or holds only what acp writes
+ * (`kinds` says which: data, worktrees, or both for a shared folder) and
+ * entries that say nothing about ownership. `others` are acp's other folders,
+ * which may sit inside this one.
+ */
+function othersFiles(folder: string, kinds: ReadonlySet<'data' | 'worktree'>, others: string[]): string[] {
+  let entries: string[];
+  try { entries = fs.readdirSync(folder); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    // Nothing shows whose a folder is that cannot be listed: refused, not assumed to be acp's.
+    throw new Unreadable(error instanceof Error ? error.message : String(error));
+  }
+  if (marked(folder)) return [];
+  return entries.filter(entry => {
+    const full = path.join(folder, entry);
+    if (NOTHING.has(entry) || STAGED_LIST.test(entry) || emptyFolder(full)) return false;
+    if (others.some(other => other === full || other.startsWith(full + path.sep))) return false;
+    if (kinds.has('data') && (DATA_NAMES.has(entry) || entry.startsWith('acp.sqlite-'))) return false;
+    // session-*: acp's own name, kept when a worktree was removed but its folder was not.
+    if (kinds.has('worktree') && (linkedWorktree(full) || /^session-[A-Za-z0-9_-]+$/.test(entry))) return false;
+    return true;
+  });
+}
+
+const tokenWarning = (token: string) => `Git tracks acp's API token (${token}). An ignore list does not stop that, and anyone who can read this repository may have it. `
+  + `To fix it: stop acp; untrack it with git rm --cached -- ${quoted(token)} and commit; delete the file, so acp makes a new token when it next starts; `
+  + 'and treat the old token as exposed: if it was ever pushed, it stays in the history.';
 
 const quoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
@@ -100,28 +145,42 @@ export async function protectAcpFolders(root: string, folders: { dataDir: string
   // alone: the repository's top folder, or one that already holds the
   // person's files, would hide their new files too. Checked before anything
   // is written.
-  const settings = [{ folder: folders.dataDir, name: 'ACP_DATA_DIR', kind: 'data' as const }, { folder: folders.worktreeDir, name: 'ACP_WORKTREE_DIR', kind: 'worktree' as const }];
+  const present = () => { try { return fs.readFileSync(file, 'utf8').split(/\r?\n/); } catch { return []; } };
+  const token = path.relative(top, realPath(path.join(folders.dataDir, TOKEN_FILE))).split(path.sep).join('/');
+  // Told even when a folder is refused: a tracked token is exposed whatever acp does next.
+  const tokenTracked = !outside(token) && (await exec('git', ['ls-files', '-z', '--', token], { cwd: top })).stdout.split('\0').includes(token);
+  const refuse = (message: string) => new Error(tokenTracked ? `${message}\n${tokenWarning(token)}` : message);
+  const settings = [{ folder: realPath(folders.dataDir), name: 'ACP_DATA_DIR', kind: 'data' as const }, { folder: realPath(folders.worktreeDir), name: 'ACP_WORKTREE_DIR', kind: 'worktree' as const }];
   for (const { folder, name, kind } of settings) {
-    const relative = path.relative(top, realPath(folder));
+    const relative = path.relative(top, folder);
     if (relative === '') {
-      throw new Error(`${name} names the repository's top folder (${top}). acp keeps everything in its folders out of Git, so it would hide every new file in this project, and its API token would sit beside them; acp did not start.\n`
+      throw refuse(`${name} names the repository's top folder (${top}). acp keeps everything in its folders out of Git, so it would hide every new file in this project, and its API token would sit beside them; acp did not start.\n`
         + `Set ${name} to a folder of its own, such as ${kind === 'data' ? '.data' : 'worktrees'}, or to one outside this project.`);
     }
-    if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
-    const theirs = othersFiles(folder, kind);
+    if (outside(relative)) continue;
+    // Listed already, by an earlier start that stopped before marking the
+    // folder: Git hides it as it is, so acp's list hides nothing more.
+    if (present().includes(ignoreLine(relative))) continue;
+    const kinds = new Set(settings.filter(other => other.folder === folder).map(other => other.kind));
+    const others = settings.filter(other => other.folder !== folder).map(other => other.folder);
+    let theirs: string[];
+    try { theirs = othersFiles(folder, kinds, others); } catch (error) {
+      if (!(error instanceof Unreadable)) throw error;
+      throw refuse(`acp could not read ${folder} (${error.message}), which ${name} names, to check that it holds only acp's files; acp did not start.\n`
+        + `Make it readable, or set ${name} to a new or empty folder.`);
+    }
     if (theirs.length > 0) {
       const shown = relative.split(path.sep).join('/');
-      throw new Error(`${name} names ${shown}/, which already holds files that are not acp's (${theirs.slice(0, 3).join(', ')}${theirs.length > 3 ? ', …' : ''}). acp keeps everything in its folders out of Git, so new files added there would be hidden from Git; acp did not start.\n`
-        + `Set ${name} to a new or empty folder, such as ${kind === 'data' ? '.data' : 'worktrees'}, or to one outside this project.`);
+      throw refuse(`${name} names ${shown}/, which already holds files that are not acp's (${theirs.slice(0, 3).join(', ')}${theirs.length > 3 ? ', …' : ''}). acp keeps everything in its folders out of Git, so new files added there would be hidden from Git; acp did not start.\n`
+        + `Move those out of ${shown}/, or set ${name} to a new or empty folder, such as ${kind === 'data' ? '.data' : 'worktrees'}, or to one outside this project.`);
     }
   }
 
   const inside = [folders.dataDir, folders.worktreeDir]
     .map(folder => path.relative(top, realPath(folder)))
-    .filter(relative => relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+    .filter(relative => relative && !outside(relative));
   const lines = [...new Set(inside.map(ignoreLine))];
 
-  const present = () => { try { return fs.readFileSync(file, 'utf8').split(/\r?\n/); } catch { return []; } };
   if (lines.some(line => !present().includes(line))) {
     const release = await repositoryLock(root);
     try {
@@ -160,16 +219,13 @@ export async function protectAcpFolders(root: string, folders: { dataDir: string
   // Ignoring a file does not untrack it. Only the names are read; nothing is
   // printed from the files, and the index is left for the person to change.
   const warnings: string[] = [];
-  const token = path.relative(top, realPath(path.join(folders.dataDir, TOKEN_FILE))).split(path.sep).join('/');
   for (const relative of [...new Set(inside)]) {
     const shown = relative.split(path.sep).join('/');
     const { stdout } = await exec('git', ['ls-files', '-z', '--', shown], { cwd: top });
     const tracked = stdout.split('\0').filter(Boolean);
     if (tracked.length === 0) continue;
     if (tracked.includes(token)) {
-      warnings.push(`Git tracks acp's API token (${token}). An ignore list does not stop that, and anyone who can read this repository may have it. `
-        + `To fix it: stop acp; untrack it with git rm --cached -- ${quoted(token)} and commit; delete the file, so acp makes a new token when it next starts; `
-        + 'and treat the old token as exposed: if it was ever pushed, it stays in the history.');
+      warnings.push(tokenWarning(token));
     }
     const others = tracked.filter(name => name !== token);
     if (others.length > 0) {

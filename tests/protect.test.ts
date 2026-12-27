@@ -21,6 +21,7 @@ function repo() {
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const exclude = (root: string) => path.resolve(root, git(root, 'rev-parse', '--git-path', 'info/exclude').trim());
+const excluded = (root: string) => { try { return fs.readFileSync(exclude(root), 'utf8'); } catch { return ''; } };
 
 /** What acp writes: a token and an agent's log, and a file in a session's worktree. */
 function writeAcpFiles(dataDir: string, worktreeDir: string) {
@@ -194,7 +195,7 @@ test("a setting that names the repository's top folder stops acp, and nothing is
     const folders = { dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees'), [setting]: root };
     const name = setting === 'dataDir' ? 'ACP_DATA_DIR' : 'ACP_WORKTREE_DIR';
     await assert.rejects(protectAcpFolders(root, folders), (error: Error) => error.message.includes(name) && /top folder/.test(error.message));
-    assert.equal(exclude(root).includes('/.data/') || exclude(root).includes('/worktrees/'), false);
+    assert.equal(excluded(root).includes('/.data/') || excluded(root).includes('/worktrees/'), false);
     assert.equal(fs.existsSync(path.join(root, '.gitignore')), false);
   }
 });
@@ -211,7 +212,7 @@ test('a setting that names a folder holding the person\'s own files stops acp, a
       const name = setting === 'dataDir' ? 'ACP_DATA_DIR' : 'ACP_WORKTREE_DIR';
       await assert.rejects(protectAcpFolders(root, folders), (error: Error) => error.message.includes(name) && error.message.includes('docs/') && error.message.includes('guide.md'));
       assert.equal(fs.existsSync(path.join(root, 'docs', '.gitignore')), false);
-      assert.equal(exclude(root).includes('/docs/'), false);
+      assert.equal(excluded(root).includes('/docs/'), false);
     }
     fs.writeFileSync(path.join(root, 'docs', 'new.md'), 'theirs too\n');
     assert.ok(staged(root).includes('docs/new.md'));
@@ -231,4 +232,125 @@ test('folders acp used before it marked them as its own are still taken as its o
   // Marked once, a folder stays acp's whatever is added to it later.
   fs.writeFileSync(path.join(folders.dataDir, 'something-new'), '');
   await protectAcpFolders(root, folders);
+});
+
+/** A real Git worktree of `root` at `target`, as acp makes them. */
+function worktreeAt(root: string, target: string) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  git(root, 'worktree', 'add', '-q', '-b', `acp/${path.basename(target)}-${Math.random().toString(36).slice(2, 8)}`, target, 'HEAD');
+}
+
+const defaults = (root: string) => ({ dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') });
+
+test("folders holding only acp's own entries, or nothing that matters, are taken as acp's", async () => {
+  const cases: Array<[string, (root: string, f: ReturnType<typeof defaults>) => void]> = [
+    ['memory/user.md only, as the memory guide says', (_r, f) => { fs.mkdirSync(path.join(f.dataDir, 'memory'), { recursive: true }); fs.writeFileSync(path.join(f.dataDir, 'memory', 'user.md'), 'me\n'); }],
+    ['.DS_Store only', (_r, f) => { fs.mkdirSync(f.dataDir); fs.writeFileSync(path.join(f.dataDir, '.DS_Store'), ''); }],
+    ['.gitkeep only', (_r, f) => { fs.mkdirSync(f.dataDir); fs.writeFileSync(path.join(f.dataDir, '.gitkeep'), ''); }],
+    ['sessions and attachments after the database was deleted', (_r, f) => { for (const d of ['sessions/s-1', 'attachments/a-1']) { fs.mkdirSync(path.join(f.dataDir, d), { recursive: true }); fs.writeFileSync(path.join(f.dataDir, d, 'x'), ''); } }],
+    ['database side files and the token lock', (_r, f) => { fs.mkdirSync(f.dataDir); for (const n of ['acp.sqlite-wal', 'acp.sqlite-shm', 'api-token.lock']) fs.writeFileSync(path.join(f.dataDir, n), ''); }],
+    ['an empty folder in the data folder', (_r, f) => { fs.mkdirSync(path.join(f.dataDir, 'empty'), { recursive: true }); }],
+    ['worktrees plus a leftover session folder and an empty folder', (r, f) => { worktreeAt(r, path.join(f.worktreeDir, 'session-s-1')); fs.mkdirSync(path.join(f.worktreeDir, 'session-s-2')); fs.writeFileSync(path.join(f.worktreeDir, 'session-s-2', 'left.txt'), ''); fs.mkdirSync(path.join(f.worktreeDir, 'empty')); }],
+    ['.gitkeep only in the worktree folder', (_r, f) => { fs.mkdirSync(f.worktreeDir); fs.writeFileSync(path.join(f.worktreeDir, '.gitkeep'), ''); }],
+  ];
+  for (const [name, arrange] of cases) {
+    const root = repo();
+    const folders = defaults(root);
+    arrange(root, folders);
+    await assert.doesNotReject(protectAcpFolders(root, folders), name);
+  }
+});
+
+test('one folder for both settings, or one inside the other, already in use is taken as acp\'s', async () => {
+  {
+    const root = repo();
+    const shared = path.join(root, '.acp-data');
+    fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, 'acp.sqlite'), '');
+    worktreeAt(root, path.join(shared, 'session-s-1'));
+    await assert.doesNotReject(protectAcpFolders(root, { dataDir: shared, worktreeDir: shared }));
+  }
+  {
+    const root = repo();
+    const dataDir = path.join(root, '.data');
+    const worktreeDir = path.join(dataDir, 'worktrees');
+    fs.mkdirSync(dataDir);
+    fs.writeFileSync(path.join(dataDir, 'acp.sqlite'), '');
+    worktreeAt(root, path.join(worktreeDir, 'session-s-1'));
+    await assert.doesNotReject(protectAcpFolders(root, { dataDir, worktreeDir }));
+  }
+});
+
+test("a folder that only looks like acp's is still the person's", async () => {
+  const cases: Array<[string, 'dataDir' | 'worktreeDir', (dir: string, root: string) => void]> = [
+    ['its own list ignores everything but brings files back', 'dataDir', dir => { fs.writeFileSync(path.join(dir, '.gitignore'), '*\n!*.md\n'); fs.writeFileSync(path.join(dir, 'notes.md'), ''); }],
+    ['their files beside a file called acp.sqlite', 'dataDir', dir => { fs.writeFileSync(path.join(dir, 'acp.sqlite'), ''); fs.writeFileSync(path.join(dir, 'guide.md'), ''); }],
+    ['a .DS_Store beside their file', 'dataDir', dir => { fs.writeFileSync(path.join(dir, '.DS_Store'), ''); fs.writeFileSync(path.join(dir, 'guide.md'), ''); }],
+    ['only submodules, as the worktree folder', 'worktreeDir', (dir, root) => {
+      const sub = repo();
+      git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, path.relative(root, path.join(dir, 'lib')));
+    }],
+  ];
+  for (const [name, setting, arrange] of cases) {
+    const root = repo();
+    const dir = path.join(root, 'theirs');
+    fs.mkdirSync(dir);
+    arrange(dir, root);
+    const folders = { ...defaults(root), [setting]: dir };
+    await assert.rejects(protectAcpFolders(root, folders), (error: Error) => /theirs\//.test(error.message) && /move/i.test(error.message), name);
+  }
+});
+
+test('a folder inside the project whose name starts with two dots is protected', async () => {
+  const root = repo();
+  const folders = { dataDir: path.join(root, '..acp'), worktreeDir: path.join(root, '..acp-worktrees') };
+  await protectAcpFolders(root, folders);
+  writeAcpFiles(folders.dataDir, folders.worktreeDir);
+  assert.deepEqual(staged(root), []);
+});
+
+test("a folder acp cannot list is not taken as acp's", { skip: process.getuid?.() === 0 || process.platform === 'win32' }, async () => {
+  const root = repo();
+  const folders = defaults(root);
+  fs.mkdirSync(folders.dataDir);
+  fs.writeFileSync(path.join(folders.dataDir, 'guide.md'), 'theirs\n');
+  // Writable but not readable: a marker could be written, yet nothing shows whose the folder is.
+  fs.chmodSync(folders.dataDir, 0o300);
+  try {
+    await assert.rejects(protectAcpFolders(root, folders), (error: Error) => /could not read/.test(error.message) && error.message.includes('ACP_DATA_DIR'));
+  } finally { fs.chmodSync(folders.dataDir, 0o755); }
+  assert.equal(fs.existsSync(path.join(folders.dataDir, '.gitignore')), false);
+});
+
+test('a start that stopped part-way through is taken up again', async () => {
+  {
+    // The exclude lines went in, then acp stopped: Git already hides these folders, so a list in them hides nothing more.
+    const root = repo();
+    const folders = defaults(root);
+    fs.mkdirSync(path.dirname(exclude(root)), { recursive: true });
+    fs.appendFileSync(exclude(root), '/.data/\n/worktrees/\n');
+    fs.mkdirSync(folders.dataDir);
+    fs.writeFileSync(path.join(folders.dataDir, 'something-acp-wrote-later'), '');
+    await assert.doesNotReject(protectAcpFolders(root, folders));
+  }
+  {
+    // Stopped while writing its own list: the temporary file is acp's.
+    const root = repo();
+    const folders = defaults(root);
+    fs.mkdirSync(folders.worktreeDir);
+    fs.writeFileSync(path.join(folders.worktreeDir, '.gitignore.4242.k3j9x.tmp'), '*\n');
+    await assert.doesNotReject(protectAcpFolders(root, folders));
+  }
+});
+
+test('a token Git tracks is reported even when acp refuses a folder', async () => {
+  const root = repo();
+  const folders = { ...defaults(root), worktreeDir: path.join(root, 'docs') };
+  writeAcpFiles(folders.dataDir, path.join(root, 'unused'));
+  git(root, 'add', '.data/api-token');
+  git(root, 'commit', '-q', '-m', 'oops');
+  fs.mkdirSync(folders.worktreeDir);
+  fs.writeFileSync(path.join(folders.worktreeDir, 'guide.md'), 'theirs\n');
+  await assert.rejects(protectAcpFolders(root, folders), (error: Error) =>
+    error.message.includes('ACP_WORKTREE_DIR') && /Git tracks acp's API token/.test(error.message) && !error.message.includes('secret-token-for-the-test'));
 });
