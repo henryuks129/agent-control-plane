@@ -24,9 +24,26 @@ download either one for you.
 acp uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT licence),
 version 1.6 or newer.
 
-- macOS: `brew install whisper.cpp`
+- Mac with Apple silicon: `brew install whisper.cpp`
+- Mac with an Intel processor: build it as shown below. Homebrew has no
+  ready-made package for these Macs and would compile many large tools first.
 - Linux and Windows: build it or take a release from its page, and put
   `whisper-cli` on your `PATH`. Restart acp afterwards.
+
+To build it on a Mac you need Apple's command line tools
+(`xcode-select --install`) and [CMake](https://cmake.org/download/). It takes a
+few minutes, and the result is one file of about 3 MB:
+
+```bash
+git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp
+cd whisper.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF
+cmake --build build --target whisper-cli -j 3
+mkdir -p ~/.local/bin && cp build/bin/whisper-cli ~/.local/bin/
+```
+
+If `~/.local/bin` is not on your `PATH`, set `ACP_WHISPER_BIN` to the full path
+of the file.
 
 ### 2. A speech model
 
@@ -77,7 +94,8 @@ Set these in the environment or in `.env`, then restart acp.
 - To spell names right, acp gives the speech program a short list of unusual
   words from the project's memory (`.acp/knowledge.md` and `.acp/rules/`).
   Lines about passwords, keys, tokens or sign-in are skipped, and so are web
-  and email addresses, paths and text that looks like a key. The list is
+  and email addresses, paths and text that looks like a key. No filter knows
+  every secret, so keep them out of project memory. The list is
   passed in a temporary file only your account can read, deleted when the
   speech program ends.
 

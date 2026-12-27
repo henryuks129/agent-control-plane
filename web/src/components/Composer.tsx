@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
+import { canSend } from './can-send';
 import { useVoice } from '../voice/Voice';
 import { AgentMark, Soon } from './ui';
 
@@ -114,9 +115,10 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const context = (): MessageContext | undefined => (files.length || folders.length || skills.length || mcp.length
     ? { attachments: files.map(file => file.id), folders, skills, mcp } : undefined);
 
+  const ready = canSend({ text, sending, uploading, blocked, recording: voice.busy });
   const send = async () => {
     const message = text.trim();
-    if (!message || sending || blocked || uploading || voice.busy) return;
+    if (!ready) return;
     setSending(true);
     try {
       if (await onSend(message, context())) { setText(''); setFiles([]); setFolders([]); setSkills([]); setMcp([]); }
@@ -246,7 +248,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           <span className="spacer" />
           {voice.button}
           {working && onStop && <button className="quiet icon-btn" onClick={onStop} aria-label="Stop the agent" title="Stop the agent"><Icon name="stop" /></button>}
-          <button className="primary send" aria-label={working ? 'Add to the queue' : 'Send'} title={working ? 'Add to the queue' : 'Send'} onClick={() => void send()} disabled={!text.trim() || sending || uploading > 0 || Boolean(blocked) || voice.busy}><Icon name="send" /></button>
+          <button className="primary send" aria-label={working ? 'Add to the queue' : 'Send'} title={working ? 'Add to the queue' : 'Send'} onClick={() => void send()} disabled={!ready}><Icon name="send" /></button>
         </div>
       </div>
       <div className="hint">

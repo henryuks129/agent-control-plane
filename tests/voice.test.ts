@@ -76,10 +76,14 @@ test('voice is ready when the speech program and a model are found', posix, () =
 test('with no speech program, the setup steps say how to install it and where a model goes', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-voice-none-'));
   try {
-    const mac = whisperEngine({ env: { PATH: home }, home, platform: 'darwin' }).status();
+    const mac = whisperEngine({ env: { PATH: home }, home, platform: 'darwin', arch: 'arm64' }).status();
     assert.equal(mac.state, 'no-engine');
     assert.equal(mac.setup[0].command, 'brew install whisper.cpp');
     assert.match(mac.setup[1].text, /\.acp[\\/]models/);
+    // Homebrew has no ready-made packages for these, so it would compile for hours.
+    const intelMac = whisperEngine({ env: { PATH: home }, home, platform: 'darwin', arch: 'x64' }).status();
+    assert.equal(intelMac.setup[0].command, undefined);
+    assert.match(intelMac.setup[0].text, /docs\/guides\/voice\.md/);
     const linux = whisperEngine({ env: { PATH: home }, home, platform: 'linux' }).status();
     assert.equal(linux.setup[0].command, undefined);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
@@ -267,14 +271,21 @@ test('hints never hold secrets, addresses or paths', () => {
 
 test('hints never hold sign-in headers', () => {
   // dXNlcjpwYXNz is "user:pass", made up for this test.
-  for (const line of ['Authorization: Basic dXNlcjpwYXNz', 'Send Basic dXNlcjpwYXNz with it', 'use bearer AbCdEfGhIj', 'Proxy-Authorization: Digest QwErTy', 'Cookie: sid=AbCdEf']) {
+  for (const line of ['Authorization: Basic dXNlcjpwYXNz', 'Send Basic dXNlcjpwYXNz with it', 'use bearer AbCdEfGhIj', 'Proxy-Authorization: Digest QwErTy', 'Cookie: sid=AbCdEf', 'Basic: dXNlcjpwYXNz', 'BASIC=dXNlcjpwYXNz']) {
     assert.deepEqual(hintWords('demo', line), ['demo'], line);
   }
   assert.deepEqual(hintWords('demo', 'The basic plan uses OpenCode.'), ['demo', 'OpenCode']);
 });
 
+test('hints never hold a password under another name, or on the line below its label', () => {
+  for (const text of ['the pwd is HunterTwo', 'passphrase: CorrectHorse', 'pass code CorrectHorse', 'Password:\nHunterTwo', '**Token:**\n\n```\nHunterTwo\n```']) {
+    assert.deepEqual(hintWords('demo', text), ['demo'], text);
+  }
+  assert.deepEqual(hintWords('demo', 'Never log a password.\nWe use OpenCode.'), ['demo', 'OpenCode']);
+});
+
 test('a very long line does not hold up the server', () => {
-  for (const line of ['x'.repeat(400_000), 'aB '.repeat(130_000), '`'.repeat(200_001) + '/', '`' + '/'.repeat(200_000), 'x@'.repeat(100_000), 'a-'.repeat(200_000)]) {
+  for (const line of ['x'.repeat(400_000), 'aB '.repeat(130_000), '`'.repeat(200_001) + '/', '`' + '/'.repeat(200_000), 'x@'.repeat(100_000), 'a-'.repeat(200_000), 'basic='.repeat(70_000)]) {
     const began = performance.now();
     hintWords('demo', line);
     const took = performance.now() - began;

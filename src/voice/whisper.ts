@@ -16,6 +16,7 @@ export interface WhisperOptions {
   env?: NodeJS.ProcessEnv;
   home?: string;
   platform?: NodeJS.Platform;
+  arch?: string;
   /** How long a recording of so many seconds may take. */
   timeoutMs?: (seconds: number) => number;
   /** Where the options file goes while the program runs. */
@@ -47,7 +48,7 @@ export function cleanTranscript(output: string): string {
     .trim();
 }
 
-export function whisperEngine({ env = process.env, home = os.homedir(), platform = process.platform, timeoutMs = defaultTimeout, temp = os.tmpdir() }: WhisperOptions = {}): SpeechEngine {
+export function whisperEngine({ env = process.env, home = os.homedir(), platform = process.platform, arch = process.arch, timeoutMs = defaultTimeout, temp = os.tmpdir() }: WhisperOptions = {}): SpeechEngine {
   const modelsDir = path.join(home, '.acp', 'models');
   // The program uses every core it is given and gigabytes of memory with a large model.
   let busy = false;
@@ -81,7 +82,8 @@ export function whisperEngine({ env = process.env, home = os.homedir(), platform
     const setup: EngineStatus['setup'] = [];
     if (!program) {
       setup.push(env.ACP_WHISPER_BIN ? { text: `ACP_WHISPER_BIN is set, but there is no program at ${env.ACP_WHISPER_BIN}. Correct it, then restart acp.` }
-        : platform === 'darwin' ? { text: 'Install the speech program:', command: 'brew install whisper.cpp' }
+        // On an Intel Mac Homebrew has to compile it and much else first.
+        : platform === 'darwin' && arch === 'arm64' ? { text: 'Install the speech program:', command: 'brew install whisper.cpp' }
         : { text: `Install whisper.cpp so that whisper-cli is on your PATH, then restart acp. See ${GUIDE}.` });
     }
     if (!model) {

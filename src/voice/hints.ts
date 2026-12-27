@@ -9,9 +9,13 @@ import { redactSecrets } from '../memory/agents-file.js';
 const MAX_CHARACTERS = 400;
 
 // A line that talks about credentials may hold one no pattern recognises.
-const ABOUT_SECRETS = /passw|secret|token|credential|private key|api[ _-]?key|authorization|authentication|cookie|\bbearer\b/i;
+const ABOUT_SECRETS = /passw|pass[ -]?(?:phrase|code)|\bpwd\b|secret|token|credential|private key|api[ _-]?key|authorization|authentication|cookie|\bbearer\b/i;
 // "Basic" and "Digest" are plain words too, so only with a coded word after them.
-const SIGN_IN_SCHEME = /\b(?:[Bb]asic|BASIC|[Dd]igest|DIGEST)\s+\S*\p{Lu}/u;
+// The counts are limited so that a very long line is not read again and again.
+const SIGN_IN_SCHEME = /\b(?:[Bb]asic|BASIC|[Dd]igest|DIGEST)[\s:=]{1,5}\S{0,200}\p{Lu}/u;
+// "Password:" alone on its line, perhaps in bold: the value comes below it.
+const LABEL_ONLY = /[:=][\s*_]*$/;
+const BLANK_OR_FENCE = /^\s*(?:```.*)?$/;
 /** An address or a path: both hold a slash or an @. */
 const PLACE = /[/\\@]/;
 // Code in backticks, or a word with its joined parts (ADR-0008, Node.js).
@@ -43,9 +47,11 @@ export function hintWords(project: string, memory: string): string[] {
     length += word.length + 2;
   };
   add(project);
+  let valueBelow = false;
   for (const line of redactSecrets(memory).text.split('\n')) {
     const readable = line.replaceAll('[secret removed]', ' ');
-    if (ABOUT_SECRETS.test(readable) || SIGN_IN_SCHEME.test(readable)) continue;
+    if (ABOUT_SECRETS.test(readable) || SIGN_IN_SCHEME.test(readable)) { valueBelow = LABEL_ONLY.test(readable); continue; }
+    if (valueBelow) { valueBelow = BLANK_OR_FENCE.test(readable); continue; }
     const text = withoutPlaces(readable);
     for (const match of text.matchAll(CANDIDATES)) {
       if (match[1] !== undefined || isUnusual(match[0], text.slice(Math.max(0, match.index - 2), match.index))) add(match[1] ?? match[0]);

@@ -5,6 +5,7 @@ import type { VoiceStatus } from '../src/app/contracts.js';
 import { insertAt, loudness, toWav } from '../web/src/voice/audio.js';
 import { openMic } from '../web/src/voice/mic.js';
 import { createRecorder, isBusy, type Mic, type RecorderDeps } from '../web/src/voice/recorder.js';
+import { canSend } from '../web/src/components/can-send.js';
 
 const READY: VoiceStatus = { state: 'ready', model: 'small.en', setup: [], maxSeconds: 300 };
 const RATE = 16000;
@@ -363,4 +364,14 @@ test('spoken text goes in at the cursor and keeps what was typed', () => {
   assert.deepEqual(insertAt('one\n', 4, 'two'), { text: 'one\ntwo', cursor: 7 });
   assert.deepEqual(insertAt('fix, then', 3, 'it'), { text: 'fix it, then', cursor: 6 });
   assert.deepEqual(insertAt('short', 99, 'x'), { text: 'short x', cursor: 7 });
+});
+
+test('a message can be sent only when nothing can still change it', () => {
+  const ready = { text: 'Hello', sending: false, uploading: 0, blocked: null, recording: false };
+  assert.equal(canSend(ready), true);
+  assert.equal(canSend({ ...ready, recording: true }), false);
+  assert.equal(canSend({ ...ready, sending: true }), false);
+  assert.equal(canSend({ ...ready, uploading: 1 }), false);
+  assert.equal(canSend({ ...ready, blocked: 'No agent is ready.' }), false);
+  assert.equal(canSend({ ...ready, text: '  ' }), false);
 });
