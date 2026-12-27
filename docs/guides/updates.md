@@ -21,6 +21,10 @@ Choose a key id: lowercase letters, digits and dashes, such as `acp-2027`.
 
 ## Give the release job the private key
 
+Do this before the first release. A release stops with a message if the
+secret or the variable is missing, so either add both first or decide to
+release without in-app updates.
+
 1. In GitHub, open the repository's Settings › Secrets and variables ›
    Actions, and choose New repository secret.
 2. Name it `ACP_UPDATE_SIGNING_KEY`. Paste the whole of `~/acp-update-key.pem`,
