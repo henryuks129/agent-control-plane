@@ -524,3 +524,16 @@ test('the installers carry acp’s own icon, at the sizes each system needs', ()
   assert.equal(icns.readUInt32BE(4), icns.length, 'the whole file is there');
   assert.ok(icns.includes('ic10'), 'holds the 1024-pixel size');
 });
+
+// Windows takes the icon from acp.exe's own resources, and an AppImage run
+// without desktop integration has no .desktop file to take one from.
+test('acp.exe gets acp’s icon while unsigned, and Linux windows carry the icon themselves', () => {
+  const config = fs.readFileSync(path.join(process.cwd(), 'desktop', 'electron-builder.yml'), 'utf8');
+  const win = config.slice(config.indexOf('\nwin:'), config.indexOf('\nnsis:'));
+  assert.doesNotMatch(win, /signAndEditExecutable:\s*false/, 'that skips the icon as well as signing');
+  assert.match(win, /signExecutable:\s*false/);
+  assert.match(config, /- from: build\/icon\.png\n\s+to: icon\.png/, 'the icon ships beside the app for Linux windows');
+  assert.equal((windowOptions('linux', '/p.cjs', '/r/icon.png') as { icon?: string }).icon, '/r/icon.png');
+  assert.equal('icon' in windowOptions('darwin', '/p.cjs', '/r/icon.png'), false, 'macOS and Windows take it from the app');
+  assert.equal('icon' in windowOptions('win32', '/p.cjs', '/r/icon.png'), false);
+});
