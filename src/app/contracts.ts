@@ -123,8 +123,25 @@ export interface ThreadSummary {
   changedFiles: number;
   /** The person's verdict on its change, or null while undecided. */
   decided: 'approved' | 'rejected' | null;
+  /** What the agent waits for the person to answer, or null. */
+  question: ThreadQuestion | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** The agent's own words, with secrets removed. Always shown as plain text. */
+export interface ThreadQuestion {
+  id: string;
+  /** Each with up to four choices; the person can always answer in their own words. */
+  questions: Array<{ question: string; choices: string[] }>;
+  askedAt: string;
+}
+
+export interface AnswerRequest {
+  /** The question's id, so an answer never goes to a newer question. */
+  question: string;
+  /** One for each question, in order. */
+  answers: string[];
 }
 
 export interface ThreadCheckpoint {

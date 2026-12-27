@@ -5,6 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
 import { newerQueue } from '../../../src/app/queue-view';
 import { Composer } from '../components/Composer';
+import { QuestionCard } from '../components/Question';
 import { Queue } from '../components/Queue';
 import { Top } from '../components/Shell';
 import { AgentMark, AgentText, Banner, ContextChips, Empty, StateLabel, Symbol, timeAgo } from '../components/ui';
@@ -46,7 +47,7 @@ function Turn({ n, request, context, events, agent, live, last, thread }: { n: n
         {!end && live && last && <div className="working"><span className="dot" />Working…</div>}
         {!end && !live && last && thread.status !== 'working' && parts.length === 0 && <p className="xs muted">No output was recorded for this turn.</p>}
         {end?.status === 'done' && (
-          <div className="status-line"><Icon name="check" />Finished {timeAgo(end.at)}
+          <div className="status-line"><Icon name="check" />{end.text === 'asked you a question' ? 'Asked you a question' : 'Finished'} {timeAgo(end.at)}
             {last && thread.changedFiles > 0 && <Link className="link spacer" to={`/review/${thread.id}`}>Review {thread.changedFiles} changed {thread.changedFiles === 1 ? 'file' : 'files'}</Link>}
           </div>
         )}
@@ -62,7 +63,7 @@ function Turn({ n, request, context, events, agent, live, last, thread }: { n: n
 }
 
 function AgentPanel({ thread, agent, changes, onClose }: { thread: ThreadDetail; agent: AgentInfo | undefined; changes: Changes | null; onClose: () => void }) {
-  const head = { working: 'Working', 'needs-you': 'Needs you', done: 'Work complete', stopped: 'Stopped' }[thread.status];
+  const head = thread.question ? 'Needs your answer' : { working: 'Working', 'needs-you': 'Needs you', done: 'Work complete', stopped: 'Stopped' }[thread.status];
   const checkpoint = thread.checkpoint;
   const windows = agent?.usage.windows ?? [];
   return (
@@ -72,7 +73,7 @@ function AgentPanel({ thread, agent, changes, onClose }: { thread: ThreadDetail;
           <button className="quiet icon-btn" onClick={onClose} aria-label="Close panel"><Icon name="close" /></button></div>
         <h3>Working on this thread</h3>
         <div className="coord"><AgentMark agent={thread.agent} name={thread.agentName} /><div className="grow"><strong className="sm" style={{ fontWeight: 550 }}>{thread.agentName}{thread.model ? ` · ${thread.model}` : ''}</strong>
-          <span className="xs muted" style={{ display: 'block' }}>{thread.mode === 'edit' ? 'Can edit its own worktree' : 'Read only'}</span></div><StateLabel status={thread.status} /></div>
+          <span className="xs muted" style={{ display: 'block' }}>{thread.mode === 'edit' ? 'Can edit its own worktree' : 'Read only'}</span></div><StateLabel thread={thread} /></div>
         <p className="notice">One agent at a time. Pick another in the message box: it starts fresh with the earlier requests and the work so far.</p>
 
         <h3>Checkpoint</h3>
@@ -190,8 +191,8 @@ export function ThreadPage({ id }: { id: string }) {
   const working = thread.status === 'working';
   const noEvents = events.length === 0 && !working;
   const { queue } = thread;
-  // A message sent now waits behind the running turn, or behind messages about to start.
-  const waits = working || (queue.messages.length > 0 && !queue.paused);
+  // A message sent now waits behind the running turn, an open question, or behind messages about to start.
+  const waits = working || thread.question !== null || (queue.messages.length > 0 && !queue.paused);
   // By the time it starts, the thread is with the agent of the message before it.
   const target = nextAgent ?? (waits ? queue.messages.at(-1)?.agent : undefined) ?? thread.agent;
   const targetName = agents?.agents.find(candidate => candidate.id === target)?.name ?? thread.agentName;
@@ -239,6 +240,8 @@ export function ThreadPage({ id }: { id: string }) {
               {sendError && <Banner tone="bad" icon="alert">{sendError}</Banner>}
             </div>
           </div>
+          {thread.question && !thread.decided && <QuestionCard key={thread.question.id} thread={thread} onStop={() => void stop()}
+            onAnswered={next => { setThread(current => (current?.id === thread.id ? { ...current, ...next } : current)); void reloadThreads(); }} />}
           <Queue key={thread.id} thread={thread} onQueue={setQueue} />
           <Composer agents={agents?.agents ?? []} agent={target} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
         </section>

@@ -51,7 +51,7 @@ import { listAgents, type AgentStatus } from '../providers/detect.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
-import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
+import { answerQuestion, editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
 import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
@@ -168,6 +168,8 @@ function toSummary(session: Session, decision: ReviewDecision | null = null): Th
     turns: session.turns,
     changedFiles: session.checkpoint?.changed.length ?? 0,
     decided: decision?.verdict ?? null,
+    // The turn that asked may still be going on, and a closed thread takes no answer.
+    question: session.status === 'working' || decision ? null : session.question ?? null,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
   };
@@ -342,6 +344,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const checks: Evidence['checks'] = [];
     checks.push(session.status === 'done' ? { name: 'Agent finished', state: 'passed', detail: `Turn ${session.turns} ended normally` }
       : session.status === 'working' ? { name: 'Agent finished', state: 'unknown', detail: 'Still working' }
+      : session.question ? { name: 'Agent finished', state: 'unknown', detail: 'Waiting for your answer' }
       : { name: 'Agent finished', state: 'failed', detail: session.status === 'stopped' ? 'Stopped by you' : session.reason ?? 'The last turn did not finish' });
     checks.push(changes.files.length
       ? { name: 'Changes', state: 'passed', detail: `${plural(changes.files.length, 'file')} · +${changes.added} −${changes.removed}` }
@@ -556,7 +559,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         const session = (await showSession(where, ref, deps)).session;
         const thread = toSummary(session, withDecisions(where.dataDir, store => store.get(session.id)));
         const queue = readQueue(where, session.id);
-        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}|${JSON.stringify(queue)}`;
+        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}|${thread.question?.id}|${JSON.stringify(queue)}`;
         if (key !== last && send({ type: 'thread', thread, queue })) last = key;
       } catch { /* read again next time */ }
     };
@@ -673,6 +676,15 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           approvals = turn.catch(() => {});
           const { session, queued } = await turn;
           return json(response, 200, { ...toSummary(session), queued, queue: readQueue(where, session.id) } satisfies SentMessage), true;
+        }
+        if (area === 'threads' && ref && action === 'answer') {
+          const { question, answers } = input;
+          if (typeof question !== 'string' || !Array.isArray(answers) || !answers.every(answer => typeof answer === 'string')) throw new HttpError(400, 'Name the question and give a list of answers');
+          // Taken in turn with approvals, as a follow-up is.
+          const send = () => answerQuestion(where, ref, { question, answers }, deps);
+          const turn = approvals.then(send, send);
+          approvals = turn.catch(() => {});
+          return json(response, 200, toSummary(await turn)), true;
         }
         if (area === 'threads' && ref && action === 'queue' && item) {
           if (item === 'resume' && !verb) return json(response, 200, await resumeQueue(where, ref, deps)), true;

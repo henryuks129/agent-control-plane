@@ -14,6 +14,7 @@ import { AGENTS, agentById, checkModelName, signInCommand, type AgentId, type Ru
 export const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
 import { forgetTurnContext } from '../app/context.js';
 import { isApplying, withDecisions } from '../app/decisions.js';
+import type { AskTool } from './ask.js';
 import { NotNow, type QueuedRef } from './queue-store.js';
 import { SessionStore, type Session, type Turn } from './store.js';
 import { outputFile } from './worker.js';
@@ -32,6 +33,8 @@ export interface SessionDeps {
   isRunning?(pid: number): boolean;
   /** Used by the worker: true once its agent (`agent`, when known) and whatever that started have exited. */
   settle?: (agent?: number) => Promise<boolean>;
+  /** Used by the worker: how to start the tool its agent asks the person with. */
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool;
   /** How often to check on a worker, in ms. */
   pollMs?: number;
   /** How long a worker gets to end after each request to stop, in ms. */
@@ -89,6 +92,8 @@ export interface FollowUpOptions {
   prepare?: (session: Session, stopped: () => boolean) => Promise<void>;
   /** The waiting message this turn is for. If the turn cannot start, the message goes back to the queue. */
   queued?: QueuedRef;
+  /** The open question this turn answers. If the turn cannot start, the question is open again. */
+  answering?: string;
   /** True once whatever sent this has stopped (a server shutting down): no turn is admitted, and one admitted is taken back before its worker starts. */
   halted?: () => boolean;
 }
@@ -340,7 +345,7 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     checkOpen(where.dataDir, session);
     const owner = store.workerPid(session.id);
     if (owner !== undefined && deps.isAlive(owner)) throw new NotNow(`The previous worker for ${session.name} is still working and running; its worktree cannot start another turn yet.`);
-    return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), { agent: moving?.id, model: options.model }, process.pid, options.queued) };
+    return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), { agent: moving?.id, model: options.model }, process.pid, options.queued, options.answering) };
   });
   // Every turn sets the skills chosen for it, so one chosen for an earlier
   // turn never stays, whichever way (app, `acp send`, the sessions route) the
@@ -419,9 +424,11 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     // it can be the only thing that says a message may have run before. So
     // does one whose stop is not confirmed yet: the turn's end records that.
     if (waiting || store.get(id)!.status === 'working') store.queue.pause(id, 'stopped', null, { keep: true });
+    // An agent that asked has ended its turn: cancelling the question is the whole stop.
+    const cancelled = store.cancelQuestion(id);
     const found = store.get(id)!;
     if (found.status !== 'working') {
-      if (waiting) return found;
+      if (waiting || cancelled) return found;
       throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);
     }
     // Recorded before the wait: a check that finds the worker gone meanwhile,
@@ -429,7 +436,7 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     store.requestStop(found.id, found.turns);
     return found;
   });
-  // Between two turns: holding the queue was the whole stop.
+  // Between two turns: holding the queue, or cancelling the question, was the whole stop.
   if (session.status !== 'working') return { ...session, stop: { turn: session.turns, outcome: 'stopped' } };
   if (session.pid === undefined) {
     // Its worker is being started and not yet recorded, so there is nothing
@@ -519,7 +526,9 @@ export async function followSession(where: Where, ref: string, write: (text: str
         // The queue is read first: a message leaves it only as its turn opens,
         // so one that starts in between shows as a working session.
         const more = store.queue.next(id) !== undefined && !store.closed(id);
-        return { session: store.get(id)!, more };
+        const session = store.get(id)!;
+        // What waits behind a question starts only once the person has answered.
+        return { session, more: more && !session.question };
       });
       // What a start of its own still changes belongs in the answer too.
       if (session.status !== 'working' && !more && !starting) {

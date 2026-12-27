@@ -19,7 +19,7 @@ import { rememberProject } from './core/recent.js';
 import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
-import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
+import { askArgv, parseAskArgs, parseWorkerArgs, workerArgv } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer, switchFailure } from './core/switch.js';
 
@@ -36,8 +36,12 @@ app.enableSandbox();
 
 // acp's server starts session workers by running this binary again in worker mode.
 const worker = parseWorkerArgs(process.argv);
+// A worker's agent starts it once more for the tool it asks the person with.
+const ask = parseAskArgs(process.argv);
 if (worker !== undefined) {
-  runWorker(worker);
+  runCli(worker === 'invalid' ? worker : entry => workerArgv(process.execPath, entry, worker));
+} else if (ask !== undefined) {
+  runCli(ask === 'invalid' ? ask : entry => askArgv(process.execPath, entry, ask));
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -52,18 +56,20 @@ if (worker !== undefined) {
 }
 
 /**
- * A session's background worker: acp's own CLI with `sessions:work`, run in
- * this process. No window, no Dock icon, and not the single instance (the
+ * A session's background worker, or its agent's question tool: acp's own CLI
+ * with `sessions:work` or `sessions:ask`, run in this process. No window, no Dock icon, and not the single instance (the
  * worker must not wake the open window). It keeps going after the app quits.
  */
-function runWorker(request: WorkerRequest | 'invalid') {
-  if (request === 'invalid') {
+function runCli(argv: 'invalid' | ((entry: string) => string[])) {
+  if (argv === 'invalid') {
     console.error('acp: refused a malformed session worker request');
     return app.exit(2);
   }
   app.dock?.hide();
   const entry = path.join(acpRoot(), 'dist', 'src', 'cli', 'main.js');
-  process.argv = workerArgv(process.execPath, entry, request);
+  process.argv = argv(entry);
+  // In development Electron needs the app's folder again when the worker names the question tool.
+  if (!app.isPackaged) process.env.ACP_DESKTOP_APP = app.getAppPath();
   import(pathToFileURL(entry).href).catch(error => { console.error(error); app.exit(1); });
 }
 

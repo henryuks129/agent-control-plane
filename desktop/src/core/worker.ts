@@ -4,6 +4,8 @@
 // `sessions:work` and nothing else, and the entry point is the app's own,
 // never one named on the command line.
 
+import path from 'node:path';
+
 export const WORKER_FLAG = '--acp-session-worker';
 
 export interface WorkerRequest { sessionId: string; turn?: number; launch?: string }
@@ -25,6 +27,23 @@ export function parseWorkerArgs(argv: readonly string[]): WorkerRequest | 'inval
   if (launch === undefined) return { sessionId, turn: Number(turn) };
   return LAUNCH.test(launch) ? { sessionId, turn: Number(turn), launch } : 'invalid';
 }
+
+// ---- The tool an agent asks the person with (src/sessions/ask.ts) ----
+
+export const ASK_FLAG = '--acp-session-ask';
+
+export interface AskRequest { dataDir: string; sessionId: string; turn: number; launch: string }
+
+/** As parseWorkerArgs, for the process an agent starts to ask the person: all four values, each well formed. */
+export function parseAskArgs(argv: readonly string[]): AskRequest | 'invalid' | undefined {
+  const at = argv.indexOf(ASK_FLAG);
+  if (at < 0) return undefined;
+  const [dataDir, sessionId, turn, launch, ...extra] = argv.slice(at + 1);
+  if (extra.length || !dataDir || !(path.posix.isAbsolute(dataDir) || path.win32.isAbsolute(dataDir)) || !SESSION_ID.test(sessionId ?? '') || !TURN.test(turn ?? '') || !LAUNCH.test(launch ?? '')) return 'invalid';
+  return { dataDir, sessionId, turn: Number(turn), launch };
+}
+
+export const askArgv = (execPath: string, entry: string, request: AskRequest): string[] => [execPath, entry, 'sessions:ask', request.dataDir, request.sessionId, String(request.turn), request.launch];
 
 /** The argv acp's CLI reads when the app runs it as a worker. */
 export function workerArgv(execPath: string, entry: string, request: WorkerRequest): string[] {

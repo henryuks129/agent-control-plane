@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentEnv, runCommand } from '../providers/detect.js';
+import type { AskedBy, AskTool } from './ask.js';
 import type { SessionDeps } from './service.js';
 
 /** ACP's own entry point, whether it runs built (`.js`) or from the sources (`.ts`). */
@@ -15,6 +16,7 @@ function entryPoint(): string {
 }
 
 type Env = Record<string, string | undefined>;
+interface Host { execPath: string; execArgv: string[]; entry: string; env: Env; electron: boolean }
 
 /**
  * How to start the worker for `sessionId`. Inside the desktop app
@@ -25,7 +27,7 @@ type Env = Record<string, string | undefined>;
  * app's folder, which the desktop app passes as ACP_DESKTOP_APP, and the
  * app's own binary as ACP_DESKTOP_EXEC.
  */
-export function workerLaunch(sessionId: string, host: { execPath: string; execArgv: string[]; entry: string; env: Env; electron: boolean }): { file: string; args: string[]; env: Env } {
+export function workerLaunch(sessionId: string, host: Host): { file: string; args: string[]; env: Env } {
   const env = { ...host.env };
   // Discovery is decided once by the launcher, before project configuration is loaded.
   for (const key of Object.keys(env)) if (['ACP_DESKTOP_DISCOVERY', 'ACP_DESKTOP_APP', 'ACP_DESKTOP_EXEC'].includes(key.toUpperCase())) delete env[key];
@@ -38,6 +40,14 @@ export function workerLaunch(sessionId: string, host: { execPath: string; execAr
   return { file: app, args: [...(appFolder ? [appFolder] : []), '--acp-session-worker', sessionId], env };
 }
 
+/** How an agent starts the tool that asks the person. In the desktop app this too is a mode of the app's own binary. */
+export function askLaunch(by: AskedBy, host: Host): AskTool {
+  const turn = [by.dataDir, by.sessionId, String(by.turn), by.launch];
+  if (!host.electron) return { command: host.execPath, args: [...host.execArgv, host.entry, 'sessions:ask', ...turn] };
+  const appFolder = host.env.ACP_DESKTOP_APP;
+  return { command: host.env.ACP_DESKTOP_EXEC || host.execPath, args: [...(appFolder ? [appFolder] : []), '--acp-session-ask', ...turn] };
+}
+
 /** `spawnWorker` stands in for spawn in tests. */
 export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses, spawnWorker: typeof spawn = spawn, settleWaitMs?: number): SessionDeps {
   return {
@@ -48,6 +58,9 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
     // the turn (there is no process group to outlive it). acp stop can still
     // end it.
     settle: agent => holdUntilSettled(() => settleOwnGroup({ agent, list }), settleWaitMs),
+    // The agent starts it in the session's worktree, so the data folder is given in full.
+    askTool: (sessionId, turn, launch) => askLaunch({ dataDir: path.resolve(where.dataDir), sessionId, turn, launch },
+      { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: process.env, electron: Boolean(process.versions.electron) }),
     startWorker(sessionId, turn, launchId) {
       // The worker's own errors (not the agent's output) go to a file beside
       // the session's log, so a worker that fails can be diagnosed.

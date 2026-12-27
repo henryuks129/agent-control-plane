@@ -5,7 +5,7 @@
 import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
 import type { QueuePause } from '../app/contracts.js';
-import { readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
+import { answerQuestion, readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
 import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
 import { runTurn } from './worker.js';
@@ -21,7 +21,10 @@ export const SESSIONS_USAGE = `Session commands:
                                   the same, but wait in the session's queue while the agent works
   acp send <session> --resume     start a paused queue again
   acp follow <session>            print the session's output as the agent works
-  acp stop <session>              stop the agent; the worktree and branch are kept`;
+  acp answer <session> "<answer>"...
+                                  answer what the agent asked: one answer for each question,
+                                  as the number of a choice or in your own words
+  acp stop <session>              stop the agent, or cancel its question; the worktree and branch are kept`;
 
 type Result = { output: string; exitCode: number };
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -67,7 +70,18 @@ export function reviewCommand(session: Pick<Session, 'worktree' | 'base'>, platf
 /** Said when a session's worker did not start, instead of how to follow it. */
 const notStarted = (session: Session) => `${session.name} could not start: ${session.reason ?? 'ACP could not start its background worker'}. Its worktree is kept: ${session.worktree}`;
 
+/** What the agent asked, and how to answer, as lines. */
+function asked(session: Session): string[] {
+  const questions = session.question?.questions ?? [];
+  if (questions.length === 0) return [];
+  return [
+    ...questions.flatMap(({ question, choices }) => [question, ...choices.map((choice, i) => `  ${i + 1}. ${choice}`)]),
+    `Answer with: acp answer ${session.name} ${questions.map(() => '"<answer>"').join(' ')}`,
+  ];
+}
+
 function ended(session: Session): string {
+  if (session.question && session.status === 'needs you') return [`${session.name} needs your answer: ${session.reason}.`, ...asked(session)].join('\n');
   if (session.status === 'done') return `${session.name} is done. Review with: ${reviewCommand(session)}, or send a follow-up with: acp send ${session.name} "<message>"`;
   if (session.status === 'needs you') return `${session.name} needs you: ${session.reason ?? 'the last turn did not finish'}.`;
   return `${session.name} is ${session.status}.`;
@@ -135,6 +149,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
           '',
           'Turns:',
           ...turns.map(turn => `  ${turn.n}. ${turn.request.split('\n')[0]}${turn.outcome ? `  (${turn.outcome})` : '  (working)'}`),
+          ...(session.question && session.status !== 'working' ? ['', 'Needs your answer:', ...asked(session)] : []),
           ...(queue.messages.length ? ['', 'Queued:', ...queue.messages.map((message, i) => `  ${i + 1}. ${message.text.split('\n')[0]}`)] : []),
           ...(queue.paused ? [pausedLine(session, queue.paused)] : []),
           ...(session.checkpoint ? ['', renderCheckpoint(session.checkpoint)] : []),
@@ -170,6 +185,17 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     const recovery = !session.agentSessionId && session.turns > 1
       ? `A new ${agentName(session)} conversation will start with the earlier requests and ACP memory; the earlier replies are not restored.\n` : '';
     return { output: `${recovery}Sent to ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
+  }
+
+  if (command === 'sessions:answer') {
+    const [ref, ...words] = args;
+    if (!ref || words.length === 0) return { output: SESSIONS_USAGE, exitCode: 1 };
+    const { session: current } = await showSession(where, ref, deps);
+    if (!current.question || current.status === 'working') return { output: `${current.name} has no question to answer.`, exitCode: 1 };
+    const { id, questions } = current.question;
+    const answers = words.map((word, i) => questions[i]?.choices[Number(word) - 1] ?? word);
+    const session = await answerQuestion(where, ref, { question: id, answers }, deps);
+    return { output: `Answered ${session.name} (turn ${session.turns}). Follow it with: acp follow ${session.name}`, exitCode: 0 };
   }
 
   if (command === 'sessions:follow') {

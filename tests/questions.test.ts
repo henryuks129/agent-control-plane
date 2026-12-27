@@ -1,0 +1,379 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createAppApi } from '../src/app/api.js';
+import type { ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
+import { handleMessage } from '../src/mcp/server.js';
+import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
+import { askSetup, askTool } from '../src/sessions/ask.js';
+import { sessionTurnArgs } from '../src/sessions/agents.js';
+import { runSessionsCommand } from '../src/sessions/cli.js';
+import { askLaunch } from '../src/sessions/process.js';
+import { answerQuestion, readQueue, sendOrQueue, startQueued } from '../src/sessions/queue.js';
+import { followSession, sendFollowUp, showSession, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
+import { SessionStore, type Session } from '../src/sessions/store.js';
+import { readEvents, runTurn } from '../src/sessions/worker.js';
+
+const ok = (stdout = '', code: number | null = 0): CommandResult => ({ code, stdout, stderr: '', missing: false });
+const roots: string[] = [];
+test.after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); });
+
+const COLOUR = { question: 'Which colour should the button be?', choices: ['Red', 'Blue'] };
+
+function setup() {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-questions-')));
+  roots.push(root);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  fs.writeFileSync(path.join(root, 'README.md'), 'hello\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const where = { root, worktreeDir: path.join(root, 'worktrees'), dataDir: path.join(root, '.data') };
+
+  const inputs: string[] = [];
+  const calls: string[][] = [];
+  /** What the agent does during its next turn, and whether that turn fails. */
+  const agent = { during: undefined as (() => void) | undefined, code: 0 };
+  const run: CommandRunner = async (binary, args, opts = {}) => {
+    const key = `${binary} ${args.join(' ')}`;
+    if (key === 'codex --version') return ok('codex-cli 0.160.0');
+    if (key === 'codex login status') return ok('Logged in using ChatGPT\n');
+    if (opts.input === undefined) return { ...ok(), code: null, missing: true };
+    inputs.push(opts.input);
+    calls.push(args);
+    const during = agent.during;
+    agent.during = undefined;
+    during?.();
+    const out = [{ type: 'thread.started', thread_id: 'thread-1' }, { type: 'item.completed', item: { type: 'agent_message', text: 'Done.' } }].map(line => `${JSON.stringify(line)}\n`).join('');
+    opts.onStdout?.(out);
+    return ok(out, agent.code);
+  };
+  const alive = new Set<number>([process.pid]);
+  let pid = 5000;
+  const deps: SessionDeps = {
+    run,
+    startWorker: () => { alive.add(++pid); return pid; },
+    stopProcess: target => { alive.delete(target); },
+    isAlive: target => alive.has(target),
+    pollMs: 1,
+    stopGraceMs: 20,
+  };
+  const store = <T>(work: (store: SessionStore) => T): T => { const opened = new SessionStore(where.dataDir); try { return work(opened); } finally { opened.close(); } };
+  const get = (id: string) => store(opened => opened.get(id)!);
+  /** What the agent's tool call does, for the turn that is open now. */
+  const ask = (id: string, questions: unknown = [COLOUR], session: Session = get(id)) => {
+    const tool = askTool({ dataDir: where.dataDir, sessionId: id, turn: session.turns, launch: session.launch! });
+    return handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_user', arguments: { questions } } }, { root, dataDir: where.dataDir }, [tool]) as { result: { content: Array<{ text: string }>; isError?: boolean } };
+  };
+  const work = async (id: string) => { await runTurn(where, id, { run }); await startQueued(where, deps); };
+  const start = () => startSession(where, { agent: 'codex', request: 'First', mode: 'ask' }, deps);
+  /** A thread whose first turn ended with a question open. */
+  const asked = async (questions?: unknown) => {
+    const { id } = await start();
+    agent.during = () => { assert.notEqual(ask(id, questions).result.isError, true); };
+    await work(id);
+    return id;
+  };
+  const requests = async (id: string) => (await showSession(where, id, deps)).turns.map(turn => turn.request);
+  return { root, where, deps, run, agent, inputs, calls, alive, store, get, ask, work, start, asked, requests };
+}
+
+// ---- Asking and answering ----
+
+test('a turn that asked ends waiting for the person, and the answer carries on the same conversation', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const waiting = p.get(id);
+  assert.equal(waiting.status, 'needs you');
+  assert.equal(waiting.reason, 'Codex asked you a question');
+  assert.deepEqual(waiting.question?.questions, [COLOUR]);
+
+  const next = await answerQuestion(p.where, id, { question: waiting.question!.id, answers: ['Blue'] }, p.deps);
+  assert.equal(next.status, 'working');
+  assert.equal(next.question, undefined);
+  await p.work(id);
+  assert.equal(p.get(id).status, 'done');
+  assert.equal(p.inputs.length, 2);
+  assert.match(p.inputs[1], /Which colour should the button be\?\n+Blue/);
+  assert.ok(p.calls[1].includes('resume') && p.calls[1].includes('thread-1'), 'the same conversation');
+});
+
+test('several questions are answered together; each needs an answer', async () => {
+  const p = setup();
+  const id = await p.asked([COLOUR, { question: 'How wide?' }]);
+  const { question } = p.get(id);
+  assert.deepEqual(question!.questions[1], { question: 'How wide?', choices: [] });
+  await assert.rejects(answerQuestion(p.where, id, { question: question!.id, answers: ['Red'] }, p.deps), /Answer every question/);
+  await assert.rejects(answerQuestion(p.where, id, { question: question!.id, answers: ['Red', '  '] }, p.deps), /Answer every question/);
+  await answerQuestion(p.where, id, { question: question!.id, answers: ['Red', '20 px'] }, p.deps);
+  assert.match((await p.requests(id))[1], /Which colour[\s\S]*Red[\s\S]*How wide\?[\s\S]*20 px/);
+});
+
+test('questions asked one call at a time in a turn are shown together', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  p.agent.during = () => { p.ask(id); p.ask(id, [{ question: 'How wide?' }]); };
+  await p.work(id);
+  assert.deepEqual(p.get(id).question!.questions.map(item => item.question), [COLOUR.question, 'How wide?']);
+});
+
+test('a question outlives a restart, and an answer is taken once', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const question = p.get(id).question!.id;
+  const later = { ...p.deps, restartedAt: () => Date.now() + 1000 };
+  assert.equal((await showSession(p.where, id, later)).session.question?.id, question);
+  await answerQuestion(p.where, id, { question, answers: ['Red'] }, later);
+  await assert.rejects(answerQuestion(p.where, id, { question, answers: ['Blue'] }, later), /no longer open/);
+  await p.work(id);
+  await assert.rejects(answerQuestion(p.where, id, { question, answers: ['Blue'] }, later), /no longer open/);
+  assert.equal((await p.requests(id)).length, 2);
+});
+
+test('an answer whose turn never reached the agent leaves the question open to answer again', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const question = p.get(id).question!.id;
+  await assert.rejects(answerQuestion(p.where, id, { question, answers: ['Red'] }, { ...p.deps, startWorker: () => undefined }), /was not sent/);
+  assert.equal(p.get(id).question?.id, question);
+  assert.equal(p.get(id).status, 'needs you');
+  assert.deepEqual(await p.requests(id), ['First']);
+  await answerQuestion(p.where, id, { question, answers: ['Red'] }, p.deps);
+  await p.work(id);
+  assert.equal(p.get(id).status, 'done');
+});
+
+test('a turn that fails after asking says why, and its question can still be answered', async () => {
+  const p = setup();
+  p.agent.code = 1;
+  const id = await p.asked();
+  assert.equal(p.get(id).reason, 'Codex exited with code 1');
+  p.agent.code = 0;
+  await answerQuestion(p.where, id, { question: p.get(id).question!.id, answers: ['Red'] }, p.deps);
+  await p.work(id);
+  assert.equal(p.get(id).status, 'done');
+});
+
+// ---- The queue, Stop and other messages ----
+
+test('waiting messages stay until the answer has had its turn, without a pause to resume', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await sendOrQueue(p.where, id, { text: 'Queued before' }, p.deps);
+  p.agent.during = () => { p.ask(id); };
+  await p.work(id);
+  assert.equal(readQueue(p.where, id).paused, null);
+  const sent = await sendOrQueue(p.where, id, { text: 'Queued after' }, p.deps);
+  assert.equal(sent.queued, true);
+  await startQueued(p.where, p.deps);
+  assert.deepEqual(await p.requests(id), ['First'], 'nothing started while the question is open');
+
+  await answerQuestion(p.where, id, { question: p.get(id).question!.id, answers: ['Red'] }, p.deps);
+  for (let turn = 0; turn < 3; turn++) await p.work(id);
+  const requests = await p.requests(id);
+  assert.match(requests[1], /Red/);
+  assert.deepEqual(requests.slice(2), ['Queued before', 'Queued after']);
+});
+
+test('a follow-up that did not ask to wait is refused while a question is open', async () => {
+  const p = setup();
+  const id = await p.asked();
+  await assert.rejects(sendFollowUp(p.where, id, 'Something else', p.deps), /waiting for your answer/);
+  assert.deepEqual(await p.requests(id), ['First']);
+});
+
+test('Stop cancels an open question and pauses what waits', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const question = p.get(id).question!.id;
+  await sendOrQueue(p.where, id, { text: 'Later' }, p.deps);
+  const stopped = await stopSession(p.where, id, p.deps);
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(p.get(id).question, undefined);
+  assert.equal(p.get(id).checkpoint?.status, 'stopped');
+  assert.equal(readQueue(p.where, id).paused?.why, 'stopped');
+  await assert.rejects(answerQuestion(p.where, id, { question, answers: ['Red'] }, p.deps), /no longer open/);
+});
+
+test('Stop during the turn that asked cancels its question', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  p.ask(id);
+  await stopSession(p.where, id, p.deps);
+  assert.equal(p.get(id).status, 'stopped');
+  assert.equal(p.get(id).question, undefined);
+});
+
+test('acp follow ends at a question although messages wait', async () => {
+  const p = setup();
+  const id = await p.asked();
+  await sendOrQueue(p.where, id, { text: 'Later' }, p.deps);
+  let looks = 0;
+  const giveUp = { ...p.deps, restartedAt: () => { if (++looks > 50) throw new Error('acp follow kept waiting'); return 0; } };
+  assert.equal((await followSession(p.where, id, () => {}, giveUp)).status, 'needs you');
+});
+
+// ---- What the agent may send ----
+
+test('only the turn that is open may ask', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  const first = p.get(id);
+  assert.match(p.ask(id, [COLOUR], { ...first, launch: '0000000000000000' }).result.content[0].text, /turn is over/);
+  await p.work(id);
+  const late = p.ask(id, [COLOUR], first);
+  assert.equal(late.result.isError, true);
+  assert.equal(p.get(id).question, undefined);
+  assert.equal(p.get(id).status, 'done');
+});
+
+test('question text is limited, cleaned of control characters and has its secrets removed', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  const refused = (questions: unknown, why: RegExp) => { const { result } = p.ask(id, questions); assert.equal(result.isError, true, JSON.stringify(questions).slice(0, 80)); assert.match(result.content[0].text, why); };
+  refused([], /at least one question/);
+  refused('What?', /at least one question/);
+  refused([{ question: ' ' }], /needs its text/);
+  refused([{ question: 'x'.repeat(2001) }], /2000 characters/);
+  refused([{ question: 'Which?', choices: ['a', 'b', 'c', 'd', 'e'] }], /4 choices/);
+  refused([{ question: 'Which?', choices: ['x'.repeat(201)] }], /200 characters/);
+  refused(Array.from({ length: 9 }, () => COLOUR), /8 questions/);
+  assert.equal(p.get(id).question, undefined);
+
+  const key = `sk-${'a1B2'.repeat(8)}`;
+  p.ask(id, [{ question: `Use \u001b[31m${key}?`, choices: [`Yes, ${key}`, 'No', 'No'] }]);
+  const [stored] = p.get(id).question!.questions;
+  assert.ok(!JSON.stringify(stored).includes(key));
+  assert.ok(!stored.question.includes('\u001b'));
+  assert.equal(stored.choices.length, 2, 'the same choice is offered once');
+  assert.ok(!fs.readFileSync(path.join(p.where.dataDir, 'acp.sqlite')).includes(key));
+});
+
+// ---- Giving the tool to each agent ----
+
+const TOOL = { command: '/bin/node', args: ['/acp/main.js', 'sessions:ask', '/data', 's-1', '2', '0123456789abcdef'] };
+
+test('each agent is given the tool for its own turn only, and may call it when it can only read', () => {
+  const claude = askSetup('claude', TOOL, { configFile: '/data/ask.json', platform: 'darwin', env: {} })!;
+  assert.deepEqual(claude.args.slice(0, 4), ['--mcp-config', '/data/ask.json', '--allowedTools', 'mcp__acp_session__ask_user']);
+  assert.deepEqual(JSON.parse(claude.config!), { mcpServers: { acp_session: TOOL } });
+  const claudeTurn = sessionTurnArgs('claude', { mode: 'ask', cwd: '/w', agentSessionId: 'id', firstTurn: true, extra: claude.args });
+  assert.deepEqual(claudeTurn.slice(-2), ['--session-id', 'id']);
+
+  const codex = askSetup('codex', TOOL, { configFile: '/data/ask.json', platform: 'darwin', env: {} })!;
+  assert.ok(codex.args.includes("mcp_servers.acp_session.command='/bin/node'"));
+  assert.ok(codex.args.includes("mcp_servers.acp_session.tools.ask_user.approval_mode='approve'"));
+  assert.ok(!codex.args.some(arg => arg.includes('"')), 'a Windows .cmd program cannot be passed a double quote');
+  for (const firstTurn of [true, false]) {
+    const args = sessionTurnArgs('codex', { mode: 'ask', cwd: '/w', agentSessionId: 'thread-1', firstTurn, extra: codex.args });
+    assert.equal(args.at(-1), '-');
+    assert.ok(args.includes(codex.args[1]));
+  }
+
+  const opencode = askSetup('opencode', TOOL, { configFile: '/data/ask.json', platform: 'darwin', env: { OPENCODE_CONFIG_CONTENT: '{"theme":"x","mcp":{"mine":{"type":"local"}}}' } })!;
+  const config = JSON.parse(opencode.env!.OPENCODE_CONFIG_CONTENT);
+  assert.equal(config.theme, 'x');
+  assert.deepEqual(Object.keys(config.mcp), ['mine', 'acp_session']);
+  assert.deepEqual(config.mcp.acp_session, { type: 'local', command: [TOOL.command, ...TOOL.args] });
+});
+
+test('an agent acp cannot give the tool to runs as it did before', () => {
+  const at = { configFile: '/data/ask.json', platform: 'win32' as const, env: {} };
+  assert.equal(askSetup('gemini', TOOL, at), undefined);
+  assert.equal(askSetup('codex', { ...TOOL, command: "C:\\it's\\node.exe" }, at), undefined);
+  assert.equal(askSetup('codex', { ...TOOL, command: 'C:\\100%\\node.exe' }, at), undefined);
+  assert.equal(askSetup('claude', TOOL, { ...at, configFile: 'C:\\100%\\ask.json' }), undefined);
+  assert.equal(askSetup('opencode', TOOL, { ...at, env: { OPENCODE_CONFIG_CONTENT: '{ // mine' } }), undefined);
+});
+
+test('the desktop app starts the tool in its own mode, since its binary is not a general Node', () => {
+  const host = { execPath: '/Apps/acp', execArgv: [], entry: '/acp/main.js', env: {} };
+  const of = { dataDir: '/data', sessionId: 's-1', turn: 2, launch: '0123456789abcdef' };
+  assert.deepEqual(askLaunch(of, { ...host, electron: false }), { command: '/Apps/acp', args: ['/acp/main.js', 'sessions:ask', '/data', 's-1', '2', '0123456789abcdef'] });
+  assert.deepEqual(askLaunch(of, { ...host, electron: true }), { command: '/Apps/acp', args: ['--acp-session-ask', '/data', 's-1', '2', '0123456789abcdef'] });
+  assert.deepEqual(askLaunch(of, { ...host, electron: true, env: { ACP_DESKTOP_APP: '/repo/desktop' } }).args[0], '/repo/desktop');
+});
+
+test('the worker gives the agent a tool that works, and leaves no config behind', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  const main = fileURLToPath(new URL('../src/cli/main.js', import.meta.url));
+  const reply = await new Promise<string>((resolve, reject) => {
+    const turn = p.get(id);
+    const { command, args } = askLaunch({ dataDir: p.where.dataDir, sessionId: id, turn: turn.turns, launch: turn.launch! }, { execPath: process.execPath, execArgv: [], entry: main, env: {}, electron: false });
+    const child = spawn(command, args, { cwd: p.root, stdio: ['pipe', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.on('error', reject);
+    child.on('close', () => resolve(out));
+    child.stdin.end([{ id: 1, method: 'tools/list' }, { id: 2, method: 'tools/call', params: { name: 'ask_user', arguments: { questions: [COLOUR] } } }].map(message => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`).join(''));
+  });
+  const [listed, called] = reply.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name), ['ask_user'], 'only this tool: shared memory is given separately');
+  assert.match(called.result.content[0].text, /End your turn/);
+  await runTurn(p.where, id, { run: p.run, askTool: () => TOOL });
+  assert.ok(p.calls[0].some(arg => arg.includes('acp_session')));
+  assert.equal(p.get(id).status, 'needs you');
+  assert.ok(!fs.existsSync(path.join(p.where.dataDir, 'sessions', id, 'ask-tool.json')));
+});
+
+// ---- Showing it ----
+
+test('the app gets the question with the thread, takes the answer, and refuses a bad one', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const api = createAppApi({ ...p.where, version: '9.9.9' }, p.deps);
+  const server = http.createServer((request, response) => { void api(request, response, new URL(request.url!, 'http://localhost')); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/app/threads`;
+    const post = (body: unknown) => fetch(`${base}/${id}/answer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const [listed] = (await (await fetch(base)).json() as { threads: ThreadSummary[] }).threads;
+    assert.equal(listed.status, 'needs-you');
+    assert.deepEqual(listed.question!.questions, [COLOUR]);
+    const detail = await (await fetch(`${base}/${id}`)).json() as ThreadDetail;
+    const question = detail.question!.id;
+    assert.equal(detail.turnsList[0].outcome, 'done', 'the turn itself went well');
+    assert.equal((await post({ question, answers: 'Red' })).status, 400);
+    assert.equal((await post({ question: 'ask-none', answers: ['Red'] })).status, 409);
+    const answered = await post({ question, answers: ['Red'] });
+    assert.equal(answered.status, 200);
+    const thread = await answered.json() as ThreadSummary;
+    assert.equal(thread.status, 'working');
+    assert.equal(thread.question, null);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('the terminal shows the question with its choices, and acp answer takes a number or words', async () => {
+  const p = setup();
+  const id = await p.asked([COLOUR, { question: 'How wide?' }]);
+  const cmd = (command: string, ...args: string[]) => runSessionsCommand(command, args, p.where, { ...p.deps, write: () => {}, pollMs: 1 });
+  const shown = (await cmd('sessions:follow', id)).output;
+  assert.match(shown, /Which colour should the button be\?\n\s+1\. Red\n\s+2\. Blue/);
+  assert.match(shown, /acp answer \S+ "<answer>" "<answer>"/);
+  assert.match((await cmd('sessions:list', id)).output, /How wide\?/);
+  assert.match((await cmd('sessions:answer', id, '2')).output, /Answer every question/);
+  assert.match((await cmd('sessions:answer', id, '2', '20')).output, /turn 2/);
+  assert.match((await p.requests(id))[1], /Blue[\s\S]*20/);
+  assert.match((await cmd('sessions:answer', id, 'x')).output, /no question/);
+});
+
+test('the log and events say the turn ended with a question, not that something went wrong', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const end = readEvents(p.where.dataDir, id, 0).at(-1)!;
+  assert.equal(end.kind, 'status');
+  assert.equal(end.status, 'done');
+  assert.equal(end.text, 'asked you a question');
+});

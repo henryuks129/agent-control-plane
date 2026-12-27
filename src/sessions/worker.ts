@@ -17,6 +17,7 @@ import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { agentErrorDetail, newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
+import { askSetup, type AskTool } from './ask.js';
 import { checkpointMessage, nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
@@ -144,6 +145,8 @@ export interface TurnDeps {
   settleRetryMs?: number;
   /** How long `settle` may take before the log says what is being waited for, in ms. */
   settleNoteMs?: number;
+  /** How to start the tool the agent asks the person with. Without it, the agent has none. */
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool;
 }
 
 const SETTLE_TRIES = 3;
@@ -249,9 +252,14 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
   if (!store.turnOpen(session.id, n)) return;
 
+  const configFile = path.resolve(dataDir, 'sessions', session.id, 'ask-tool.json');
+  const ask = deps.askTool && session.launch ? askSetup(session.agent, deps.askTool(session.id, n, session.launch), { configFile, platform: process.platform, env: process.env }) : undefined;
+  if (ask?.config) fs.writeFileSync(configFile, ask.config);
+
   let agentPid: number | undefined;
-  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
+  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn, extra: ask?.args }), {
     cwd: session.worktree,
+    env: ask?.env,
     onSpawn: pid => { agentPid = pid; },
     timeoutMs: minutes * 60_000,
     input: prompt,
@@ -267,7 +275,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
         readFailure = { error };
       }
     },
-  });
+  }).finally(() => { if (ask?.config) fs.rmSync(configFile, { force: true }); });
   if (readFailure) throw readFailure.error;
   if (pending) read(pending);
 
@@ -335,8 +343,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const measured = { ...checkpoint, ...(await gitState(session)) };
   const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured });
   if (ended) {
-    append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
-    emit('status', ended.reason ?? ended.status, ended.status);
+    append(log, ended.asked ? '\n· asked you a question\n' : `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
+    emit('status', ended.asked ? 'asked you a question' : ended.reason ?? ended.status, ended.status);
   }
 
 

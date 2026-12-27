@@ -41,6 +41,8 @@ if(command.startsWith('agents:')){const config=(await prepared());const usage=co
 // Usage opens only its own tables.
 if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:(await prepared()).dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
+// Started by an agent, in its worktree, for one turn: it offers only the tool that asks the person.
+if(command==='sessions:ask'){const [dataDir,sessionId,turn,launch]=args;if(!launch||!Number.isInteger(Number(turn))){console.error('acp: sessions:ask is started by acp itself');process.exit(1)}const {askTool}=await import('../sessions/ask.js');await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir},[askTool({dataDir,sessionId,turn:Number(turn),launch})]);process.exit(0)}
 // Session commands need the database, but no model key.
 if(command.startsWith('sessions:')){const config=(await prepared());const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 // Chats read the agents' own files and ACP's database; no model key.
