@@ -1055,7 +1055,7 @@ test('on Windows the token file is made private before the token is written into
 
 test('on Windows a token file that cannot be made private is not published', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
-  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*ACP_API_TOKEN/s);
+  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*inside your own user folder/s);
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 
