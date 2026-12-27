@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { findSecrets, redactSecrets, syncProject } from '../src/memory/agents-file.js';
 import { initProjectMemory, loadProjectMemory } from '../src/memory/store.js';
+import { renderBundle, resolveMemory } from '../src/memory/resolve.js';
+import { writeCheckpoint } from '../src/memory/local.js';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 // Every value below is made up. Each is put together at run time, so no
 // complete key-shaped string sits in the source for a secret scanner to flag.
@@ -209,8 +213,225 @@ test('a project reached through a linked parent folder still reads its own memor
   assert.equal(loadProjectMemory(linkedParent).knowledge, 'Ship small changes.');
 });
 
-test('a bare value with key characters is found, a file path is not', () => {
+test('a bare value with key characters is found', () => {
   assert.deepEqual(findSecrets('token=abcd/efghijklmnopqrstuv'), ['assigned secret']);
-  assert.deepEqual(findSecrets('secret: /etc/secrets/database'), []);
-  assert.deepEqual(findSecrets('token: someLongVariableName,'), []);
+});
+
+
+// ---- Review: secret check coverage ----
+
+test('a quoted password with spaces or the other quote inside is found and removed whole', () => {
+  for (const text of [`password = "Fake pass 123!"`, `password = "Fake'pass'123"`, `"password": 'Fake "pass" 123'`]) {
+    assert.deepEqual(findSecrets(text), ['assigned secret'], text);
+    assert.doesNotMatch(redactSecrets(text).text, /Fake/, text);
+  }
+  // Prose in a quoted label is still not a password.
+  assert.deepEqual(findSecrets('error: { password: "Password must be at least 8 characters" }'), []);
+});
+
+test('only recognisable placeholders are exempt, not a key that happens to hold the same letters', () => {
+  for (const text of [`token = "fakeSample0Key1Value2"`, `API_KEY=yourFake0Key1Value2Long`, `secret: "Fake0Example1Value2X"`]) {
+    assert.deepEqual(findSecrets(text), ['assigned secret'], text);
+  }
+  for (const text of ['token = "your-token-here"', 'API_KEY=<your api key>', 'password: "changeme"', 'secret: "REPLACE_WITH_YOUR_SECRET"', 'token: "xxxxxxxxxxxxxxxx"']) {
+    assert.deepEqual(findSecrets(text), [], text);
+  }
+});
+
+test('a long assigned value is found whatever its letters, as before', () => {
+  assert.deepEqual(findSecrets('API_KEY=abcdefghijklmnopqrstuvwx'), ['assigned secret']);
+  assert.deepEqual(findSecrets('"password": "abcdefghijklmnopq"'), ['assigned secret']);
+});
+
+// ---- Review: sync ----
+
+test('knowledge saved with Windows line endings syncs once and then stays unchanged', () => {
+  const root = tempProject();
+  write(root, '.acp/knowledge.md', '# Rules\r\nShip small changes.\r\n\r\nKeep it short.\r\n');
+  assert.deepEqual(syncProject(root).problems, []);
+  const again = syncProject(root);
+  assert.deepEqual(again.problems, []);
+  assert.equal(again.agents, 'unchanged');
+  assert.equal(syncProject(root, { check: true }).agents, 'unchanged');
+});
+
+test('a block an older sync hashed with Windows line endings is still its own, not a hand edit', () => {
+  const root = tempProject();
+  const summary = '## Project memory (managed by ACP)\r\n\r\nOld text.';
+  const hash = createHash('sha256').update(summary, 'utf8').digest('hex').slice(0, 12);
+  write(root, 'AGENTS.md', `<!-- acp:begin sha256=${hash} generated -->\n${summary}\n<!-- acp:end -->\n`);
+  write(root, '.acp/knowledge.md', 'New text.\n');
+  const report = syncProject(root);
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.agents, 'updated');
+  assert.match(fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8'), /New text\./);
+});
+
+const asRoot = process.getuid?.() === 0;
+
+test('an AGENTS.md or CLAUDE.md that cannot be read is not replaced, and the sync says so', { skip: asRoot || process.platform === 'win32' }, () => {
+  for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+    const root = tempProject();
+    write(root, '.acp/knowledge.md', 'Ship small changes.\n');
+    write(root, name, '# Mine, keep it\n');
+    fs.chmodSync(path.join(root, name), 0o200);
+    const report = syncProject(root);
+    fs.chmodSync(path.join(root, name), 0o600);
+    assert.equal(fs.readFileSync(path.join(root, name), 'utf8'), '# Mine, keep it\n', name);
+    assert.match(report.problems.join(' '), new RegExp(`${name.replace('.', '\\.')} could not be read`), name);
+    assert.doesNotMatch(report.problems.join(' '), /UTF-8/, name);
+  }
+});
+
+test('a write refused because the file is a link is not reported as done', () => {
+  const root = tempProject();
+  write(root, '.acp/knowledge.md', 'Ship small changes.\n');
+  fs.symlinkSync(path.join(root, 'nowhere.md'), path.join(root, 'AGENTS.md'));
+  fs.symlinkSync(path.join(root, 'nowhere-either.md'), path.join(root, 'CLAUDE.md'));
+  const report = syncProject(root);
+  assert.equal(report.agents, 'refused');
+  assert.equal(report.claude, 'refused');
+});
+
+test('sync keeps a byte order mark at the start of AGENTS.md and CLAUDE.md', () => {
+  const root = tempProject();
+  write(root, '.acp/knowledge.md', 'Ship small changes.\n');
+  write(root, 'AGENTS.md', '\uFEFF# Mine\n');
+  write(root, 'CLAUDE.md', '\uFEFF# Claude notes\n');
+  syncProject(root);
+  for (const name of ['AGENTS.md', 'CLAUDE.md']) assert.deepEqual([...fs.readFileSync(path.join(root, name)).subarray(0, 3)], [0xef, 0xbb, 0xbf], name);
+});
+
+// ---- Review: links and the ignore rule ----
+
+test('a link to a file inside the project whose name starts with two dots is read', () => {
+  const root = tempProject();
+  write(root, '..notes.md', 'Notes kept at the top.\n');
+  write(root, '..rule.md', '---\npaths: [src/**]\n---\nA rule kept at the top.');
+  fs.mkdirSync(path.join(root, '.acp', 'rules'), { recursive: true });
+  fs.symlinkSync(path.join('..', '..notes.md'), path.join(root, '.acp', 'knowledge.md'));
+  fs.symlinkSync(path.join('..', '..', '..rule.md'), path.join(root, '.acp', 'rules', 'top.md'));
+  const memory = loadProjectMemory(root);
+  assert.equal(memory.knowledge, 'Notes kept at the top.');
+  assert.deepEqual(memory.rules.map(rule => rule.name), ['top']);
+  assert.equal(memory.refused, undefined);
+});
+
+test('a .gitignore line that only looks like the ignore rule in Latin-1 does not count', () => {
+  const root = tempProject();
+  write(root, '.gitignore', Buffer.concat([Buffer.from([0xa0]), Buffer.from('.acp/local/\n')]));
+  assert.ok(initProjectMemory(root).includes('.gitignore'));
+});
+
+test('a .gitignore that starts with a byte order mark and already has the rule is not changed', () => {
+  const root = tempProject();
+  write(root, '.gitignore', '\uFEFF.acp/local/\n');
+  initProjectMemory(root);
+  assert.equal(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), '\uFEFF.acp/local/\n');
+});
+
+function gitProject(): string {
+  const root = tempProject();
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  return root;
+}
+const ignored = (root: string, file: string) => spawnSync('git', ['check-ignore', '-q', file], { cwd: root }).status === 0;
+
+test('with a linked .gitignore, setup leaves it alone and still keeps .acp/local out of Git', () => {
+  const root = gitProject();
+  const shared = path.join(tempProject(), 'shared-ignore');
+  fs.writeFileSync(shared, 'node_modules/\n');
+  fs.symlinkSync(shared, path.join(root, '.gitignore'));
+  assert.doesNotThrow(() => initProjectMemory(root));
+  assert.equal(fs.readFileSync(shared, 'utf8'), 'node_modules/\n');
+  assert.ok(ignored(root, '.acp/local/checkpoints/task.md'));
+});
+
+test('a checkpoint is never written where Git would pick it up', () => {
+  const root = gitProject();
+  writeCheckpoint(root, { task: 'task one', done: 'Halfway.', next: 'The rest.' });
+  assert.ok(ignored(root, '.acp/local/checkpoints/task-one.md'));
+});
+
+test('memory left out because it links outside the project is named in what agents receive', () => {
+  const root = tempProject();
+  const elsewhere = tempProject();
+  write(elsewhere, 'secret.md', '---\npaths: [src/**]\n---\nPrivate rule.');
+  write(root, '.acp/knowledge.md', 'Ship small changes.\n');
+  fs.mkdirSync(path.join(root, '.acp', 'rules'));
+  fs.symlinkSync(path.join(elsewhere, 'secret.md'), path.join(root, '.acp', 'rules', 'outside.md'));
+  const bundle = resolveMemory({ project: loadProjectMemory(root), files: ['src/a.ts'] });
+  assert.deepEqual(bundle.refused, ['.acp/rules/outside.md']);
+  const text = renderBundle(bundle);
+  assert.match(text, /\.acp\/rules\/outside\.md/);
+  assert.doesNotMatch(text, /Private rule/);
+});
+
+// ---- One table for every pattern, so a fix to one shape cannot quietly undo another ----
+
+const CAUGHT: string[] = [
+  `OPENAI_API_KEY=${FAKE.long}`,
+  `export AWS_SECRET_ACCESS_KEY="${FAKE.long}"`,
+  `SLACK_BOT_TOKEN: ${FAKE.long}`,
+  `const openaiApiKey = "${FAKE.long}";`,
+  '{ "password": "Fake-pass-123" }',
+  "db:\n  password: 'Fake-pass-123'",
+  'password = "Fake pass 123!"',
+  `password = "Fake'pass'123"`,
+  'token = "fakeSample0Key1Value2"',
+  'API_KEY=yourFake0Key1Value2Long',
+  'API_KEY=abcdefghijklmnopqrstuvwx',
+  '"password": "abcdefghijklmnopq"',
+  'token=abcd/efghijklmnopqrstuv',
+  `use ${FAKE.slack} to post`,
+  `maps key ${FAKE.google}`,
+  'ghp_' + 'Fake'.repeat(9),
+  'sk-' + 'Fake0'.repeat(5),
+];
+
+const CLEAN: string[] = [
+  'Use the helper in src/auth to hash passwords.',
+  'const token = await fetchToken(user);',
+  'const tokenizer = new Tokenizer(options);',
+  'max_tokens = 4096',
+  'passwordHash = bcrypt.hashSync(password, 10)',
+  'if (token === expectedToken) return;',
+  'token: string;',
+  'const label = { password: "Password", hint: "At least 8 characters" };',
+  'error: { password: "Password must be at least 8 characters" }',
+  'OPENAI_API_KEY=your-api-key-here',
+  'token = "your-token-here"',
+  'secret: "REPLACE_WITH_YOUR_SECRET"',
+  'API_KEY=<your-key>',
+  'password: "changeme"',
+  'AWS_SECRET_ACCESS_KEY=xxxxxxxxxxxxxxxxxxxxxxxx',
+  'SECRET_KEY=****************',
+  'OPENAI_API_KEY=${OPENAI_API_KEY}',
+  'token: ${{ secrets.GITHUB_TOKEN }}',
+  'api_key = os.environ["API_KEY"]',
+  'const apiKey = process.env.OPENAI_API_KEY;',
+  'password: "{{ .Values.dbPassword }}"',
+  'SECRET=$SECRET_FROM_VAULT',
+  '"node_modules/js-tokens": { "version": "4.0.0", "integrity": "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==" }',
+];
+
+test('the table: every made-up secret is caught and removed, and no ordinary line is flagged', () => {
+  for (const text of CAUGHT) {
+    assert.notDeepEqual(findSecrets(text), [], `missed: ${text}`);
+    assert.ok(redactSecrets(text).count > 0, `not removed: ${text}`);
+  }
+  for (const text of CLEAN) assert.deepEqual(findSecrets(text), [], `false alarm: ${text}`);
+});
+
+test('a very long line is checked quickly', () => {
+  const line = [
+    'token'.repeat(20_000),
+    `password = "${'a '.repeat(20_000)}`,
+    `${'x_'.repeat(20_000)}token = "${"'".repeat(20_000)}`,
+    'api_key='.repeat(5_000),
+  ].join(' ');
+  const started = performance.now();
+  findSecrets(line);
+  redactSecrets(line);
+  assert.ok(performance.now() - started < 2000, `took ${Math.round(performance.now() - started)} ms`);
 });

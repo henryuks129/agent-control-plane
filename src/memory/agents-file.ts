@@ -13,13 +13,15 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { replaceFile } from '../skills/files.js';
-import { isLink, loadProjectMemory, readUtf8, type ProjectMemory } from './store.js';
+import { isLink, loadProjectMemory, readMemoryFile, type ProjectMemory } from './store.js';
 
-export type BlockStatus = 'created' | 'updated' | 'unchanged' | 'conflict';
+// 'refused': there was something to write, but the file is a link, could not
+// be read, or is not UTF-8, so it was left as it was.
+export type BlockStatus = 'created' | 'updated' | 'unchanged' | 'conflict' | 'refused';
 
 export interface SyncReport {
   agents: BlockStatus;
-  claude: 'created' | 'updated' | 'unchanged';
+  claude: 'created' | 'updated' | 'unchanged' | 'refused';
   /** True when the knowledge was too long for the summary and was cut. */
   truncated: boolean;
   /** Reasons nothing (or not everything) was written. Empty means all good. */
@@ -90,7 +92,11 @@ function renderBlock(summary: string, eol = '\n'): string {
 }
 
 /** Returns the new contents of AGENTS.md, without writing anything. */
-export function syncBlock(existing: string | null, summary: string): { text: string; status: BlockStatus } {
+export function syncBlock(existing: string | null, given: string): { text: string; status: BlockStatus } {
+  // Knowledge saved with \r\n gives a summary with \r\n. The block is made,
+  // hashed and compared with plain \n, so the same memory always gives the
+  // same block whatever the line endings of the file it came from.
+  const summary = given.replace(/\r\n/g, '\n');
   if (existing === null) return { text: `${renderBlock(summary)}\n`, status: 'created' };
   const eol = lineEnding(existing);
   const block = renderBlock(summary, eol);
@@ -99,10 +105,13 @@ export function syncBlock(existing: string | null, summary: string): { text: str
   if (!found) return { text: `${existing}${gapBefore(existing, eol)}${block}${eol}`, status: 'updated' };
 
   const [whole, recordedHash, written] = found;
-  // The hash is of the text with plain \n, as ACP made it.
+  // The hash is of the text with plain \n, as ACP makes it now. A block an
+  // older sync wrote from \r\n knowledge was hashed as written; it is still
+  // ACP's own, and is rewritten in the current form.
   const inner = written.replace(/\r\n/g, '\n');
-  if (hashOf(inner) !== recordedHash) return { text: existing, status: 'conflict' };
-  if (inner === summary) return { text: existing, status: 'unchanged' };
+  const current = hashOf(inner) === recordedHash;
+  if (!current && hashOf(written) !== recordedHash) return { text: existing, status: 'conflict' };
+  if (current && inner === summary) return { text: existing, status: 'unchanged' };
 
   // A replacer function, so "$" in the summary is not read as a pattern.
   return { text: existing.replace(whole, () => block), status: 'updated' };
@@ -139,28 +148,43 @@ const SPECIFIC_SECRETS: Array<[string, RegExp]> = [
 // must end there, so `tokenizer`, `max_tokens` and `passwordHash` are code.
 const SECRET_WORD = String.raw`(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|pwd)`;
 const ASSIGNED_NAME = String.raw`(?<![A-Za-z0-9_.$-])[A-Za-z0-9_.-]*?${SECRET_WORD}(?![A-Za-z0-9])["']?\s*(?::=|=>|[:=])\s*`;
-// A bare value looks like a key: long, letters and digits, and not the start
-// of code such as `user.token` or `fetchToken(user)`.
-const BARE_VALUE = String.raw`[A-Za-z0-9_\-/+][A-Za-z0-9_\-/+=]{15,}(?![A-Za-z0-9_\-/+=.(\[])`;
-// A quoted value may be any text without spaces; whether it is a secret is
-// decided by `looksSecret`.
-const QUOTED_VALUE = String.raw`(?<quote>["'])(?<quoted>[^"'\s]{8,})\k<quote>`;
+// A bare value: a long run of the characters keys are made of, as the check
+// has always matched. Only a call or an index after it (`fetchToken(user)`)
+// shows it is code.
+const BARE_VALUE = String.raw`[A-Za-z0-9_\-/+][A-Za-z0-9_\-/+=]{15,}(?![A-Za-z0-9_\-/+=(\[])`;
+// A quoted value runs to its own closing quote, spaces and the other quote
+// included, so a password is judged, and removed, whole.
+const QUOTED_VALUE = String.raw`(?<quote>["'])(?<quoted>(?:(?!\k<quote>)[^\r\n]){8,}?)\k<quote>`;
 const ASSIGNED = new RegExp(String.raw`(?<name>${ASSIGNED_NAME})(?:${QUOTED_VALUE}|(?<bare>${BARE_VALUE}))`, 'gi');
 
-// Text people put where a key will go, and references to a key kept
-// elsewhere. Flagging these would teach people to ignore the check.
-const PLACEHOLDER = /your|example|placeholder|changeme|change[_-]me|replace|redacted|dummy|sample|^x+$|^\*+$|^<|^\$|^\{\{|^%|^\.\.\./i;
+// Only recognisable placeholder forms are let through, never a value that
+// merely contains such a word: a real key can hold "sample" or "your".
+// - a reference to a value kept elsewhere: $VAR, ${VAR}, {{ x }}, %(x)s, #{x}, <your key>
+// - one character repeated (xxxx, ****)
+// - wording made only of placeholder words, one of them a marker
+//   (your-api-key-here, REPLACE_WITH_YOUR_SECRET, changeme)
+const REFERENCE = /^(?:\$|\{\{|%\(|%\{|#\{|<[^<>]*>$|\.\.\.)/;
+const PLACEHOLDER_WORDS = new Set(['your', 'my', 'the', 'a', 'an', 'api', 'key', 'secret', 'token', 'password', 'passwd', 'pass', 'pwd', 'access', 'auth', 'client', 'private', 'bot', 'app', 'id', 'here', 'goes', 'put', 'insert', 'enter', 'replace', 'with', 'me', 'change', 'changeme', 'example', 'sample', 'placeholder', 'dummy', 'redacted', 'value', 'todo', 'xxx', 'fake', 'test', 'own', 'real', 'actual']);
+const PLACEHOLDER_MARKERS = new Set(['your', 'my', 'here', 'insert', 'enter', 'replace', 'change', 'changeme', 'example', 'sample', 'placeholder', 'dummy', 'redacted', 'todo', 'xxx', 'fake', 'test']);
+
+function isPlaceholder(value: string): boolean {
+  if (REFERENCE.test(value) || /^(.)\1+$/.test(value)) return true;
+  const words = value.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_.-]+/).filter(Boolean);
+  return words.length > 0 && words.every(word => PLACEHOLDER_WORDS.has(word)) && words.some(word => PLACEHOLDER_MARKERS.has(word));
+}
 
 function looksSecret(value: string, quoted: boolean): boolean {
-  if (PLACEHOLDER.test(value)) return false;
-  const letters = /[A-Za-z]/.test(value);
-  const digits = /\d/.test(value);
-  // Bare: letters with digits, or the characters base64 keys use (a value
-  // starting with / is a file path), or a run too long for a name.
-  if (!quoted) return (letters && digits) || (/[/+=]/.test(value) && !value.startsWith('/')) || value.length >= 32;
-  // A quoted word such as "Password" or "access-token" is a label; a mix of
-  // letters with digits or symbols, or a long run, is not.
-  return (letters && digits) || /[^A-Za-z0-9_-]/.test(value) || value.length >= 20;
+  if (isPlaceholder(value)) return false;
+  if (!quoted) return true;
+  const words = value.trim().split(/\s+/);
+  const keyLike = (text: string) => (/[A-Za-z]/.test(text) && /\d/.test(text)) || /[^A-Za-z0-9_\s-]/.test(text);
+  // Quoted text with spaces: a sentence ("Password must be at least 8
+  // characters") is a label; a few words with digits or symbols, or one long
+  // run, is a password.
+  if (words.length > 1) return words.some(word => word.length >= 16) || (words.length <= 3 && keyLike(value));
+  // One quoted word: a label such as "Password" or "access-token", unless it
+  // is long or mixes letters with digits or symbols.
+  return value.length >= 16 || keyLike(value);
 }
 
 /** Each assigned secret in `text`: where it starts, the name part, and the value with its quotes. */
@@ -245,32 +269,42 @@ export function syncProject(root: string, options: { check?: boolean } = {}): Sy
   report.truncated = summary.truncated;
 
   const agentsPath = path.join(root, 'AGENTS.md');
-  const agentsText = readUtf8(agentsPath);
-  if (agentsText === undefined) {
-    report.problems.push('AGENTS.md is not UTF-8 text, so ACP leaves it alone. Save it as UTF-8, then sync again.');
-  } else {
-    const agents = syncBlock(agentsText, summary.text);
+  const agentsFile = readMemoryFile(agentsPath);
+  if (agentsFile.state === 'text' || agentsFile.state === 'missing') {
+    const agents = syncBlock(agentsFile.state === 'text' ? agentsFile.text : null, summary.text);
     report.agents = agents.status;
     if (agents.status === 'conflict') {
       report.problems.push('AGENTS.md: the ACP block was edited by hand. Move that edit into .acp/, restore the block, then sync again.');
-    } else if (agents.status !== 'unchanged' && !options.check) {
-      writeFile(agentsPath, agents.text, report);
+    } else if (agents.status !== 'unchanged' && !options.check && !writeFile(agentsPath, agents.text, report)) {
+      report.agents = 'refused';
     }
+  } else {
+    report.agents = 'refused';
+    report.problems.push(unreadable('AGENTS.md', agentsFile));
   }
 
   const claudePath = path.join(root, 'CLAUDE.md');
-  const before = readUtf8(claudePath);
+  const claudeFile = readMemoryFile(claudePath);
   // A CLAUDE.md that is a link to AGENTS.md already gives Claude Code the block.
-  if (before === undefined) report.problems.push('CLAUDE.md is not UTF-8 text, so ACP leaves it alone. Save it as UTF-8, then sync again.');
-  else if (!sameFile(claudePath, agentsPath)) {
+  if (claudeFile.state !== 'text' && claudeFile.state !== 'missing') {
+    report.claude = 'refused';
+    report.problems.push(unreadable('CLAUDE.md', claudeFile));
+  } else if (!sameFile(claudePath, agentsPath)) {
+    const before = claudeFile.state === 'text' ? claudeFile.text : null;
     const claude = ensureClaudeImport(before);
     if (claude.changed) {
       report.claude = before === null ? 'created' : 'updated';
-      if (!options.check) writeFile(claudePath, claude.text, report);
+      if (!options.check && !writeFile(claudePath, claude.text, report)) report.claude = 'refused';
     }
   }
 
   return report;
+}
+
+function unreadable(name: string, file: { state: 'not-utf8' } | { state: 'unreadable'; reason: string }): string {
+  return file.state === 'not-utf8'
+    ? `${name} is not UTF-8 text, so ACP leaves it alone. Save it as UTF-8, then sync again.`
+    : `${name} could not be read (${file.reason}), so ACP leaves it alone. Make it readable, then sync again.`;
 }
 
 function sameFile(a: string, b: string): boolean {

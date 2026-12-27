@@ -43,18 +43,33 @@ function readText(file: string): string {
 
 export function isLink(file: string): boolean { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } }
 
-/** The file as UTF-8 text; null when it is not there, undefined when its bytes are not UTF-8. */
-export function readUtf8(file: string): string | null | undefined {
+export type MemoryFileRead =
+  | { state: 'missing' }
+  | { state: 'text'; text: string }
+  | { state: 'not-utf8' }
+  | { state: 'unreadable'; reason: string };
+
+/**
+ * A file the person owns, read to be changed. Only a file that is not there
+ * counts as missing: one that cannot be read (no read permission, say) must
+ * not be replaced as if it were empty. A byte order mark is kept, so writing
+ * the text back keeps it too.
+ */
+export function readMemoryFile(file: string): MemoryFileRead {
   let bytes: Buffer;
-  try { bytes = fs.readFileSync(file); } catch { return null; }
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return undefined; }
+  try { bytes = fs.readFileSync(file); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' ? { state: 'missing' } : { state: 'unreadable', reason: code ?? (error instanceof Error ? error.message : String(error)) };
+  }
+  try { return { state: 'text', text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }; } catch { return { state: 'not-utf8' }; }
 }
 
 /** Whether `file`, with every link on its way resolved, is inside `root`. */
 function insideProject(root: string, file: string): boolean {
   try {
     const relative = path.relative(fs.realpathSync(root), fs.realpathSync(file));
-    return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+    // Only a whole ".." part leads out: "..notes.md" is a file in the project.
+    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
   } catch { return true; /* not there: nothing to read */ }
 }
 
@@ -80,22 +95,44 @@ export function initProjectMemory(root: string): string[] {
     created.push('.acp/rules/');
   }
 
+  keepLocalOutOfGit(root);
+
   // Read as bytes and added to as bytes: text that is not UTF-8 is kept as it
   // is, and the new file replaces the old in one step, so a full disk never
-  // cuts it short.
+  // cuts it short. A .gitignore that is a link may be shared with other
+  // repositories, so it is left alone; the folder's own ignore file above
+  // still keeps .acp/local/ out of Git.
   const gitignore = path.join(root, '.gitignore');
-  let current = Buffer.alloc(0);
-  try { current = fs.readFileSync(gitignore); } catch { /* none yet */ }
-  const asText = current.toString('latin1');
-  const alreadyIgnored = asText.split(/\r?\n/).some(line => line.trim() === LOCAL_IGNORE);
-  if (!alreadyIgnored) {
-    const eol = asText.includes('\r\n') ? '\r\n' : '\n';
-    const separator = asText === '' || asText.endsWith('\n') ? '' : eol;
-    replaceFile(gitignore, Buffer.concat([current, Buffer.from(`${separator}${LOCAL_IGNORE}${eol}`)]));
-    created.push('.gitignore');
+  if (!isLink(gitignore)) {
+    let current = Buffer.alloc(0);
+    try { current = fs.readFileSync(gitignore); } catch { /* none yet */ }
+    // Matched as UTF-8, as Git reads it: in Latin-1, byte A0 would read as a
+    // space and make another line look like the rule.
+    const asText = current.toString('utf8').replace(/^\uFEFF/, '');
+    const alreadyIgnored = asText.split(/\r?\n/).some(line => line.trim() === LOCAL_IGNORE);
+    if (!alreadyIgnored) {
+      const eol = asText.includes('\r\n') ? '\r\n' : '\n';
+      const last = current.at(-1);
+      const separator = current.length === 0 || last === 0x0a ? '' : eol;
+      replaceFile(gitignore, Buffer.concat([current, Buffer.from(`${separator}${LOCAL_IGNORE}${eol}`)]));
+      created.push('.gitignore');
+    }
   }
 
   return created;
+}
+
+/**
+ * Puts an ignore file inside `.acp/local/` that ignores everything there,
+ * itself included. It works whatever the project's own .gitignore says or
+ * whether ACP may change it, so anything saved there stays out of Git. Called
+ * before every write to the folder.
+ */
+export function keepLocalOutOfGit(root: string): void {
+  const file = path.join(root, '.acp', 'local', '.gitignore');
+  if (fs.existsSync(file) || isLink(file)) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try { fs.writeFileSync(file, '*\n', { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 
 /** Reads the project and rule layers. A project without `.acp/` is simply empty. */

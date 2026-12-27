@@ -27,6 +27,8 @@ export interface MemoryBundle {
   sections: MemorySection[];
   /** Relevant rules that did not fit the budget. The agent can ask for them by name. */
   omittedRules: string[];
+  /** Memory files left out because they link outside the project. Named so the agent can say so; their text is never read. */
+  refused?: string[];
 }
 
 export interface ResolveInput {
@@ -114,12 +116,13 @@ export function resolveMemory(input: ResolveInput): MemoryBundle {
 
   if (input.checkpoint?.trim()) sections.push({ layer: 'task', title: 'Task progress', content: input.checkpoint.trim() });
 
-  return { sections, omittedRules: omittedRules.sort() };
+  const refused = input.project.refused ?? [];
+  return refused.length ? { sections, omittedRules: omittedRules.sort(), refused } : { sections, omittedRules: omittedRules.sort() };
 }
 
 /** Turns a bundle into the text an agent reads. */
 export function renderBundle(bundle: MemoryBundle): string {
-  if (bundle.sections.length === 0 && bundle.omittedRules.length === 0) return '';
+  if (bundle.sections.length === 0 && bundle.omittedRules.length === 0 && !bundle.refused?.length) return '';
 
   const parts: string[] = [
     '# ACP memory',
@@ -142,6 +145,10 @@ export function renderBundle(bundle: MemoryBundle): string {
   }
   if (bundle.omittedRules.length > 0) {
     parts.push(`Relevant rules not shown to save space: ${bundle.omittedRules.join(', ')}. Read them in .acp/rules/ if needed.`);
+  }
+  if (bundle.refused?.length) {
+    // The agent is told, so it does not act as if no such rule existed; the text itself is never read.
+    parts.push(`Memory files left out because they link outside the project: ${bundle.refused.join(', ')}. Tell the user; they can replace each link with the file itself.`);
   }
   return parts.join('\n\n') + '\n';
 }

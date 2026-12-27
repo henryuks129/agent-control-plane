@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findSecrets } from './agents-file.js';
 import { parseRule } from './rules.js';
+import { keepLocalOutOfGit } from './store.js';
 
 // AGENTS.md rule 5: checkpoints must be compact. A few hundred words is
 // enough to resume from; more means the agent is pasting its whole chat.
@@ -51,6 +52,7 @@ export function proposeRule(root: string, proposal: RuleProposal): string {
   ];
   const text = `---\n${header.join('\n')}\n---\n${proposal.body.trim()}\n`;
   refuseSecrets(text);
+  keepLocalOutOfGit(root);
   fs.mkdirSync(proposalsDir(root), { recursive: true });
   fs.writeFileSync(path.join(proposalsDir(root), `${name}.md`), text);
   return name;
@@ -93,6 +95,7 @@ export function writeCheckpoint(root: string, checkpoint: Checkpoint): string {
   ].join('\n');
   if (Buffer.byteLength(text) > CHECKPOINT_LIMIT_BYTES) throw new Error(`This checkpoint is too long (${Buffer.byteLength(text)} bytes; the limit is ${CHECKPOINT_LIMIT_BYTES}). Keep what the next agent needs to continue and leave out the rest.`);
   refuseSecrets(text);
+  keepLocalOutOfGit(root);
   fs.mkdirSync(checkpointsDir(root), { recursive: true });
   // One file per task, replaced each time: the latest state is what a
   // resuming agent needs, and Git already holds the history of the code.
