@@ -57,6 +57,22 @@ export async function waitForHealth(origin: string, { timeoutMs = 20_000, interv
   }
 }
 
+/**
+ * The end of what a server wrote to stderr. A server that stops before it is
+ * ready has said why there (a folder it could not protect, say); the person
+ * should read that, not only an exit code.
+ */
+export function errorTail(limit = 2000) {
+  let text = '';
+  return {
+    add(chunk: Buffer | string) { text = (text + chunk.toString()).slice(-limit); },
+    exitMessage(code: number | null) {
+      const said = text.trim();
+      return said ? `exited with code ${code}:\n${said}` : `exited with code ${code}`;
+    },
+  };
+}
+
 /** Electron's utility environment drops empty values; restore their names before loading ACP. */
 export function serverBootstrap(entry: string, args: string[], env: Env) {
  return {entry,args,emptyEnvironment:Object.keys(env).filter(name=>env[name]==='')};

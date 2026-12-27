@@ -8,6 +8,11 @@
 #
 # The builds, their checks and the first start of each app are desktop.yml's.
 # If any of them fails, the draft job is skipped and there is no release.
+#
+# GitHub drops a job that waits about 15 minutes for a machine, which happens
+# with Apple silicon, and a workflow cannot make it wait longer. "Re-run failed
+# jobs" then builds only what is missing: the finished builds' files are kept,
+# and the jobs after them run once all six are there.
 name: Release
 
 on:
@@ -114,4 +119,11 @@ jobs:
           NOTES
           gh release create "$TAG" files/* --draft --target "$GITHUB_SHA" \
             --title "acp $TAG" --notes-file notes.md
+          # Every file must have arrived whole before anyone is told to publish.
+          sent=$(cd files && for file in *; do echo "$file $(stat -c %s "$file")"; done | LC_ALL=C sort)
+          held=$(gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"' | LC_ALL=C sort)
+          if [ "$sent" != "$held" ]; then
+            echo "::error::The draft for $TAG is not complete. Delete it, then run this job again."
+            exit 1
+          fi
           echo "Draft made. Publish it from https://github.com/$GH_REPO/releases" >>"$GITHUB_STEP_SUMMARY"

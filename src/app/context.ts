@@ -17,7 +17,7 @@ import { promisify } from 'node:util';
 import { addIgnoreLine } from '../skills/files.js';
 import { lockGitRepository, LockBusy } from '../skills/import.js';
 import { attachSkills, availableSkills, CHOSEN_SCOPE, SkillNotAttached, skillFoldersOf, type DesignSkill } from '../design/skills.js';
-import { loadMcp } from '../skills/import.js';
+import { loadAllMcp } from '../skills/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
 
 const exec = promisify(execFile);
@@ -102,7 +102,7 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
   });
   const available = availableSkills(root);
   const skills = names(raw.skills, 'skills').map(name => available.find(skill => skill.name === name) ?? (() => { throw new ContextError(400, `No skill called "${name}"`); })());
-  const servers = loadMcp(root);
+  const servers = loadAllMcp(root);
   const mcp = names(raw.mcp, 'mcp').map(name => { if (!Object.hasOwn(servers, name)) throw new ContextError(400, `No MCP server called "${name}". Bring it in with acp import`); return name; });
   if (!attachments.length && !folders.length && !skills.length && !mcp.length) return null;
   return { attachments, folders, skills, mcp };
@@ -226,7 +226,15 @@ export function toTurnContext(context: ResolvedContext): TurnContext {
   return { attachments: context.attachments, folders: context.folders, skills: context.skills.map(skill => skill.name), mcp: context.mcp };
 }
 
+/** The names alone, as they were checked: enough to find the same things again when a queued message starts. */
+export function toMessageContext(context: ResolvedContext): MessageContext {
+  return { attachments: context.attachments.map(file => file.id), folders: context.folders, skills: context.skills.map(skill => skill.name), mcp: context.mcp };
+}
+
 const contextFile = (dataDir: string, sessionId: string, turn: number) => path.join(dataDir, 'sessions', sessionId, `context-${turn}.json`);
+
+/** Removes what an earlier try at this turn saved: a turn taken back gives its number to the next one. */
+export const forgetTurnContext = (dataDir: string, sessionId: string, turn: number) => fs.rmSync(contextFile(dataDir, sessionId, turn), { force: true });
 
 /** What a turn was given, and the person's own words, kept apart from the request the agent got. */
 export interface SavedTurn { context: TurnContext; words: string }

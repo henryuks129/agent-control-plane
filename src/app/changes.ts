@@ -12,7 +12,7 @@
 // stays bytes from Git to the project: decoding it as text would turn a
 // non-UTF-8 byte into a different one.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -226,7 +226,10 @@ const firstLine = (error: unknown, fallback: string) => ((error as { stderr?: st
 
 /** Whether the patch applies to the project as it is now; the reason when it does not. */
 export async function checkApplies(root: string, patch: Buffer, before?: Expected[]): Promise<string | null> {
-  if (before && !await holdsResult(root, before)) return 'The project no longer matches the reviewed input contents or file modes';
+  // The reviewed input exactly: content and mode of every touched path. A
+  // change committed since, even outside the edited lines, means the result
+  // would not be what was reviewed.
+  if (before && !await holdsResult(root, before)) return 'Your project has changed these files since this thread started, for example by another approved change. Reject this change, or ask for it again in a new thread from the project as it is now';
   return withPatchFile(patch, async file => {
     try {
       await git(root, ['apply', '--check', '--binary', ...KEEP_BYTES, file]);
@@ -294,6 +297,48 @@ export async function holdsResult(root: string, expected: Expected[]): Promise<b
 }
 
 /** Writes the patch into the project's files. It does not stage, commit or merge. */
-export async function applyToProject(root: string, patch: Buffer): Promise<void> {
-  await withPatchFile(patch, file => git(root, ['apply', '--binary', ...KEEP_BYTES, file]));
+/**
+ * Writes the patch into the project's files. It does not stage, commit or merge.
+ *
+ * Git writes the files in a child process, which outlives this one if this
+ * one is killed (on macOS and Linux; on Windows Node runs it in this
+ * process's job, which ends with it). `onStarted` records that child before it can write
+ * anything: Git reads its patch from its input, and gets it only once
+ * `onStarted` has returned. If this process dies before then, Git reads an
+ * empty input and writes nothing; if `onStarted` throws, Git is stopped
+ * before it gets the patch.
+ */
+export async function applyToProject(root: string, patch: Buffer, options: { command?: string[]; onStarted?: (pid: number) => void } = {}): Promise<void> {
+  const [file, ...prefix] = options.command ?? ['git'];
+  // Git's messages go to a file, not a pipe: if this process is killed, a
+  // pipe to it would end Git (SIGPIPE) the moment Git wrote a warning, part
+  // way through writing the project.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-apply-'));
+  const messages = path.join(temp, 'stderr');
+  const fd = fs.openSync(messages, 'w');
+  try {
+    const child = spawn(file, [...prefix, 'apply', '--binary', ...KEEP_BYTES], { cwd: root, stdio: ['pipe', 'ignore', fd], windowsHide: true });
+    const input = child.stdin!;
+    // A write error on Git's input is the same failure as Git's own exit.
+    input.on('error', () => {});
+    const exited = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', code => resolve(code)); });
+    try {
+      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+      options.onStarted?.(child.pid!);
+    } catch (error) {
+      input.destroy();
+      child.kill();
+      await exited.catch(() => null);
+      throw error;
+    }
+    input.end(patch);
+    const code = await exited;
+    if (code !== 0) {
+      const stderr = fs.readFileSync(messages, 'utf8').slice(0, 64_000);
+      throw Object.assign(new Error(`git apply failed: ${stderr.trim().split('\n')[0] || `exit ${code}`}`), { stderr });
+    }
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }

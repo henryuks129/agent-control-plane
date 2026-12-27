@@ -86,6 +86,8 @@ test('the release is started by a version tag or by hand, never by a pull reques
   const create = /gh release create[^\n]*(?:\\\n[^\n]*)*/.exec(workflow)?.[0] ?? '';
   assert.match(create, /--draft/);
   assert.doesNotMatch(workflow, /--draft=false|gh release (?:edit|delete)/);
+  // A draft that lost a file on the way must fail the run, not wait to be published.
+  assert.match(job(workflow, 'draft'), /gh release view "\$TAG" --json assets/);
 });
 
 test('every action in the desktop and release workflows is pinned to a commit', () => {

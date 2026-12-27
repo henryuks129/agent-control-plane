@@ -14,6 +14,7 @@ import { readAgentEvents, readAgentLine, sessionTurnArgs } from '../src/sessions
 import { sendFollowUp, type SessionDeps } from '../src/sessions/service.js';
 import { eventsFile, outputFile, readEvents, runTurn } from '../src/sessions/worker.js';
 import { UsageLedger } from '../src/usage/ledger.js';
+import { withDecisions } from '../src/app/decisions.js';
 
 // ---- A project and agents that stand in for the real tools ----
 
@@ -78,10 +79,12 @@ function fakeDeps(run: CommandRunner): SessionDeps {
   };
 }
 
-async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>, trusted: Set<string> = new Set()) {
+async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>, trusted: Set<string> = new Set(), closing = false) {
   const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, deps, trusted);
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    // As acp ui does for the desktop app (src/cli/ui.ts).
+    if (closing) response.setHeader('Connection', 'close');
     if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -265,6 +268,31 @@ test('writes from the configured public address are accepted behind a proxy, oth
   }, new Set(['https://acp.example.org']));
 });
 
+test('with no connection kept open, the event stream, a large upload and many quick requests still work', async () => {
+  const project = tempProject();
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello' })).json() as ThreadSummary;
+    // The stream keeps the server's Connection: close, and still streams.
+    const stream = await new Promise<{ connection?: string; first: string }>((resolve, reject) => {
+      const request = http.get(`${base}/api/app/threads/${thread.id}/events`, response => {
+        response.once('data', chunk => { resolve({ connection: response.headers.connection, first: String(chunk) }); request.destroy(); });
+      });
+      request.on('error', error => { if (!request.destroyed) reject(error); });
+    });
+    assert.equal(stream.connection, 'close');
+    assert.match(stream.first, /data: /);
+    // Near the attachment limit.
+    const big = Buffer.alloc(9 * 1024 * 1024, 7).toString('base64');
+    const uploaded = await post(base, '/api/app/attachments', { name: 'big.bin', type: 'application/octet-stream', data: big });
+    assert.equal(uploaded.status, 201);
+    // A new connection each time, many at once.
+    for (let round = 0; round < 4; round++) {
+      const answers = await Promise.all(Array.from({ length: 50 }, () => fetch(`${base}/api/app/threads`).then(response => response.status)));
+      assert.deepEqual([...new Set(answers)], [200]);
+    }
+  }, new Set(), true);
+});
+
 test('the event stream sends what happened so far, then new events and thread changes as they come', async () => {
   const project = tempProject();
   const run = fakeAgents();
@@ -424,6 +452,123 @@ test('approval is refused when the project already has edits to the same files',
   });
 });
 
+test('a second thread on a file the first one changed is refused before anything is written, with a next step, and stays usable', async () => {
+  const project = tempProject();
+  const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+  fs.writeFileSync(path.join(project.root, 'notes.txt'), lines.join('\n') + '\n');
+  project.git('add', '-A');
+  project.git('commit', '-q', '-m', 'notes');
+  let edits = 0;
+  const run = fakeAgents({
+    edit: cwd => {
+      const file = path.join(cwd, 'notes.txt');
+      const now = fs.readFileSync(file, 'utf8').split('\n');
+      // The first thread changes the first line, the second the last.
+      if (edits++ === 0) now[0] = 'first, changed'; else now[11] = 'last, changed';
+      fs.writeFileSync(file, now.join('\n'));
+    },
+  });
+  await withApp(project, fakeDeps(run), async base => {
+    const first = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Change the first line', mode: 'edit' })).json() as ThreadSummary;
+    const second = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Change the last line', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, first.id, { run });
+    await runTurn({ dataDir: project.dataDir }, second.id, { run });
+
+    const one = await get<Review>(base, `/api/app/threads/${first.id}/review`);
+    assert.equal((await post(base, `/api/app/threads/${first.id}/decision`, { verdict: 'approved', revision: one.changes.revision })).status, 200);
+    project.git('add', '-A');
+    project.git('commit', '-q', '-m', 'first thread');
+
+    // The lines differ, but the file is not the one this thread was reviewed against: approving it would write something nobody reviewed.
+    const firstOnly = [...lines];
+    firstOnly[0] = 'first, changed';
+    const two = await get<Review>(base, `/api/app/threads/${second.id}/review`);
+    const applies = two.evidence.checks.find(check => check.name === 'Applies to your project');
+    assert.equal(applies?.state, 'failed', 'the review never says it applies cleanly');
+    assert.match(applies!.detail, /new thread/);
+    const refused = await post(base, `/api/app/threads/${second.id}/decision`, { verdict: 'approved', revision: two.changes.revision });
+    assert.equal(refused.status, 409);
+    const error = (await refused.json() as { error: string }).error;
+    assert.doesNotMatch(error, /part way/);
+    assert.match(error, /new thread/, 'it says what to do next');
+    assert.equal(fs.readFileSync(path.join(project.root, 'notes.txt'), 'utf8'), firstOnly.join('\n') + '\n', 'nothing was written');
+    assert.equal(withDecisions(project.dataDir, store => store.pending(second.id)), null, 'nothing is left pending');
+    // Still usable: it can be rejected.
+    assert.equal((await post(base, `/api/app/threads/${second.id}/decision`, { verdict: 'rejected', revision: two.changes.revision })).status, 200);
+  });
+});
+
+test('two servers approving two threads on one file at once: one writes, the other is refused before writing and stays usable', async () => {
+  const project = tempProject();
+  const lines = Array.from({ length: 4000 }, (_, i) => `line ${i}`);
+  fs.writeFileSync(path.join(project.root, 'a.txt'), lines.join('\n') + '\n');
+  project.git('add', '-A');
+  project.git('commit', '-q', '-m', 'lines');
+  let edits = 0;
+  const run = fakeAgents({
+    edit: cwd => {
+      const now = [...lines];
+      if (edits++ === 0) now[2] = 'ONE'; else now[3500] = 'TWO';
+      fs.writeFileSync(path.join(cwd, 'a.txt'), now.join('\n') + '\n');
+    },
+  });
+  const deps = fakeDeps(run);
+  await withApp(project, deps, async first => {
+    await withApp(project, deps, async second => {
+      const one = await (await post(first, '/api/app/threads', { agent: 'codex', request: 'one', mode: 'edit' })).json() as ThreadSummary;
+      const two = await (await post(first, '/api/app/threads', { agent: 'codex', request: 'two', mode: 'edit' })).json() as ThreadSummary;
+      await runTurn({ dataDir: project.dataDir }, one.id, { run });
+      await runTurn({ dataDir: project.dataDir }, two.id, { run });
+      const [r1, r2] = [await get<Review>(first, `/api/app/threads/${one.id}/review`), await get<Review>(second, `/api/app/threads/${two.id}/review`)];
+      // Each server has its own queue; only a lock on the project keeps the two writes apart.
+      const [a, b] = await Promise.all([
+        post(first, `/api/app/threads/${one.id}/decision`, { verdict: 'approved', revision: r1.changes.revision }),
+        post(second, `/api/app/threads/${two.id}/decision`, { verdict: 'approved', revision: r2.changes.revision }),
+      ]);
+      assert.deepEqual([a.status, b.status].sort(), [200, 409], `${await a.clone().text()} ${await b.clone().text()}`);
+      const text = fs.readFileSync(path.join(project.root, 'a.txt'), 'utf8');
+      const [won, lost] = a.status === 200 ? [one, two] : [two, one];
+      // Exactly the winner's change, and nothing of the other: never both half way.
+      assert.equal(text.includes('ONE\n'), won === one);
+      assert.equal(text.includes('TWO\n'), won === two);
+      assert.doesNotMatch(await (a.status === 200 ? b : a).text(), /part way/);
+      assert.equal(withDecisions(project.dataDir, store => store.pending(lost.id)), null);
+      const review = await get<Review>(first, `/api/app/threads/${lost.id}/review`);
+      assert.equal((await post(first, `/api/app/threads/${lost.id}/decision`, { verdict: 'rejected', revision: review.changes.revision })).status, 200);
+    });
+  });
+});
+
+test('a second thread whose lines the first one changed is refused before anything is written, and stays usable', async () => {
+  const project = tempProject();
+  fs.writeFileSync(path.join(project.root, 'notes.txt'), 'one\ntwo\n');
+  project.git('add', '-A');
+  project.git('commit', '-q', '-m', 'notes');
+  let edits = 0;
+  const run = fakeAgents({ edit: cwd => { fs.writeFileSync(path.join(cwd, 'notes.txt'), edits++ === 0 ? 'one, first\ntwo\n' : 'one, second\ntwo\n'); } });
+  await withApp(project, fakeDeps(run), async base => {
+    const first = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'a', mode: 'edit' })).json() as ThreadSummary;
+    const second = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'b', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, first.id, { run });
+    await runTurn({ dataDir: project.dataDir }, second.id, { run });
+    const one = await get<Review>(base, `/api/app/threads/${first.id}/review`);
+    assert.equal((await post(base, `/api/app/threads/${first.id}/decision`, { verdict: 'approved', revision: one.changes.revision })).status, 200);
+    project.git('add', '-A');
+    project.git('commit', '-q', '-m', 'first thread');
+
+    const two = await get<Review>(base, `/api/app/threads/${second.id}/review`);
+    const applies = two.evidence.checks.find(check => check.name === 'Applies to your project');
+    assert.equal(applies?.state, 'failed', 'the review never says it applies cleanly');
+    const refused = await post(base, `/api/app/threads/${second.id}/decision`, { verdict: 'approved', revision: two.changes.revision });
+    assert.equal(refused.status, 409);
+    assert.doesNotMatch((await refused.json() as { error: string }).error, /part way/);
+    assert.equal(fs.readFileSync(path.join(project.root, 'notes.txt'), 'utf8'), 'one, first\ntwo\n', 'nothing was written');
+    // Nothing is left pending: the thread can still be rejected.
+    const rejected = await post(base, `/api/app/threads/${second.id}/decision`, { verdict: 'rejected', revision: two.changes.revision });
+    assert.equal(rejected.status, 200);
+  });
+});
+
 // ---- Memory and the `/` menu ----
 
 test('memory shows each layer from its real file, and what one file would receive', async () => {
@@ -494,6 +639,44 @@ const approve = async (base: string, id: string) => {
   const { changes } = await get<Review>(base, `/api/app/threads/${id}/review`);
   return post(base, `/api/app/threads/${id}/decision`, { verdict: 'approved', revision: changes.revision });
 };
+
+test('a reject is not saved when a turn ran to its end after the thread was read', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), 'b\n'), async (_base, project, id) => {
+    const store = new SessionStore(project.dataDir);
+    const read = store.get(id)!.turns;
+    // Between the read and the save, a follow-up is admitted and finishes: idle again, one turn more.
+    const opened = store.openTurn(id, 'One more thing', 10);
+    store.finishTurn(id, opened.turns, { status: 'done', exitCode: 0, checkpoint: opened.checkpoint! });
+    assert.equal(store.get(id)!.status, 'done');
+    store.close();
+    const decision = { verdict: 'rejected' as const, revision: 'r', note: null, applied: [], at: new Date().toISOString() };
+    const decisions = new DecisionStore(project.dataDir);
+    try {
+      assert.equal(decisions.rejectIfIdle(id, decision, read), false, 'refused: the thread has a turn the reader did not see');
+      assert.equal(decisions.get(id), null);
+      assert.equal(decisions.rejectIfIdle(id, decision, read + 1), true, 'saved when the count matches');
+      // A decision already there (an approval in progress, say) is a refusal, not a database error.
+      assert.equal(decisions.rejectIfIdle(id, decision, read + 1), false, 'a second verdict is refused');
+    } finally { decisions.close(); }
+  });
+});
+
+test('a reject is refused while a follow-up that another acp admitted is starting, and the thread stays open', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), 'b\n'), async (base, project, id) => {
+    const { changes } = await get<Review>(base, `/api/app/threads/${id}/review`);
+    // Admitted by a terminal acp or another server after this review was read.
+    const store = new SessionStore(project.dataDir);
+    store.openTurn(id, 'One more thing', 10);
+    store.close();
+    const refused = await post(base, `/api/app/threads/${id}/decision`, { verdict: 'rejected', revision: changes.revision });
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json() as { error: string }).error, /worked again|working/);
+    assert.equal(withDecisions(project.dataDir, decisions => decisions.get(id)), null, 'no verdict was recorded');
+  });
+});
 
 test('approval writes the agent\'s exact bytes, even in a file that is not UTF-8', async () => {
   const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "café\n" in Latin-1

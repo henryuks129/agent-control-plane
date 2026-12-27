@@ -8,6 +8,7 @@
 import { app, BrowserWindow, dialog, Menu, session, shell, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,12 +16,12 @@ import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
 import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict, requestAllowed } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
-import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone } from './core/server.js';
+import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
-import { replaceServer } from './core/switch.js';
+import { replaceServer, switchFailure } from './core/switch.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -90,7 +91,7 @@ function acpRoot() { return app.isPackaged ? path.join(process.resourcesPath, 'a
 // may still show a page from one while the next starts; nothing answering
 // there now is acp, so its responses are refused.
 const retired = new Set<string>();
-let server: { process: UtilityProcess; origin: string; project: string; token: string; instance: string; exit?: string } | undefined;
+let server: { process: UtilityProcess; origin: string; project: string; token: string; instance: string; exit?: string; gone?: boolean } | undefined;
 let shellPath: Promise<string | undefined> | undefined;
 
 /** The login shell's PATH, asked once, never longer than five seconds. */
@@ -109,10 +110,12 @@ function serverLog() {
   return fs.createWriteStream(path.join(folder, 'server.log'), { flags: 'a' });
 }
 
-async function startServer(project: string) {
+async function startServer(project: string, wanted: () => boolean = () => true) {
   // Cached pages and assets carry an earlier server's instance; one that
   // used the same port would have them refused. They are local, so cheap to load again.
   await session.defaultSession.clearCache();
+  // A start given up on (its time ran out) must not go on to start a server later.
+  if (!wanted()) throw new Error('This start was given up on');
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const launch = serverLaunch({ acpRoot: acpRoot(), project });
@@ -135,9 +138,20 @@ async function startServer(project: string) {
   server = current;
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
-  const exited = new Promise<string>(resolve => child.on('exit', code => { current.exit = `exited with code ${code}`; retired.add(origin); resolve(current.exit); }));
+  const said = errorTail();
+  child.stderr?.on('data', chunk => said.add(chunk));
+  // The exit can arrive before the last of stderr; wait for it (a second at most) so the message has the reason.
+  const errorsDone = new Promise<void>(resolve => { if (!child.stderr) resolve(); else { child.stderr.once('end', resolve); child.stderr.once('close', resolve); } });
+  const exited = new Promise<string>(resolve => child.on('exit', code => {
+    current.gone = true;
+    retired.add(origin);
+    void Promise.race([errorsDone, new Promise(done => setTimeout(done, 1000))]).then(() => { current.exit = said.exitMessage(code); resolve(current.exit); });
+  }));
   void closeLogWhenDone(log, [child.stdout, child.stderr], exited);
   await waitForHealth(origin, { exited: () => current.exit, instance });
+  if (!wanted()) { if (server === current) server = undefined; retired.add(origin); child.kill(); throw new Error('This start was given up on'); }
+  smokeSteps?.push('new server started');
+  if (smokeSteps) smokeStep('new server started');
   return current;
 }
 
@@ -146,7 +160,7 @@ async function stopServer() {
   const current = server;
   server = undefined;
   if (current) retired.add(current.origin);
-  if (!current || current.exit) return;
+  if (!current || current.gone) return;
   await new Promise<void>(resolve => {
     // Asked first, so an approval Git is still writing finishes before the
     // server goes; ended after 10 seconds, killed after 15.
@@ -171,11 +185,15 @@ function lockDown() {
   ses.setPermissionRequestHandler((_contents, permission, callback) => callback(permissionAllowed(permission)));
   ses.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission));
   // Nothing from a page left over from a stopped server reaches its port.
-  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !requestAllowed(details.url, server, retired) }));
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    const cancel = !requestAllowed(details.url, server, retired);
+    if (cancel && SMOKE) smokeCancelled.push(details.url);
+    callback({ cancel });
+  });
   // The credential stays in the main process, including across page reloads.
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     // Once the server has exited, whatever answers on its port is not acp and gets no credential.
-    if (!server || server.exit || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
+    if (!server || server.gone || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
     const headers = {...details.requestHeaders};
     for (const name of Object.keys(headers)) if (name.toLowerCase() === 'authorization') delete headers[name];
     callback({requestHeaders: {...headers, Authorization: `Bearer ${server.token}`}});
@@ -219,30 +237,36 @@ const queued = oneAtATime();
 /** One open at a time: each stops the current server and starts another. */
 function openProject(project: string) { return queued(() => openProjectNow(project)); }
 
+let attempts = 0;
+
 async function openProjectNow(project: string) {
   const settings = readSettings();
   settings.recent = rememberProject(settings.recent, project);
   writeSettings(settings);
   buildMenu(settings.recent);
   for (;;) {
+    const attempt = ++attempts;
     try {
       let started!: Awaited<ReturnType<typeof startServer>>;
+      let shown!: BrowserWindow;
       await replaceServer({
         stop: stopServer,
         unload: async () => { await window?.loadURL('about:blank'); },
-        start: async () => { started = await startServer(project); },
+        start: async () => { started = await startServer(project, () => attempt === attempts); },
+        // Awaited for a new window too: a page that fails to load goes to the retry dialog.
+        load: async () => { shown = window ?? openWindow(false); await shown.loadURL(`${started.origin}/`); },
       }, Boolean(window));
-      // Awaited for a new window too: a page that fails to load goes to the retry dialog.
-      const shown = window ?? openWindow(false);
-      await shown.loadURL(`${started.origin}/`);
       if (process.platform === 'darwin') shown.setRepresentedFilename(project);
       return;
     } catch (error) {
+      // Whatever of this attempt finishes late changes nothing now.
+      attempts++;
       await stopServer();
       if (SMOKE) throw error;
+      // An old page that would not close stays as it is: no new server starts while it may show.
       const { response } = await dialog.showMessageBox({
         type: 'error',
-        message: "acp's server could not start",
+        message: switchFailure(error),
         detail: `${error instanceof Error ? error.message : String(error)}\n\nProject: ${project}\nLog: ${path.join(app.getPath('logs'), 'server.log')}`,
         buttons: ['Try Again', 'Choose Another Project…', 'Show Log', 'Quit'],
         defaultId: 0,
@@ -308,6 +332,80 @@ async function start() {
   if (SMOKE) await smoke();
 }
 
+/** In a smoke run's project switch, what happened, in order. */
+let smokeSteps: string[] | undefined;
+/** In a smoke run, every request the app cancelled. */
+const smokeCancelled: string[] = [];
+
+/** Waits up to 20 seconds for the web app to draw real text, not only its loading placeholder; returns its start. */
+async function drawnText(shown: BrowserWindow): Promise<string> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !(await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().length > 0"))) await new Promise(resolve => setTimeout(resolve, 250));
+  return shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().slice(0, 80) ?? ''");
+}
+
+/**
+ * CI only: switches to a second project the way the menu does, and reports
+ * the order things really happened in, whether the page could still reach
+ * the old server, and what the new one serves.
+ */
+const smokeStep = (step: string) => console.log(`ACP_DESKTOP_SMOKE_STEP ${step} ${new Date().toISOString()}`);
+
+async function smokeSwitch(shown: BrowserWindow, project: string) {
+  const old = server!;
+  const steps: string[] = [];
+  smokeSteps = steps;
+  old.process.once('exit', () => { steps.push('old server exited'); smokeStep('old server exited'); });
+  const blank = () => { if (shown.webContents.getURL() === 'about:blank') { steps.push('blank page loaded'); smokeStep('blank page loaded'); } };
+  shown.webContents.on('did-finish-load', blank);
+  smokeStep('switching');
+  try { await openProject(path.resolve(project)); } finally { shown.webContents.off('did-finish-load', blank); smokeSteps = undefined; }
+  smokeStep('switched');
+  const text = await drawnText(shown);
+  smokeStep('new page drawn');
+  // A request in the window's session to the old server's origin must be cancelled by
+  // the app itself, not merely fail because nothing listens there now. If the
+  // new server got the same port, that origin is the new server's and is meant
+  // to be reached; the old server has exited (see steps).
+  const portReused = old.origin === server?.origin;
+  const probe = `${old.origin}/healthz?smoke-switch`;
+  // Sent through the window's session, not from the page: the page's own CSP
+  // (connect-src 'self') already stops it in the renderer, before the request
+  // hooks this check is about would ever see it.
+  // Bounded: a request the guard cancelled must not hold the check up if it never settles.
+  if (!portReused) await Promise.race([shown.webContents.session.fetch(probe).then(() => true, () => false), new Promise(resolve => setTimeout(resolve, 5000))]);
+  smokeStep('probe sent through the session');
+  // Only a probe the app's guard saw and cancelled counts: one that never left the page proves nothing.
+  const oldServerReached = portReused ? false : !smokeCancelled.includes(probe);
+  // A second check: the page itself cannot get an answer from the old origin either.
+  const pageReachedOld = portReused ? false : await shown.webContents.executeJavaScript(`fetch(${JSON.stringify(`${old.origin}/healthz?smoke-page`)}, { mode: 'no-cors' }).then(() => true, () => false)`);
+  smokeStep('page probe done');
+  const overview = await fetch(`${server?.origin}/api/app/overview`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json()) as { project?: { root?: string } };
+  return { steps, root: overview.project?.root ?? null, oldServerReached, pageReachedOld, portReused, origin: server?.origin, pageOrigin: new URL(shown.webContents.getURL()).origin, text };
+}
+
+/**
+ * CI only: the server dies without being asked, and a stand-in starts
+ * listening on its port at once. The page then asks its own origin (which its
+ * CSP allows) for data. Nothing may reach the stand-in: no request, no token.
+ */
+async function smokeCrash(shown: BrowserWindow) {
+  const live = server!;
+  const port = Number(new URL(live.origin).port);
+  const seen: Array<{ url?: string; token: boolean; afterGone: boolean }> = [];
+  const standIn = http.createServer((request, response) => { seen.push({ url: request.url, token: Boolean(request.headers.authorization), afterGone: live.gone === true }); response.end('{}'); });
+  // Bound in the exit handler, so it is listening while the exit's reason is still being read.
+  const bound = new Promise<boolean>(resolve => live.process.once('exit', () => {
+    standIn.once('error', () => resolve(false));
+    standIn.listen(port, '127.0.0.1', () => resolve(true));
+  }));
+  if (live.process.pid) process.kill(live.process.pid, 'SIGKILL');
+  const listening = await bound;
+  const answer = await shown.webContents.executeJavaScript("fetch('/api/app/overview').then(() => 'answered', () => 'refused')");
+  await new Promise<void>(resolve => standIn.close(() => resolve()));
+  return { gone: live.gone === true, listening, answer, reached: seen.length, tokenSent: seen.some(item => item.token), requests: seen };
+}
+
 /** CI only: proves the packaged app starts acp and shows the web app. */
 async function smoke() {
   const shown = window ?? openWindow();
@@ -316,10 +414,7 @@ async function smoke() {
   shown.webContents.on('console-message', details => { if (/Content Security Policy/i.test(details.message)) blocked.push(details.message); });
   shown.webContents.reload();
   await new Promise<void>(resolve => shown.webContents.once('did-finish-load', () => resolve()));
-  // Wait for the web app to draw real text, not only its loading placeholder.
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && !(await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().length > 0"))) await new Promise(resolve => setTimeout(resolve, 250));
-  const text = await shown.webContents.executeJavaScript("document.getElementById('root')?.innerText.trim().slice(0, 80) ?? ''");
+  const text = await drawnText(shown);
   const title = await shown.webContents.executeJavaScript('document.title');
   const hasNode = await shown.webContents.executeJavaScript("typeof require !== 'undefined' || typeof process !== 'undefined'");
   const desktop = await shown.webContents.executeJavaScript('JSON.stringify(window.acpDesktop)');
@@ -335,6 +430,9 @@ async function smoke() {
   if (!text) throw new Error('The web app drew nothing');
   if (!overview.project?.root) throw new Error(overview.project?.problem ?? 'The app could not read its project');
   if (/Connect to acp|Instance access token/.test(text)) throw new Error('Desktop reload lost authenticated access');
+  const second = process.env.ACP_DESKTOP_SMOKE_SWITCH;
+  if (second) console.log(`ACP_DESKTOP_SMOKE_SWITCH ${JSON.stringify(await smokeSwitch(shown, second))}`);
+  console.log(`ACP_DESKTOP_SMOKE_CRASH ${JSON.stringify(await smokeCrash(shown))}`);
   await stopServer();
   app.exit(0);
 }

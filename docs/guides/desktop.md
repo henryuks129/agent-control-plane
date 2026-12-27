@@ -102,11 +102,10 @@ sandbox needs. The `.deb` adds a rule for acp alone; the AppImage cannot.
 
 | What you see | Why, and what to do |
 |---|---|
-| "acp needs Git" | Git is not installed, or a Mac has only the stand-in that asks for Apple's command line tools. The page says how to install it. Then open the project again with File, Open Project. |
-| "That folder isn't a Git project" | Choose another folder with File, Open Project, or make this one a repository (above). |
-| "This repository has no commits yet" when you start a thread | A thread starts from a commit. Make the first one (above), then start the thread again. |
+| "That folder isn't a Git project" | The folder is not a repository, or Git is not installed. Run `git --version` in a terminal. If that fails, install Git and open acp again. Otherwise choose another folder with File, Open Project, or make this one a repository (above). |
+| A new thread fails with `ambiguous argument 'HEAD'` | The repository has no commit yet. Make one, then try again. |
 | "No agents found", or one you have is missing | acp looks where a new terminal window looks, and in the usual install folders. If the agent starts in a new terminal, quit acp and open it again. If it does not, install it or fix its PATH first. |
-| No window on a Mac after you cancelled the folder question | acp is still running. Click its Dock icon and it asks for a folder again. |
+| Nothing opens on a Mac after you cancelled the folder question | acp is running without a window. Choose File, Open Project in the menu bar. |
 | "acp's server could not start" | Choose Show Log. Try Again starts it once more. |
 
 `acp start` in a terminal, or acp in Docker, can keep running: they use port
@@ -149,3 +148,13 @@ For the maintainer. A release holds what is on `main`.
    download link is a dead link, and a draft does not count.
 
 If a draft is wrong, delete it and run the workflow again.
+
+**If a job never starts.** GitHub sometimes has no Apple silicon Mac free. It
+gives up on the waiting job after about 15 minutes, and no setting in the
+workflow makes it wait longer. The run then fails with "The job was not
+acquired by Runner" and makes no draft. Open the run and choose **Re-run
+jobs**, **Re-run failed jobs**: only the missing build runs again, the
+finished ones are kept, and the draft is made once all six are there. Repeat
+it if the Mac is still busy, within 14 days of the first try. It helps to
+release while no pull request is being checked: a project gets at most five
+Macs at once, and every check uses some.
