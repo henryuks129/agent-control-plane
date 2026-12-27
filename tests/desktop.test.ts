@@ -528,7 +528,8 @@ test('the installers carry acp’s own icon, at the sizes each system needs', ()
 // Windows takes the icon from acp.exe's own resources, and an AppImage run
 // without desktop integration has no .desktop file to take one from.
 test('acp.exe gets acp’s icon while unsigned, and Linux windows carry the icon themselves', () => {
-  const config = fs.readFileSync(path.join(process.cwd(), 'desktop', 'electron-builder.yml'), 'utf8');
+  // Git on Windows checks the file out with CRLF line endings.
+  const config = fs.readFileSync(path.join(process.cwd(), 'desktop', 'electron-builder.yml'), 'utf8').replace(/\r\n/g, '\n');
   const win = config.slice(config.indexOf('\nwin:'), config.indexOf('\nnsis:'));
   assert.doesNotMatch(win, /signAndEditExecutable:\s*false/, 'that skips the icon as well as signing');
   assert.match(win, /signExecutable:\s*false/);
