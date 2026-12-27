@@ -55,7 +55,8 @@ test('the only permission is the microphone, for acp\'s own page', () => {
 });
 
 test('a Mac build says why it wants the microphone, and may use it when signed', () => {
-  const file = (name: string) => fs.readFileSync(new URL(`../../desktop/${name}`, import.meta.url), 'utf8');
+  // Git on Windows checks files out with CRLF.
+  const file = (name: string) => fs.readFileSync(new URL(`../../desktop/${name}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.match(file('electron-builder.yml'), /\n  extendInfo:\n    NSMicrophoneUsageDescription: \S.+\n/);
   assert.doesNotMatch(file('electron-builder.yml'), /NSCameraUsageDescription/);
   assert.match(file('build/entitlements.mac.plist'), /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/);

@@ -134,7 +134,8 @@ test('a download that has not finished is not used', posix, () => {
 });
 
 test('the guide downloads a model under another name until it is complete', () => {
-  const guide = fs.readFileSync('docs/guides/voice.md', 'utf8');
+  // Git on Windows checks files out with CRLF.
+  const guide = fs.readFileSync('docs/guides/voice.md', 'utf8').replaceAll('\r\n', '\n');
   assert.match(guide, /curl -fL -o (\S+\.bin)\.part \S+ \\?\s*&& mv \1\.part \1\n/);
 });
 
