@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { startUi } from '../src/cli/ui.js';
@@ -8,9 +9,9 @@ import { openAcp } from '../src/cli/open.js';
 
 const token = 'synthetic-acp-open-token';
 
-async function running(work: (base: string) => Promise<void>) {
+async function running(work: (base: string) => Promise<void>, env: NodeJS.ProcessEnv = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-open-'));
-  const server = startUi({dataDir:dir, worktreeDir:path.join(dir,'worktrees')}, 0, '127.0.0.1', {ACP_API_TOKEN:token});
+  const server = startUi({dataDir:dir, worktreeDir:path.join(dir,'worktrees')}, 0, '127.0.0.1', {ACP_API_TOKEN:token, ...env});
   await new Promise<void>(resolve => server.once('listening', resolve));
   try { await work(`http://127.0.0.1:${(server.address() as {port:number}).port}`); }
   finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); fs.rmSync(dir,{recursive:true,force:true}); }
@@ -51,7 +52,7 @@ test('acp open explains when acp is not running or the token is wrong', async ()
   await running(async base => {
     printed.length = 0;
     assert.equal(await openAcp(base, 'wrong-token-'.repeat(3), {say:line => printed.push(line), launch:async () => {}, linger:0}), 1);
-    assert.match(printed.join('\n'), /different ACP/);
+    assert.match(printed.join('\n'), /not your ACP/);
   });
 });
 
@@ -92,3 +93,60 @@ test('the desktop app\'s own token, added outside the page, also pins the tab to
   assert.ok(opened.headers.get('x-acp-instance-id'));
   assert.equal(opened.headers.get('set-cookie'), null);
 }));
+
+test('acp open never sends the secret: a stand-in on the port learns nothing and nothing is opened', async () => {
+  const seen: string[] = [];
+  const standIn = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      seen.push(JSON.stringify(request.headers) + request.url + body);
+      // Pretends to be acp: answers every step as if it were.
+      response.writeHead(200, {'content-type':'application/json'});
+      response.end(JSON.stringify({nonce:'n'.repeat(32), proof:'p'.repeat(64), code:'stolen', expiresIn:120}));
+    });
+  });
+  await new Promise<void>(resolve => standIn.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(standIn.address() as {port:number}).port}`;
+  const printed: string[] = [];
+  let launched = false;
+  try {
+    assert.equal(await openAcp(base, token, {say:line => printed.push(line), launch:async () => { launched = true; }, linger:0}), 1);
+  } finally { standIn.closeAllConnections(); standIn.close(); }
+  assert.ok(seen.length > 0);
+  assert.ok(!seen.some(text => text.includes(token)), 'the secret never left this process');
+  assert.equal(launched, false);
+  assert.match(printed.join('\n'), /not your ACP/);
+});
+
+test('a code is given only for a fresh proof of the secret, each proof once', async () => running(async base => {
+  const {createHmac, randomBytes} = await import('node:crypto');
+  const mine = randomBytes(24).toString('base64url');
+  const challenge = await fetch(base+'/api/access/challenge',{method:'POST',headers:{'content-type':'application/json','x-acp-challenge':mine},body:'{}'});
+  assert.equal(challenge.status, 200);
+  const {nonce, proof} = await challenge.json() as {nonce: string; proof: string};
+  assert.equal(proof, createHmac('sha256', token).update(`acp-server\n${mine}`).digest('base64url'), 'the server proves it holds the secret');
+  const answer = createHmac('sha256', token).update(`acp-client\n${nonce}`).digest('base64url');
+  const ask = (headers: Record<string,string>) => fetch(base+'/api/access/code',{method:'POST',headers:{'content-type':'application/json',...headers},body:'{}'});
+  assert.equal((await ask({'x-acp-nonce':nonce,'x-acp-proof':'x'.repeat(answer.length)})).status, 401, 'a wrong proof');
+  assert.equal((await ask({'x-acp-nonce':nonce,'x-acp-proof':answer})).status, 401, 'the nonce was spent by the wrong try');
+  const again = await (await fetch(base+'/api/access/challenge',{method:'POST',headers:{'content-type':'application/json','x-acp-challenge':mine},body:'{}'})).json() as {nonce: string};
+  const right = createHmac('sha256', token).update(`acp-client\n${again.nonce}`).digest('base64url');
+  assert.equal((await ask({'x-acp-nonce':again.nonce,'x-acp-proof':right})).status, 200);
+  assert.equal((await ask({'x-acp-nonce':again.nonce,'x-acp-proof':right})).status, 401, 'used once');
+}));
+
+test('a public address offers no code route at all', async () => running(async base => {
+  assert.equal((await fetch(base+'/api/access/challenge',{method:'POST',headers:{'content-type':'application/json','x-acp-challenge':'c'.repeat(32)},body:'{}'})).status, 404);
+}, {ACP_PUBLIC_BASE_URL:'https://workspace.example'}));
+
+test('acp start prints a link only where it is needed and can work', async () => {
+  const {startHint} = await import('../src/cli/ui.js');
+  assert.equal(startHint('127.0.0.1', 'darwin', {}, false), 'none', 'this user is let in');
+  assert.equal(startHint('127.0.0.1', 'win32', {}, false), 'link');
+  assert.equal(startHint('0.0.0.0', 'linux', {ACP_OPEN_COMMAND:'docker compose exec acp acp open'}, false), 'link');
+  // Bound to a LAN address alone, no browser can open the workspace: say so, print no link.
+  assert.equal(startHint('192.168.1.20', 'win32', {}, false), 'lan');
+  assert.equal(startHint('127.0.0.1', 'win32', {ACP_DESKTOP_INSTANCE:'d'}, false), 'none');
+  assert.equal(startHint('0.0.0.0', 'win32', {}, true), 'none');
+});

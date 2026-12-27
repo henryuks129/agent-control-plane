@@ -7,6 +7,7 @@ import { connectionOwner, lsofEntries, procNetEntries, type Connection } from '.
 const tcp4 = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:10DD 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 11111 1 0 100 0 0 10 0
    1: 0100007F:CB20 0100007F:10DD 01 00000000:00000000 00:00000000 00000000  1001        0 22222 1 0 20 4 30 10 -1
+   3: 0100007F:CB2A 0100007F:10DD 06 00000000:00000000 00:00000000 00000000  1000        0 0 3 0 0 0 0 0 0
    2: 0100007F:10DD 0100007F:CB20 01 00000000:00000000 00:00000000 00000000  1000        0 33333 1 0 20 4 30 10 -1
 `;
 const tcp6 = `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
@@ -33,6 +34,8 @@ test('Linux: the exact client end decides, never the server end of the same conn
   assert.equal(await connectionOwner(v4(0xCB20), deps(1001)), 'same');
   assert.equal(await connectionOwner({clientAddress:'::1', clientPort:0xCB21, serverAddress:'::1', serverPort:4317}, deps(1000)), 'same');
   assert.equal(await connectionOwner({clientAddress:'::ffff:127.0.0.1', clientPort:0xCB22, serverAddress:'::ffff:127.0.0.1', serverPort:4317}, deps(1000)), 'other');
+  // A socket that is closing (06, TIME_WAIT) proves nothing, even with the right owner.
+  assert.equal(await connectionOwner(v4(0xCB2A), deps(1000)), 'unknown');
   // Wrong server port, or a connection that is gone: nobody can be shown.
   assert.equal(await connectionOwner({...v4(0xCB20), serverPort:4318}, deps(1001)), 'unknown');
   assert.equal(await connectionOwner(v4(1), deps(1000)), 'unknown');

@@ -41,6 +41,17 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body));
 }
 
+/** What `acp start` prints about opening a browser: a one-click link where
+ * acp cannot see whose browser it is, a warning when no browser can open
+ * the workspace at the address it listens on, or nothing. */
+export function startHint(host: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, publicAddress: boolean): 'link' | 'lan' | 'none' {
+  if (publicAddress || env.ACP_DESKTOP_INSTANCE) return 'none';
+  const loopback = ['127.0.0.1','::1','localhost'].includes(host);
+  // A browser's Host must be a loopback name; a server bound only to a LAN address has none.
+  if (!loopback && !['0.0.0.0','::',''].includes(host)) return 'lan';
+  return env.ACP_OPEN_COMMAND?.trim() || !loopback || !['linux','darwin'].includes(platform) ? 'link' : 'none';
+}
+
 export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, port: number, host = '127.0.0.1', env: NodeJS.ProcessEnv = process.env) {
   const origins=trustedOrigins(env);
   const token = apiToken(settings.dataDir, env);
@@ -101,11 +112,13 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
     // Where browsers cannot be matched to this user (Windows for now, a
     // container), print a link that opens it with one click, used once. The
     // desktop app needs none: it adds its own token, unseen by the page.
-    if (!publicAddress && !env.ACP_DESKTOP_INSTANCE && (env.ACP_OPEN_COMMAND?.trim() || !['linux','darwin'].includes(process.platform) || !localNames.includes(host))) {
-      const address = server.address();
+    const hint = startHint(host, process.platform, env, publicAddress);
+    const address = server.address();
+    if (hint === 'link' && address && typeof address === 'object') {
       const code = authorize.link(startLinkSeconds);
-      if (code && address && typeof address === 'object') console.log(`acp: open ACP in your browser (this link works once, for ${startLinkSeconds / 60} minutes; for a new one run ${openCommand}): ${localBase(host, address.port)}/#acp-code=${code}`);
+      if (code) console.log(`acp: open ACP in your browser (this link works once, for ${startLinkSeconds / 60} minutes; for a new one run ${openCommand}): ${localBase(host, address.port)}/#acp-code=${code}`);
     }
+    if (hint === 'lan') console.log(`acp: browsers open the workspace only at 127.0.0.1 or localhost. Listening on ${host} alone, it shows the sample. Set ACP_UI_HOST to 127.0.0.1, or to 0.0.0.0 to keep ${host} too.`);
     // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
     startedAt = Date.now();
     const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };

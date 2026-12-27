@@ -6,23 +6,35 @@
 // given that page's path, and the page sends it on with the code in the
 // address's fragment, which browsers send to no server and no Referer.
 import { execFile } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { proofOf } from '../app/access.js';
 
 export type Launch = (file: string) => Promise<void>;
 
 export async function openAcp(base: string, token: string, deps: {say: (line: string) => void; launch?: Launch; linger?: number}): Promise<number> {
-  let response: Response;
-  try {
-    response = await fetch(`${base}/api/access/code`, {method:'POST', headers:{authorization:`Bearer ${token}`, 'content-type':'application/json'}, body:'{}', signal:AbortSignal.timeout(5000)});
-  } catch {
+  // The secret is never sent. Another account can listen on this port while
+  // acp is not running; it would then learn nothing, and get no proof back.
+  const post = (route: string, headers: Record<string,string>) => fetch(`${base}${route}`, {method:'POST', headers:{'content-type':'application/json', ...headers}, body:'{}', signal:AbortSignal.timeout(5000)});
+  const mine = randomBytes(24).toString('base64url');
+  let challenge: Response;
+  try { challenge = await post('/api/access/challenge', {'x-acp-challenge':mine}); }
+  catch {
     deps.say(`acp is not running at ${base}. Start it with \`acp start\`, then run \`acp open\` again.`);
     return 1;
   }
-  if (response.status === 401) { deps.say(`acp at ${base} is a different ACP, with its own data folder. Run \`acp open\` from the folder you started that one in.`); return 1; }
-  if (response.status === 404) { deps.say(`acp at ${base} serves a public address, so it does not open browsers with a code.`); return 1; }
-  if (!response.ok) { deps.say(`acp at ${base} answered ${response.status}.`); return 1; }
+  if (challenge.status === 404) { deps.say(`acp at ${base} serves a public address, so it does not open browsers with a code.`); return 1; }
+  const offered = challenge.ok ? await challenge.json().catch(() => ({})) as {nonce?: unknown; proof?: unknown} : {};
+  const expected = Buffer.from(proofOf(token, 'server', mine));
+  const given = Buffer.from(typeof offered.proof === 'string' ? offered.proof : '');
+  if (typeof offered.nonce !== 'string' || given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    deps.say(`What answers at ${base} is not your ACP (it may be another one, with its own data folder, or another program). Nothing was sent to it and no browser was opened.`);
+    return 1;
+  }
+  const response = await post('/api/access/code', {'x-acp-nonce':offered.nonce, 'x-acp-proof':proofOf(token, 'client', offered.nonce)}).catch(() => undefined);
+  if (!response?.ok) { deps.say(`acp at ${base} did not give a code${response ? ` (it answered ${response.status})` : ''}. Run \`acp open\` again.`); return 1; }
   const {code, expiresIn} = await response.json() as {code: string; expiresIn: number};
   const address = `${base}/#acp-code=${code}`;
   if (!deps.launch) {

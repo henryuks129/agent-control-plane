@@ -11,7 +11,13 @@ function say(text: string) {
   const note = document.createElement('p');
   note.setAttribute('role', 'alert');
   note.textContent = text;
-  document.getElementById('root')!.replaceChildren(note);
+  const root = document.getElementById('root')!;
+  // Once the app is showing (a session that could not be renewed), keep the
+  // page and anything half-written in it: show the notice over it instead.
+  if (root.childElementCount > 0) {
+    note.style.cssText = 'position:fixed;inset:16px 16px auto;z-index:1000;margin:0;padding:12px 16px;border-radius:8px;background:#fff8e1;color:#3d2e00;box-shadow:0 2px 12px rgba(0,0,0,.2);font:14px system-ui';
+    document.body.append(note);
+  } else root.replaceChildren(note);
 }
 
 async function connect(): Promise<boolean> {

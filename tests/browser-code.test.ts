@@ -38,3 +38,22 @@ test('a browser acp cannot match to this user is told in one sentence what to ru
     assert.match(seen.shown ?? '', /^To open this workspace, run `docker compose exec acp acp open` on the computer running acp\.$/);
   } finally { globalThis.fetch = original; }
 });
+
+test('when the app is already showing, the notice goes over it and nothing on the page is lost', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({error:'To open this workspace, run `acp open` on the computer running acp.', open:'acp open'}), {status:401});
+  const seen = page('');
+  let replaced = false;
+  const added: Array<{textContent: string}> = [];
+  Object.assign(globalThis.document, {
+    getElementById:() => ({childElementCount:3, replaceChildren:() => { replaced = true; }}),
+    body:{append:(node: {textContent: string}) => { added.push(node); }},
+    createElement:() => ({setAttribute:() => {}, textContent:'', style:{cssText:''}}),
+  });
+  try {
+    assert.equal(await requestAccess(), false);
+    assert.equal(replaced, false, 'the page and what was typed stay');
+    assert.match(added[0]?.textContent ?? '', /run `acp open`/);
+    void seen;
+  } finally { globalThis.fetch = original; }
+});

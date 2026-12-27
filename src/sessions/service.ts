@@ -426,6 +426,10 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps, 
     // it can be the only thing that says a message may have run before.
     if (waiting || current.status === 'working') store.queue.pause(id, 'stopped');
     const found = store.get(id)!;
+    // Another acp may have started a turn between the two reads: still only the turn named.
+    if (options.turn !== undefined && found.status === 'working' && options.turn !== found.turns) {
+      throw new Error(`${found.name} is now working on turn ${found.turns}, not turn ${options.turn}, so nothing was stopped. Its queue is held; resume it when you are ready.`);
+    }
     if (found.status !== 'working') {
       if (waiting) return found;
       throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);

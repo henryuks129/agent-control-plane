@@ -3,7 +3,7 @@
 // single-use code from the token holder (`acp open`) opens a session. Remote
 // visitors never gain the owner's workspace merely by loading a page through
 // a reverse proxy.
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type http from 'node:http';
 import { connectionOwner, type Connection, type Owner } from './owner.js';
 
@@ -13,6 +13,14 @@ export function stillAuthorized(request: http.IncomingMessage): boolean {
 }
 
 const codeLifetime = 120;
+const challengeLifetime = 60;
+
+/** Both sides prove they hold the secret without sending it: a program
+ * listening on the port in acp's place learns nothing it can use. */
+export function proofOf(secret: string, side: 'server' | 'client', nonce: string): string {
+  return createHmac('sha256', secret).update(`acp-${side}\n${nonce}`).digest('base64url');
+}
+const sameText = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 const wrongCodesAllowed = 5;
 const loopbackPeers = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 
@@ -36,6 +44,7 @@ export function accessGate(token: string, options: AccessOptions = {}) {
   const lifetime = 8 * 60 * 60;
   const codes = new Map<string, number>();
   let wrongCodes = 0;
+  const challenges = new Map<string, number>();
   const findOwner = options.owner ?? (connection => connectionOwner(connection));
   function authorized(request: http.IncomingMessage): boolean {
     if (request.headers.authorization !== undefined) {
@@ -108,21 +117,46 @@ export function accessGate(token: string, options: AccessOptions = {}) {
       response.end(JSON.stringify({error:'Workspace changed. Reload ACP before continuing.'}));
       return true;
     }
+    const notFound = () => (response.writeHead(404, {'content-type':'application/json'}), response.end(JSON.stringify({error:'Not found'})), true);
+    if (url.pathname === '/api/access/challenge') {
+      if (!options.codes) return notFound();
+      const theirs = request.headers['x-acp-challenge'];
+      if (request.method !== 'POST' || typeof theirs !== 'string' || !/^[A-Za-z0-9_-]{22,128}$/.test(theirs)) return refuse(response);
+      for (const [nonce, expires] of challenges) if (expires <= now()) challenges.delete(nonce);
+      if (challenges.size >= 16) challenges.delete(challenges.keys().next().value!);
+      const nonce = randomBytes(24).toString('base64url');
+      challenges.set(nonce, now() + challengeLifetime * 1000);
+      response.writeHead(200, {'content-type':'application/json'});
+      response.end(JSON.stringify({nonce, proof:proofOf(token, 'server', theirs)}));
+      return true;
+    }
     if (url.pathname === '/api/access/code') {
-      if (!options.codes) return response.writeHead(404, {'content-type':'application/json'}), response.end(JSON.stringify({error:'Not found'})), true;
-      if (request.method !== 'POST' || !bearer(request)) return refuse(response);
+      if (!options.codes) return notFound();
+      // `acp open` answers a fresh challenge; the desktop app, which started
+      // this server itself, may send the secret it gave it.
+      const nonce = request.headers['x-acp-nonce'], proof = request.headers['x-acp-proof'];
+      let proven = false;
+      if (typeof nonce === 'string' && typeof proof === 'string') {
+        const expires = challenges.get(nonce);
+        // Spent by any answer, right or wrong: each proof is tried once.
+        challenges.delete(nonce);
+        proven = expires !== undefined && expires > now() && sameText(proof, proofOf(token, 'client', nonce));
+      }
+      if (request.method !== 'POST' || !(proven || bearer(request))) return refuse(response);
       response.writeHead(200, {'content-type':'application/json'});
       response.end(JSON.stringify({code:mint(), expiresIn:codeLifetime}));
       return true;
     }
     let allowed = authorized(request);
     const browser = url.pathname === '/api/access' && browserRequest(request, url);
+    // Any good code that arrives is spent, needed or not, so "works once" holds.
+    const code = request.headers['x-acp-open-code'];
+    const redeemed = browser && options.codes === true && typeof code === 'string' && redeem(code);
     if (!allowed && browser) {
       const owner = await ownerOf(request);
       // A definite other user is refused, code or not; a code counts only where the owner cannot be shown.
       if (owner === 'other') return refuse(response);
-      const code = request.headers['x-acp-open-code'];
-      if (owner === 'unknown' && !(options.codes && typeof code === 'string' && redeem(code))) return refuse(response, options.codes ? options.openCommand ?? 'acp open' : undefined);
+      if (owner === 'unknown' && !redeemed) return refuse(response, options.codes ? options.openCommand ?? 'acp open' : undefined);
       // The connection the check was about has gone: its address may now be someone else's.
       if (request.socket.destroyed) return refuse(response);
       for (const [key, expires] of sessions) if (expires <= now()) sessions.delete(key);

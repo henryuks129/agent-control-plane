@@ -99,3 +99,17 @@ test('codes are refused from forwarded, foreign or another user\'s requests, and
   const off = harness({local:false, codes:false, owner:owner('unknown')});
   assert.equal((await off({path:'/api/access/code', headers:{authorization:`Bearer ${token}`}})).status, 404);
 });
+
+test('any good code that arrives is spent, even where it was not needed', async () => {
+  let answer: Owner = 'same';
+  const call = harness({local:true, codes:true, owner:async () => answer});
+  const code = await mint(call);
+  assert.equal((await call({headers:{'x-acp-open-code':code}})).status, 200, 'this user, code not needed');
+  answer = 'unknown';
+  assert.equal((await call({headers:{'x-acp-open-code':code}})).status, 401, 'but it was spent');
+  const signedIn = await call({headers:{'x-acp-open-code':await mint(call)}});
+  const cookie = signedIn.headers['set-cookie'].split(';')[0];
+  const second = await mint(call);
+  assert.equal((await call({headers:{cookie, 'x-acp-open-code':second}})).status, 200, 'already signed in');
+  assert.equal((await call({headers:{'x-acp-open-code':second}})).status, 401, 'another browser cannot use it after');
+});
