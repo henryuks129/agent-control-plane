@@ -32,6 +32,8 @@ export interface CleanServer {
   env?: string[];
   headers?: string[];
   tokenEnv?: string;
+  /** Set when the server works on this computer only, with the reason. */
+  local?: string;
 }
 
 const REMOVED = '<removed>';
@@ -180,4 +182,20 @@ export function cleanServer(raw: RawServer, from = ''): { server: CleanServer; r
   }
   if (raw.tokenEnv) server.tokenEnv = raw.tokenEnv;
   return { server, removed };
+}
+
+/**
+ * A server cleaned for import, with a last check on exactly what will be
+ * written, in case a secret sits somewhere the cleaning does not look. Either
+ * the server and what the person should know, or the reason it was refused.
+ */
+export function serverForImport(raw: RawServer, from: string, label: string): { server?: CleanServer; refused?: string; notes: string[] } {
+  const { server, removed } = cleanServer(raw, from);
+  const kinds = findSecrets(JSON.stringify(server));
+  if (kinds.length) return { refused: `still looks like it contains a secret (${kinds.join(', ')}) after cleaning. Not imported.`, notes: [] };
+  const notes: string[] = [];
+  const needs = [...(server.env ?? []), ...(server.tokenEnv ? [server.tokenEnv] : [])];
+  if (removed.length) notes.push(`${label}: removed ${removed.join('; ')}.`);
+  if (needs.length || server.headers?.length) notes.push(`${label}: set ${[...needs, ...(server.headers ?? []).map(header => `header ${header}`)].join(', ')} again where the agent that runs it can read them.`);
+  return { server, notes };
 }
