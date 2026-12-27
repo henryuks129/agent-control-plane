@@ -120,7 +120,9 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   if (command === 'sessions:list') {
     const all = args.includes('--all');
     // This look may be what records a lost worker's turn as done. With the app
-    // closed nothing else would then start what waited behind it.
+    // closed nothing else would then start what waited behind it. Waited for,
+    // although it includes asking the agent whether it is ready: the list then
+    // shows what started, and only a thread with a message to start costs it.
     await startQueued(where, deps).catch(() => {});
     const ref = args.find(arg => !arg.startsWith('--'));
     if (ref) {
