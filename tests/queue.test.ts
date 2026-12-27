@@ -685,6 +685,14 @@ async function mayHaveRun() {
 }
 const CHECK = /turn 2, which was for "Second"\. Check whether it ran before you resume/;
 
+test('the warning quotes what the earlier turn was sent, not what the message says since an edit', async () => {
+  const { p, id } = await mayHaveRun();
+  const [second] = readQueue(p.where, id).messages;
+  await editQueued(p.where, id, second.id, { text: 'Something else', revision: second.revision });
+  assert.equal((await p.texts(id))[0], 'Something else');
+  assert.match(readQueue(p.where, id).paused!.detail!, CHECK);
+});
+
 for (const [how, why, end] of [
   ['fails', 'failed', async (p, id) => { p.agent.fail = true; await p.work(id); p.agent.fail = false; }],
   ['is stopped', 'stopped', async (p, id) => { await stopSession(p.where, id, p.deps); }],
@@ -722,8 +730,10 @@ test('a queue made before messages could carry a warning is brought up to date',
   const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
   db.exec('ALTER TABLE session_queue DROP COLUMN may_have_run');
   db.close();
-  assert.deepEqual(await p.texts(id), ['Second']);
-  await p.work(id);
+  // Showing a paused queue and resuming it are what read and write the column.
+  await stopSession(p.where, id, p.deps);
+  assert.deepEqual(readQueue(p.where, id).paused, { why: 'stopped', detail: null });
+  await resumeQueue(p.where, id, p.deps);
   assert.deepEqual(await p.requests(id), ['First', 'Second']);
 });
 

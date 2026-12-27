@@ -47,7 +47,7 @@ export class SessionQueue {
       CREATE TABLE IF NOT EXISTS session_queue (
         id TEXT PRIMARY KEY, session_id TEXT NOT NULL, position INTEGER NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL,
         text TEXT NOT NULL, agent TEXT NOT NULL, model TEXT, context TEXT, shown TEXT,
-        turn INTEGER, before TEXT, added_at TEXT NOT NULL, touched_at TEXT NOT NULL, may_have_run INTEGER
+        turn INTEGER, before TEXT, added_at TEXT NOT NULL, touched_at TEXT NOT NULL, may_have_run TEXT
       );
       CREATE TABLE IF NOT EXISTS session_queue_pauses (
         session_id TEXT PRIMARY KEY, why TEXT NOT NULL, detail TEXT
@@ -79,8 +79,8 @@ export class SessionQueue {
   paused(sessionId: string): QueuePause | null {
     const row = this.db.prepare('SELECT why, detail FROM session_queue_pauses WHERE session_id=?').get(sessionId) as { why: QueuePause['why']; detail: string | null } | undefined;
     if (!row) return null;
-    const warnings = (this.db.prepare("SELECT text, may_have_run AS turn FROM session_queue WHERE session_id=? AND state='waiting' AND may_have_run IS NOT NULL ORDER BY position").all(sessionId) as Array<{ text: string; turn: number }>)
-      .map(({ text, turn }) => `An older acp ended turn ${turn}, which was for "${shorten(text.split('\n')[0], 60)}". Check whether it ran before you resume`);
+    const warnings = (this.db.prepare("SELECT may_have_run AS warning FROM session_queue WHERE session_id=? AND state='waiting' AND may_have_run IS NOT NULL ORDER BY position").all(sessionId) as Array<{ warning: string }>)
+      .map(({ warning }) => warning);
     return { why: row.why, detail: [row.detail, ...warnings].filter(Boolean).join('. ') || null };
   }
 
@@ -211,9 +211,16 @@ export class SessionQueue {
     this.db.prepare("UPDATE session_queue SET state='waiting',turn=NULL,before=NULL WHERE session_id=? AND state='starting' AND turn=?").run(sessionId, turn);
   }
 
-  /** `putBack`, for a turn an older ACP ended: whether the agent got the message is not known. */
+  /**
+   * `putBack`, for a turn an older ACP ended: whether the agent got the message
+   * is not known. The warning is written now, because the message can be edited
+   * once it waits again, and what may have run is what it says at this moment.
+   */
   putBackUnsure(sessionId: string, turn: number) {
-    this.db.prepare("UPDATE session_queue SET may_have_run=turn WHERE session_id=? AND state='starting' AND turn=?").run(sessionId, turn);
+    const row = this.db.prepare("SELECT id, text FROM session_queue WHERE session_id=? AND state='starting' AND turn=?").get(sessionId, turn) as { id: string; text: string } | undefined;
+    if (!row) return;
+    this.db.prepare('UPDATE session_queue SET may_have_run=? WHERE id=?')
+      .run(`An older acp ended turn ${turn}, which was for "${shorten(row.text.split('\n')[0], 60)}". Check whether it ran before you resume`, row.id);
     this.putBack(sessionId, turn);
   }
 

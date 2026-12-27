@@ -162,7 +162,7 @@ export class SessionStore {
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
     // Made by SessionQueue, which a file without the table has not met yet.
-    if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => this.db.exec('ALTER TABLE session_queue ADD COLUMN may_have_run INTEGER'));
+    if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => this.db.exec('ALTER TABLE session_queue ADD COLUMN may_have_run TEXT'));
     // Ownership is kept apart from status: an older worker can clear the old
     // PID column before its descendants have released the worktree. Workers
     // recorded before the table existed are copied in once, when it is made.
