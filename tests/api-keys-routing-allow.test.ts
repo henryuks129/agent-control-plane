@@ -57,7 +57,8 @@ test('a project is allowed by its real path, so a copy is not, and a link to it 
     assert.equal(routingAllowed(project, state), false);
     // The setting lives outside the project.
     assert.ok(!fs.readdirSync(project).includes('routing-allowed.json'));
-    assert.equal((fs.statSync(path.join(state, 'routing-allowed.json')).mode & 0o077), 0, 'readable by the person only');
+    // Windows has no Unix permission bits: its files take the folder's access list, and the mode reports 0o666.
+    if (process.platform !== 'win32') assert.equal((fs.statSync(path.join(state, 'routing-allowed.json')).mode & 0o077), 0, 'readable by the person only');
   } finally { done(); }
 });
 
