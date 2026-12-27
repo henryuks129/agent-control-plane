@@ -16,7 +16,10 @@ export function processStarted(pid: number, platform: NodeJS.Platform = process.
     if (listing.error || listing.status !== 0) return undefined;
     return listing.stdout.trim() || null;
   }
-  const listing = spawnSync('ps', ['-o', 'stat=,lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  // `lstart` is printed in the caller's language and time zone; both are
+  // fixed so a start recorded by one process matches the same start read by
+  // another with other settings.
+  const listing = spawnSync('ps', ['-o', 'stat=,lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } });
   if (listing.error) return undefined;
   const text = listing.stdout.trim();
   // ps exits 1 with no output when no process has the number.

@@ -172,7 +172,7 @@ export async function runAgent(input: RunInput, deps: { run: CommandRunner }): P
   }
 
   const changed = result.refused ? [] : await changedFiles(worktree);
-  await live.end();
+  await live.end({ stopped: result.timedOut === true });
 
   return {
     hint,

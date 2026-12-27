@@ -5,10 +5,13 @@
 // are over and hold nothing. A run that holds work is never removed unless the user names
 // it and says so.
 
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { processStarted } from '../process/identity.js';
+
+export { processStarted };
 
 const exec = promisify(execFile);
 
@@ -64,31 +67,6 @@ function rebuildable(worktree: string, file: string): boolean {
   return Boolean(name) && fs.existsSync(path.join(worktree, folder, name, SKILL_MARKER));
 }
 
-// The following two functions mirror the process start-time check of the
-// approval lock that is still under review, kept here until it lands so
-// the two can then share one copy.
-
-/**
- * When the process with this number started, as the system reports it;
- * null when no process has the number (a zombie counts as exited), and
- * undefined when the system could not be asked.
- */
-export function processStarted(pid: number, platform: NodeJS.Platform = process.platform): string | null | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  if (platform === 'win32') {
-    const listing = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CreationDate) { $p.CreationDate.ToFileTimeUtc() }`], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-    if (listing.error || listing.status !== 0) return undefined;
-    return listing.stdout.trim() || null;
-  }
-  const listing = spawnSync('ps', ['-o', 'stat=,lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
-  if (listing.error) return undefined;
-  const text = listing.stdout.trim();
-  // ps exits 1 with no output when no process has the number.
-  if (!text) return listing.status === 1 || listing.status === 0 ? null : undefined;
-  const [state, ...started] = text.split(/\s+/);
-  return state.startsWith('Z') ? null : started.join(' ');
-}
-
 async function markFile(worktree: string): Promise<string> {
   return path.join((await git(worktree, ['rev-parse', '--absolute-git-dir'])).trim(), RUN_MARK);
 }
@@ -99,18 +77,28 @@ async function markFile(worktree: string): Promise<string> {
  * acp (after a restart, say) can tell it is live, and a later process given
  * the same number is not taken for it.
  */
-export async function markRunLive(worktree: string): Promise<{ end(): Promise<void> }> {
+export async function markRunLive(worktree: string): Promise<{ end(options?: { stopped?: boolean }): Promise<void> }> {
   const file = await markFile(worktree);
   const started = processStarted(process.pid);
-  // Without a start time a reused number could pass for this process; the
-  // mark still says the run is not known to be over.
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, started: started ?? null }));
-  // The mark stays once the run is over and says so: a worktree with no mark
-  // at all may be one acp created a moment ago and has not marked yet. A run
-  // that throws before its own `end` is marked over when acp exits.
-  const over = () => { try { fs.writeFileSync(file, JSON.stringify({ finished: true })); } catch { /* the worktree may already be gone */ } };
-  process.once('exit', over);
-  return { end: async () => { process.removeListener('exit', over); over(); } };
+  // Created only if absent, so one acp owns the run: a second invocation that
+  // reached the same worktree (two runs given the same name in the same
+  // millisecond, say) is refused instead of sharing it.
+  try {
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, started: started ?? null }), { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`This run's worktree is already marked as another acp's run (${worktree}). Start the run again.`);
+    throw error;
+  }
+  // Rewritten only by `end`, never when acp exits: an acp that exits mid-run
+  // leaves its mark, and once that process is gone the run reads as unknown,
+  // since the agent it started may still be at work.
+  return {
+    end: async ({ stopped = false } = {}) => {
+      // A stop is asked for, not seen: the agent, or something it started,
+      // may outlive it, so a stopped run is not called finished.
+      fs.writeFileSync(file, JSON.stringify(stopped ? { stopped: true } : { finished: true }));
+    },
+  };
 }
 
 // A worktree with no mark is either brand new (acp marks it just after Git
@@ -131,14 +119,19 @@ function idleFor(gitDir: string): number {
 }
 
 function stateOf(markPath: string): Pick<RunInfo, 'state' | 'why'> {
-  let mark: { pid?: unknown; started?: unknown; finished?: unknown };
-  try { mark = JSON.parse(fs.readFileSync(markPath, 'utf8')); }
+  let mark: { pid?: unknown; started?: unknown; finished?: unknown; stopped?: unknown };
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(markPath, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { state: 'unknown', why: 'its running mark cannot be read' };
+    mark = parsed;
+  }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { state: 'unknown', why: 'its running mark cannot be read' };
     if (idleFor(path.dirname(markPath)) > UNMARKED_IDLE_MS) return { state: 'finished' };
     return { state: 'unknown', why: 'it has no running mark and changed in the last day, so it may have just started or be run by an older acp' };
   }
   if (mark.finished === true) return { state: 'finished' };
+  if (mark.stopped === true) return { state: 'unknown', why: 'acp stopped it for taking too long, and its agent may not have exited' };
   const pid = typeof mark.pid === 'number' ? mark.pid : NaN;
   const now = processStarted(pid);
   if (now === undefined) return { state: 'unknown', why: 'the system could not say whether the acp running it is still running' };
@@ -169,6 +162,10 @@ export async function listRuns(root: string): Promise<RunInfo[]> {
   return Promise.all(branches.map(async branch => {
     const worktree = worktrees.get(branch);
     const exists = worktree !== undefined && fs.existsSync(worktree);
+    // Read before the files: a run read as working stays working even if it
+    // ends during the scan, and a run read as finished is over, so the files
+    // listed after this are all it will hold.
+    const state = exists ? stateOf(await markFile(worktree)) : { state: 'finished' as const };
     const uncommitted = exists ? (await git(worktree, ['status', '--porcelain', '-uall'])).split('\n').filter(Boolean).length : 0;
     // `matching` lists an ignored folder such as node_modules/ once instead
     // of every file in it, and the files of a skill copy (ignored by its own
@@ -178,7 +175,6 @@ export async function listRuns(root: string): Promise<RunInfo[]> {
         .filter(entry => entry.startsWith('!! ')).map(entry => entry.slice(3))
         .filter(file => !rebuildable(worktree, file)).length
       : 0;
-    const state = exists ? stateOf(await markFile(worktree)) : { state: 'finished' as const };
     // Commits reachable from this branch and from no other branch or remote.
     // `--all` is avoided on purpose: it also counts the HEAD of every
     // worktree, and this run's own worktree would then hide its commits.

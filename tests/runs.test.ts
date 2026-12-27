@@ -276,3 +276,88 @@ test('runs:clean says why it kept a run that may still be working', async () => 
   await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-fresh');
   assert.match((await runRunsCommand('runs:clean', [], repo)).output, /Kept run-fresh: may still be working \(it has no running mark/);
 });
+
+test('a mark that is valid JSON but not an object leaves the run unknown, and the list still works', async () => {
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-null');
+  fs.writeFileSync(path.join(gitDirOf(worktree), RUN_MARK), 'null');
+  const [run] = await listRuns(repo.root);
+  assert.equal(run.state, 'unknown');
+  assert.deepEqual((await cleanRuns(repo.root)).removed, []);
+});
+
+test('a working run is still working when it is listed under another time zone', { skip: process.platform === 'win32' && 'ps time zones are a Unix matter' }, async () => {
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-zone');
+  const runs = new URL('../src/providers/runs.js', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `const { markRunLive } = await import(${JSON.stringify(runs)}); await markRunLive(${JSON.stringify(worktree)}); console.log('marked'); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, TZ: 'EST5' } });
+  const saved = process.env.TZ;
+  try {
+    await once(child.stdout!, 'data');
+    process.env.TZ = 'UTC0';
+    assert.equal(await stateOf(repo.root, 'run-zone'), 'working');
+  } finally {
+    if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
+    child.kill('SIGKILL');
+    await once(child, 'exit');
+  }
+});
+
+test('a second acp cannot take over a worktree another acp has marked', async () => {
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-shared');
+  const first = await markRunLive(worktree);
+  try {
+    await assert.rejects(markRunLive(worktree), /already/);
+    assert.equal(await stateOf(repo.root, 'run-shared'), 'working');
+  } finally {
+    await first.end();
+  }
+});
+
+test('a run stopped for taking too long is not marked finished: its agent may not have exited', async () => {
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-timeout');
+  await (await markRunLive(worktree)).end({ stopped: true });
+  const [run] = await listRuns(repo.root);
+  assert.equal(run.state, 'unknown');
+  assert.match(run.why ?? '', /stopped/);
+  assert.deepEqual((await cleanRuns(repo.root)).removed, []);
+});
+
+test('acp exiting before the run ends leaves the run unknown, not finished', async () => {
+  const repo = tempRepo();
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-crash');
+  const runs = new URL('../src/providers/runs.js', import.meta.url).href;
+  // Exits with an error while the run is still marked, as a stream error would.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `const { markRunLive } = await import(${JSON.stringify(runs)}); await markRunLive(${JSON.stringify(worktree)}); throw new Error('boom');`], { stdio: 'ignore' });
+  await once(child, 'exit');
+  assert.equal(await stateOf(repo.root, 'run-crash'), 'unknown');
+});
+
+test('a run that finishes while clean is reading it is judged by what it was when the reading began', { skip: process.platform === 'win32' && 'uses a shell stand-in for git' }, async () => {
+  // A stand-in for git that, right after the ignored-file scan, lets the
+  // agent write its only report and the run finish, as can happen between
+  // the scan and reading the mark.
+  const repo = tempRepo();
+  fs.writeFileSync(path.join(repo.root, '.gitignore'), '*.log\n');
+  repo.git('add', '-A');
+  repo.git('commit', '-q', '-m', 'ignore');
+  const worktree = await new GitManager(repo.root, repo.worktreeDir).ensureWorktree('run-race');
+  const live = await markRunLive(worktree);
+  const markPath = path.join(gitDirOf(worktree), RUN_MARK);
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-git-'));
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n"${realGit}" "$@"; code=$?\ncase "$*" in *--ignored*) printf 'report\\n' > "${worktree}/report.log"; printf '{"finished":true}' > "${markPath}";; esac\nexit $code\n`, { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+  let report;
+  try {
+    report = await cleanRuns(repo.root);
+  } finally {
+    process.env.PATH = savedPath;
+    await live.end();
+  }
+  assert.deepEqual(report.removed, []);
+  assert.ok(fs.existsSync(path.join(worktree, 'report.log')), "the run's only report was deleted");
+});
