@@ -25,7 +25,7 @@ its own conversation memory, so:
    use are locked to the vendor that ships them.
 
 ACP already has the right primitives: compact checkpoints
-(`docs/protocols/checkpoint.md`), task-scoped context packs (ADR-0002), model
+(`docs/archive/checkpoint.md`), task-scoped context packs (ADR-0002), model
 routing with health (ADR-0006), worktree isolation and human-gated patches.
 
 ### Product direction (decided 2026-11-10)
@@ -394,7 +394,7 @@ search only for recall — free to run and consistent with ADR-0001.
 ## Relationship to other documents
 
 - **Supersedes for now:** the organization, membership and tenancy scope in
-  `docs/product/acp-v0.6.md`, and GitHub OAuth from the HNG launch MVP (its
+  `docs/archive/acp-v0.6.md`, and GitHub OAuth from the HNG launch MVP (its
   notes are no longer in the repository). The GitHub sign-in code has since been removed; tenancy types are deferred,
   not part of this phase.
 - **Builds on:** ADR-0001 (local-first), ADR-0002 (context on demand),
@@ -412,7 +412,7 @@ search only for recall — free to run and consistent with ADR-0001.
 7. [ ] Shared tools (browser, computer use, terminal) via function calling; `acp mcp` server; `acp knowledge export`.
 8. [ ] Design library import pipeline → spec → style tags → skills.
 9. [ ] Tracing spans and trace views in app and terminal; golden-task eval suite wired into `upgrade:validate`.
-10. [ ] Update `docs/product/acp-v0.6.md` to mark the deferred scope.
+10. [ ] Update `docs/archive/acp-v0.6.md` to mark the deferred scope.
 11. [ ] Antigravity and other agents through the Agent Client Protocol registry (Google's official agent), with API-key fallback.
 12. [ ] Container sandbox for commands from API and local models (section 9).
 13. [x] Name: keep **ACP — Agent Control Plane** for now. Always write it out in full in docs and on the site, because "ACP" alone also means the Agent Client Protocol. Options are kept in `docs/product/naming.md`.

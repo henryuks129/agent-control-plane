@@ -49,7 +49,7 @@ the parts that keep the list short are not built.
 6. The "upgrade" engine groups findings by category and severity and proposes
    an improvement, but never promotes one on its own (`src/core/upgrades.ts:5-10`).
    The protocol says repeated findings should raise confidence and
-   contradicting evidence should block promotion (`docs/protocols/learning.md:9`);
+   contradicting evidence should block promotion (`docs/archive/learning.md:9`);
    only the grouping exists.
 
 ### Path B: rules proposed by agents (newer, the one agents actually feel)
@@ -127,7 +127,7 @@ until the person accepts or rejects it.
 - **Token cost:** higher; unreviewed rules enter tasks.
 - **Effort:** medium to large.
 - **What breaks:** conflicts with "nothing applies until the person
-  approves" (AGENTS.md rule 9 spirit, `docs/protocols/learning.md:7`).
+  approves" (AGENTS.md rule 9 spirit, `docs/archive/learning.md:7`).
   Listed for completeness.
 
 ### Pruning (applies to any option)

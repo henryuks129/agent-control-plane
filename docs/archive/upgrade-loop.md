@@ -1,5 +1,8 @@
 # ACP Recursive Upgrade Loop
 
+> **Archived.** Kept as a record only. It describes an earlier plan, or the task engine that has since been removed, not acp as it is today. See [docs/README.md](../README.md) for current pages.
+
+
 ACP upgrades itself through bounded iterations. An iteration is a product/engineering change evaluated against evidence; it is not unrestricted self-modification.
 
 ```text

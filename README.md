@@ -1,5 +1,7 @@
 # Agent Control Plane (ACP)
 
+**New here?** [Run acp yourself](docs/guides/run-acp.md) goes from nothing to a working thread. [All the documentation](docs/README.md) lists every guide and decision.
+
 **All your coding agents. One memory.**
 
 ACP is a free, open-source workspace for the coding agents you already use:

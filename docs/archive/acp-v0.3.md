@@ -1,5 +1,8 @@
 # ACP Product Specification — v0.3
 
+> **Archived.** Kept as a record only. It describes an earlier plan, or the task engine that has since been removed, not acp as it is today. See [docs/README.md](../README.md) for current pages.
+
+
 ACP is intended to become a developer-facing multi-agent control plane for software engineers and vibe coders.
 
 ## Core promise

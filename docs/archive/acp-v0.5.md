@@ -1,5 +1,8 @@
 # ACP v0.5 — Productized Local Control Plane
 
+> **Archived.** Kept as a record only. It describes an earlier plan, or the task engine that has since been removed, not acp as it is today. See [docs/README.md](../README.md) for current pages.
+
+
 ## Goal
 
 Make ACP practical to operate across local repositories without weakening the v0.4 safety boundary: agents still work in task worktrees, patches still require validation and human approval, and secrets remain outside persisted project state.
