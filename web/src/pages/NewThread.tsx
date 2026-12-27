@@ -1,6 +1,8 @@
 // A new thread in the current project: pick an agent, say what to do.
 import { useEffect, useState } from 'react';
-import { api, type MessageContext, type ThreadMode } from '../api';
+import { api, ApiError, type MessageContext, type ThreadMode } from '../api';
+import { StepButton } from '../components/StepButton';
+import { hints, isDesktop, type Action } from '../hints';
 import { Composer } from '../components/Composer';
 import { Top } from '../components/Shell';
 import { AgentMark, Banner, Symbol } from '../components/ui';
@@ -17,6 +19,8 @@ export function NewThreadPage() {
   const [mode, setMode] = useState<ThreadMode>(() => (localStorage.getItem('acp-mode') === 'edit' ? 'edit' : 'ask'));
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // The button that fixes a refusal, where the desktop app has one (a first commit, a sign-in).
+  const [fix, setFix] = useState<Action | undefined>(undefined);
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 1000);
 
   useEffect(() => { document.title = 'acp · New thread'; }, []);
@@ -31,7 +35,7 @@ export function NewThreadPage() {
 
   const send = async (request: string, context?: MessageContext) => {
     if (!agent) return false;
-    setError(null);
+    setError(null); setFix(undefined);
     try {
       const thread = await api.start({ agent, request, mode, context });
       await reloadThreads();
@@ -40,6 +44,7 @@ export function NewThreadPage() {
     } catch (failure) {
       noteOffline(failure);
       setError(failure instanceof Error ? failure.message : String(failure));
+      setFix(hints.forCode(isDesktop(), failure instanceof ApiError ? failure.code : undefined));
       return false;
     }
   };
@@ -59,7 +64,7 @@ export function NewThreadPage() {
               <Symbol size={36} />
               <h2>What should we build in {overview?.project.name ?? 'this project'}?</h2>
               <p>The agent works in its own worktree. Nothing reaches your project until you approve it.</p>
-              {error && <Banner tone="bad" icon="alert">{error}</Banner>}
+              {error && <Banner tone="bad" icon="alert">{error}{fix === 'first-commit' && <> <StepButton small action="first-commit" work={async () => { await api.firstCommit(overview?.project.root ?? undefined); setError(null); setFix(undefined); }} /></>}{fix === 'sign-in' && <> <Link className="link" to="/agents">Go to Agents</Link></>}</Banner>}
               {agents && ready.length === 0 && <Banner tone="warn" icon="agents" action={<Link className="nav-item" to="/agents" style={{ width: 'auto' }}>Agents</Link>}>No agent is signed in and ready.</Banner>}
               <div className="row" style={{ flexWrap: 'wrap' }}>{STARTERS.map(text => <button key={text} onClick={() => setDraft(text)}>{text}</button>)}</div>
             </div></div>

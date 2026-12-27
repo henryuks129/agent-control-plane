@@ -16,12 +16,13 @@ import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
 import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict, requestAllowed } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
-import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail } from './core/server.js';
+import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail, beforeFork } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer, switchFailure } from './core/switch.js';
+import { onActivate } from './core/activate.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -44,7 +45,7 @@ if (worker !== undefined) {
   app.on('second-instance', () => {
     const window = BrowserWindow.getAllWindows()[0];
     // With no project open yet, ask for one rather than show an empty window.
-    if (!window) return void (server ? openWindow() : chooseProject());
+    if (!window) return void (onActivate({ hasWindow: false, hasServer: Boolean(server) }) === 'open-window' ? openWindow() : chooseProject());
     if (window.isMinimized()) window.restore();
     window.focus();
   });
@@ -113,13 +114,11 @@ function serverLog() {
 async function startServer(project: string, wanted: () => boolean = () => true) {
   // Cached pages and assets carry an earlier server's instance; one that
   // used the same port would have them refused. They are local, so cheap to load again.
-  await session.defaultSession.clearCache();
-  // A start given up on (its time ran out) must not go on to start a server later.
-  if (!wanted()) throw new Error('This start was given up on');
-  const port = await freePort();
+  // A start given up on meanwhile throws here, before anything is forked.
+  const { port, shellPath } = await beforeFork(wanted, { clearCache: () => session.defaultSession.clearCache(), port: freePort, shellPath: loginShellPath });
   const origin = `http://127.0.0.1:${port}`;
   const launch = serverLaunch({ acpRoot: acpRoot(), project });
-  const env = serverEnvironment({ base: process.env, port, shellPath: await loginShellPath() });
+  const env = serverEnvironment({ base: process.env, port, shellPath });
   const instance = randomBytes(32).toString('hex');
   const token = randomBytes(32).toString('hex');
   env.ACP_DESKTOP_INSTANCE = instance;
@@ -458,5 +457,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  if (!window && server) openWindow();
+  const next = onActivate({ hasWindow: Boolean(window), hasServer: Boolean(server) });
+  if (next === 'open-window') openWindow();
+  else if (next === 'choose-project') void chooseProject();
 });

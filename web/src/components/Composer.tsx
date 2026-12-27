@@ -2,6 +2,7 @@
 // from the server); `@` picks the agent for a new thread. Controls the
 // design shows but acp cannot do yet are visible, disabled and marked "soon".
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { hints, isDesktop } from '../hints';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
 import { AgentMark, Soon } from './ui';
@@ -186,7 +187,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
             {caps?.mcp.map(server => (
               <label className="opt" key={server.name}><input type="checkbox" checked={mcp.includes(server.name)} onChange={() => toggle(mcp, setMcp, server.name)} /><span className="mono">{server.name}</span><small>{server.from}</small></label>
             ))}
-            {caps && caps.mcp.length === 0 && <div className="empty-row">None yet. Bring them in with <span className="mono">acp import</span>.</div>}
+            {caps && caps.mcp.length === 0 && (hint => <div className="empty-row">{hint.text}{hint.command && <> <span className="mono">{hint.command}</span>.</>}</div>)(hints.noMcp(isDesktop()))}
             <button className="sel" onClick={() => { setMenu(''); area.current?.focus(); }}><Icon name="check" />Done</button>
           </div>
         )}

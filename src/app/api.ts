@@ -44,18 +44,20 @@ import type http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { findSecrets } from '../memory/agents-file.js';
-import { listProposals } from '../memory/local.js';
+import { acceptProposal, listProposals } from '../memory/local.js';
 import { resolveMemory } from '../memory/resolve.js';
-import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
+import { initProjectMemory, loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { listAgents, type AgentStatus } from '../providers/detect.js';
-import { AGENTS, agentById } from '../providers/registry.js';
+import { AGENTS, agentById, signInCommand } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
 import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
 import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
-import { eventsFile, readEvents, type SessionEvent } from '../sessions/worker.js';
+import { eventsFile, outputFile, readEvents, type SessionEvent } from '../sessions/worker.js';
+import { appError, forApp } from '../sessions/app-text.js';
+import { realSystem, type SystemDeps } from './terminal.js';
 import { slashEntries } from '../skills/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
@@ -84,6 +86,20 @@ export interface AppWhere extends Where {
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
+
+/** The end of a thread's whole output, for threads from before live events were recorded. */
+const OUTPUT_SHOWN_BYTES = 256 * 1024;
+function threadOutput(file: string): { text: string; cut: boolean } {
+  let size: number;
+  try { size = fs.statSync(file).size; } catch { return { text: '', cut: false }; }
+  const start = Math.max(0, size - OUTPUT_SHOWN_BYTES);
+  const handle = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(size - start);
+    fs.readSync(handle, buffer, 0, buffer.length, start);
+    return { text: buffer.toString('utf8'), cut: start > 0 };
+  } finally { fs.closeSync(handle); }
+}
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -235,6 +251,8 @@ const AGENTS_FRESH_MS = 60_000;
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
 interface Shared {
   chats: ChatDeps;
+  /** Terminal windows and the Git installer: the steps the desktop app does for the person. */
+  system: SystemDeps;
   /** One check: its time and its result travel together, so overlapping refreshes keep their own. */
   statuses(refresh: boolean): { at: number; statuses: Promise<AgentStatus[]> };
   trusted: Set<string>;
@@ -258,12 +276,13 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     let root: string | null = null;
     let branch: string | null = null;
     let problem: string | undefined;
+    let problemCode: string | undefined;
     try {
       root = await projectOf(where.root);
       const head = (await exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root })).stdout.trim();
       branch = head === 'HEAD' ? null : head;
     } catch (error) {
-      problem = error instanceof Error ? error.message : String(error);
+      ({ error: problem, code: problemCode } = appError(error));
     }
     const others = new Map<string, number>();
     if (root) {
@@ -271,7 +290,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     }
     return {
       version: where.version,
-      project: { root, name: path.basename(root ?? where.root), branch, ...(problem ? { problem } : {}) },
+      project: { root, name: path.basename(root ?? where.root), branch, ...(problem ? { problem } : {}), ...(problemCode ? { problemCode } : {}) },
       otherProjects: [...others].map(([project, threads]) => ({ root: project, name: path.basename(project), threads })),
     };
   }
@@ -607,6 +626,10 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           stream(request, response, ref, Number.isInteger(after) && after > 0 ? after : 0, thread);
           return true;
         }
+        if (area === 'threads' && ref && action === 'output') {
+          const { session } = await showSession(where, ref, deps);
+          return json(response, 200, threadOutput(outputFile(where.dataDir, session.id))), true;
+        }
         if (area === 'threads' && ref && action === 'changes') {
           const { session } = await showSession(where, ref, deps);
           return json(response, 200, (await readChanges(session.worktree, session.base, session.branch)).changes), true;
@@ -627,11 +650,29 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         const refusal = writeRefusal(request, trusted);
         if (refusal) return json(response, refusal[0], { error: refusal[1] }), true;
         const input = await readBody(request);
-        if (area === 'agents' && ref && action === 'connect') {
+        if (area === 'agents' && ref && (action === 'connect' || action === 'install')) {
           const agent = agentById(ref);
           if (!agent) throw new HttpError(404, `Unknown agent "${ref}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
-          return json(response, 200, { command: `acp connect ${agent.id}`, steps: agent.signInSteps ?? null } satisfies ConnectResponse), true;
+          // With open, the agent's own installer or sign-in runs in a terminal window the app opens,
+          // so the person types nothing; the command is still returned for when none could open.
+          const own = action === 'install' ? agent.install : agent.signInArgs ? signInCommand(agent) : null;
+          const opened = input.open === true && own ? await shared.system.openTerminal(own) : false;
+          const command = action === 'install' ? agent.install : `acp connect ${agent.id}`;
+          return json(response, 200, { command, steps: action === 'install' ? null : agent.signInSteps ?? null, opened } satisfies ConnectResponse), true;
         }
+        if (area === 'memory' && ref === 'init' && !action) {
+          initProjectMemory(await projectRoot());
+          return json(response, 200, await memory()), true;
+        }
+        if (area === 'memory' && ref === 'accept' && !action) {
+          const name = optionalString(input.name, 'name');
+          if (!name) throw new HttpError(400, 'Name the proposal to accept');
+          const root = await projectRoot();
+          if (!listProposals(root).some(proposal => proposal.name === name)) throw new HttpError(404, `No proposal called "${name}"`);
+          acceptProposal(root, name);
+          return json(response, 200, await memory()), true;
+        }
+        if (area === 'git' && ref === 'install' && !action) return json(response, 200, { started: await shared.system.installGit() }), true;
         if (area === 'chats' && ref === 'import' && !action) {
           const ids = input.ids;
           if (ids !== 'all' && !(Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string'))) throw new HttpError(400, 'ids must be a list of chat ids, or "all"');
@@ -695,7 +736,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       return false;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : error instanceof NotNow ? 409 : statusFor(message), { error: message });
+      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : error instanceof NotNow ? 409 : statusFor(message), appError(error));
       return true;
     }
   };
@@ -707,12 +748,13 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
  * handler of the project named by `?project=<id>`, or of the folder `acp ui`
  * started in when none is named.
  */
-export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
+export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps(), system: SystemDeps = realSystem()) {
   // Requests are answered on one thread: never wait long for a session lock.
   const where: AppWhere = { busyMs: SERVER_BUSY_MS, ...given };
   let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
   const shared: Shared = {
     chats,
+    system,
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
@@ -749,13 +791,50 @@ export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<st
       .sort((a, b) => Number(b.current) - Number(a.current));
   }
 
+  /** The folder a step is for: the one given, or the folder acp opened in. */
+  function folderFor(input: Record<string, unknown>): string {
+    const raw = optionalString(input.path, 'path')?.trim();
+    const folder = raw ? expandHome(raw) : where.root;
+    if (!path.isAbsolute(folder)) throw new HttpError(400, 'Give the full path of the folder, such as ~/code/my-app');
+    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new HttpError(400, `There is no folder at ${raw ?? folder}`);
+    return folder;
+  }
+
+  /** Makes a folder a Git repository: the desktop app's button for `git init`. */
+  async function gitInit(input: Record<string, unknown>): Promise<{ root: string }> {
+    const folder = folderFor(input);
+    // Never a repository inside another: the folder would become part of that one's history.
+    const inside = await repositoryRoot(folder);
+    if (inside) throw new HttpError(409, `${folder} is already in the Git repository at ${inside}`);
+    await exec('git', ['init'], { cwd: folder });
+    home = undefined;
+    return { root: (await repositoryRoot(folder)) ?? folder };
+  }
+
+  /**
+   * A repository's first commit, empty, so a thread has one to start from.
+   * Empty on purpose: committing the folder's files would put whatever is
+   * there, secrets included, into history without the person choosing it.
+   */
+  async function firstCommit(input: Record<string, unknown>): Promise<{ root: string }> {
+    const root = await repositoryRoot(folderFor(input));
+    if (!root) throw new HttpError(400, 'That folder is not a Git repository yet');
+    const has = await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: root }).then(() => true, () => false);
+    if (has) throw new HttpError(409, 'This repository already has a commit');
+    // The person's own name and email when Git has them; otherwise this one commit is signed as acp.
+    const named = await exec('git', ['config', 'user.email'], { cwd: root }).then(result => Boolean(result.stdout.trim()), () => false);
+    const identity = named ? [] : ['-c', 'user.name=acp', '-c', 'user.email=acp@localhost'];
+    await exec('git', [...identity, 'commit', '--allow-empty', '--no-verify', '-m', 'First commit'], { cwd: root });
+    return { root };
+  }
+
   async function addProject(input: Record<string, unknown>): Promise<ProjectEntry> {
     const raw = optionalString(input.path, 'path')?.trim() ?? '';
     const folder = expandHome(raw);
     if (!path.isAbsolute(folder)) throw new HttpError(400, 'Give the full path of the folder, such as ~/code/my-app');
     if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new HttpError(400, `There is no folder at ${raw}`);
     const root = await repositoryRoot(folder);
-    if (!root) throw new HttpError(400, `${raw} is not a Git repository. acp keeps each thread in its own Git worktree; run git init there first`);
+    if (!root) throw forApp(new HttpError(400, `${raw} is not a Git repository. acp keeps each thread in its own Git worktree; run git init there first`), 'not-git', `${raw} is not a Git repository. acp keeps each thread in its own Git worktree.`);
     await projects();
     if (withRegistry(where.dataDir, registry => registry.has(root))) throw new HttpError(409, `${path.basename(root)} is already on the list`);
     withRegistry(where.dataDir, registry => registry.add(root));
@@ -806,10 +885,12 @@ export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<st
         if (area === 'attachments' && !ref) return json(response, 201, saveAttachment(where.dataDir, input)), true;
         if (area === 'projects' && !ref) return json(response, 201, await addProject(input)), true;
         if (area === 'projects' && ref === 'clone') return json(response, 201, await cloneProject(input)), true;
+        if (area === 'projects' && ref === 'git-init' && !action) return json(response, 200, await gitInit(input)), true;
+        if (area === 'projects' && ref === 'first-commit' && !action) return json(response, 200, await firstCommit(input)), true;
         if (area === 'projects' && ref && action === 'remove') {
           const entry = (await projects()).find(candidate => candidate.id === ref);
           if (!entry) throw new HttpError(404, 'No such project on the list');
-          if (entry.current) throw new HttpError(400, 'The folder acp ui runs in stays on the list');
+          if (entry.current) throw new HttpError(400, 'The folder acp opened in stays on the list');
           // Imported chats leave with the project: kept, they would show in a different repository added later at this folder.
           // Dropped first, so if that fails the project stays on the list and removing it can be tried again.
           forgetChats({ root: entry.root, dataDir: where.dataDir });
@@ -829,8 +910,7 @@ export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<st
       root = await repositoryRoot(root) ?? root;
       return await handlerFor(root)(request, response, url);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : 400, { error: message });
+      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : 400, appError(error));
       return true;
     }
   };

@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { AgentId, RunMode } from '../providers/registry.js';
 import { nextStep, type SessionCheckpoint } from './checkpoint.js';
 import { NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
+import { forApp } from './app-text.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -208,7 +209,7 @@ export class SessionStore {
       // approval can never both start.
       const closed = this.closed(id);
       if (closed) throw new NotNow(closed);
-      if (session.status === 'working') throw new NotNow(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
+      if (session.status === 'working') throw forApp(new NotNow(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`), 'working', `${session.name} is still working. Wait for it to finish, or stop it.`);
       this.checkRoom(limit, id);
       if (queued) this.queue.take(id, queued, session.turns + 1, session);
       this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent);
