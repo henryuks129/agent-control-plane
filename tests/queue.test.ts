@@ -256,7 +256,87 @@ test('Stop between two turns holds the queue instead of finding nothing to stop'
   await assert.rejects(stopSession(p.where, id, p.deps), /nothing to stop/);
 });
 
+test('a stop that finds nothing to stop leaves the reason the queue is paused as it was', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  p.agent.fail = true;
+  await p.work(id);
+  const before = readQueue(p.where, id).paused;
+  assert.deepEqual(before, { why: 'failed', detail: 'Codex exited with code 1' });
+  await assert.rejects(stopSession(p.where, id, p.deps), /nothing to stop/);
+  assert.deepEqual(readQueue(p.where, id).paused, before);
+});
+
 // ---- Restart, and nothing lost or sent twice ----
+
+test('once the server is stopping, its watch starts nothing, not even in a look already under way', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  assert.equal(p.started.length, 1);
+  // A look already under way when the stop comes ends before starting anything.
+  await startQueued(p.where, p.deps, () => true);
+  assert.equal(p.started.length, 1);
+  assert.deepEqual(await p.texts(id), ['Second']);
+  // A watch stopped before its next look never takes one.
+  const stop = watchQueues(p.where, p.deps, 5);
+  stop();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(p.started.length, 1);
+  assert.deepEqual(await p.texts(id), ['Second']);
+});
+
+test('a watch stopped while its look is starting a message starts no other after it', async () => {
+  const p = setup();
+  const one = await p.start('One');
+  const two = await p.start('Two');
+  await send(p, one.id, 'One more');
+  await send(p, two.id, 'Two more');
+  await runTurn(p.where, one.id, { run: p.run });
+  await runTurn(p.where, two.id, { run: p.run });
+  let stop: () => void = () => {};
+  const startWorker = p.deps.startWorker;
+  // The first start stops the watch, as the server's close would mid-look.
+  const deps: SessionDeps = { ...p.deps, startWorker: (...args) => { stop(); return startWorker(...args); } };
+  stop = watchQueues(p.where, deps, 5);
+  for (const until = Date.now() + 10_000; p.started.length < 3 && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  stop();
+  assert.equal(p.started.length, 3, 'two first turns, then one queued message and no more');
+});
+
+test('a watch stopped while a message it took is still being prepared starts no turn for it', async () => {
+  const p = setup({ claude: true });
+  const { id } = await p.start();
+  await send(p, id, 'For Claude', { agent: 'claude' });
+  await runTurn(p.where, id, { run: p.run });
+  let stop: () => void = () => {};
+  let checked = false;
+  // Moving to another agent first checks it is ready: a real wait, during which the server is asked to close.
+  const deps: SessionDeps = { ...p.deps, run: async (binary, args, opts) => { if (binary === 'claude' && args[0] === '--version') { checked = true; stop(); } return p.run(binary, args, opts); } };
+  stop = watchQueues(p.where, deps, 5);
+  for (const until = Date.now() + 10_000; !checked && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(checked, 'the watch took the message');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  stop();
+  assert.equal(p.started.length, 1, 'no worker for the message');
+  assert.deepEqual(await p.requests(id), ['First']);
+  assert.deepEqual(await p.texts(id), ['For Claude'], 'the message still waits');
+});
+
+test('a server that starts stopping while an admitted turn is prepared takes the turn back and starts no worker', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await runTurn(p.where, id, { run: p.run });
+  let halted = false;
+  // The check before admission passes; the stop comes while the turn is prepared.
+  const sent = sendFollowUp(p.where, id, 'Next', p.deps, { halted: () => halted, prepare: async () => { halted = true; } });
+  await assert.rejects(sent, /shut down before this message started/);
+  assert.equal(p.started.length, 1, 'no worker for the taken-back turn');
+  assert.deepEqual(await p.requests(id), ['First'], 'the admitted turn was taken back');
+});
 
 test('after a restart the queue is still there, paused, until Resume', async () => {
   const p = setup();
@@ -323,6 +403,94 @@ test('acp follow ends, rather than waiting for a queue a restart has paused', as
   await runTurn(p.where, id, { run: p.run });
   const session = await followSession(p.where, id, () => {}, givingUpAfter(5000, await restart(p)));
   assert.equal(session.status, 'done');
+});
+
+test('acp follow starts the next message when the worker that should have is gone', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  // The worker has a good result but cannot confirm that its agent exited, so
+  // it leaves the turn open, starts nothing and goes.
+  await runTurn(p.where, id, { run: p.run, settle: async () => false, settleRetryMs: 1 });
+  await startQueued(p.where, p.deps);
+  p.alive.clear();
+  const startWorker: SessionDeps['startWorker'] = (session, turn, launch) => {
+    const pid = p.deps.startWorker(session, turn, launch);
+    setTimeout(() => void p.work(session), 1);
+    return pid;
+  };
+  const result = await runSessionsCommand('sessions:follow', [id], p.where, { ...givingUpAfter(15_000, { ...p.deps, startWorker }), write: () => {} });
+  assert.match(result.output, /is done/);
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+  assert.deepEqual(await p.texts(id), []);
+});
+
+test('acp follow keeps printing while a start is still busy, and does not leave before that start is over', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  // This thread's message starts at once; checking the agent of another thread's message then takes long.
+  let release = () => {};
+  const slowCheck = new Promise<void>(resolve => { release = resolve; });
+  let starts = 0;
+  let printed = '';
+  let left = false;
+  let before = '';
+  const following = followSession(p.where, id, text => { printed += text; }, {
+    ...givingUpAfter(30_000, p.deps),
+    startNext: async () => {
+      starts++;
+      before = printed;
+      await startQueued(p.where, p.deps);
+      await runTurn(p.where, id, { run: p.run });
+      await slowCheck;
+    },
+  }).finally(() => { left = true; });
+  const until = Date.now() + 10_000;
+  while (Date.now() < until && (starts === 0 || printed === before)) await new Promise(resolve => setTimeout(resolve, 5));
+  const shown = printed !== before;
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const leftEarly = left;
+  // Sent while the start is still busy: the answer has to be about this turn, not the one before it.
+  await send(p, id, 'Third');
+  await runTurn(p.where, id, { run: p.run });
+  release();
+  const session = await following;
+  assert.ok(shown, 'the second turn was printed while the start was busy');
+  assert.equal(leftEarly, false, 'leaving would cut off the start of the other message');
+  assert.equal(starts, 1);
+  assert.equal(session.turns, 3);
+});
+
+test('a message edited while acp follow is starting it starts with the new words, and the queue is not paused', async () => {
+  const p = setup({ claude: true });
+  const { id } = await p.start();
+  await send(p, id, 'Old words', { agent: 'claude' });
+  await runTurn(p.where, id, { run: p.run });
+  const [head] = readQueue(p.where, id).messages;
+  let edited = false;
+  const deps: SessionDeps = {
+    ...p.deps,
+    // The check of the other agent comes after the message was chosen and before its turn opens.
+    run: async (binary, args, opts) => {
+      if (binary === 'claude' && !edited) {
+        edited = true;
+        await editQueued(p.where, id, head.id, { text: 'New words', revision: head.revision });
+      }
+      return p.run(binary, args, opts);
+    },
+    startWorker: (session, turn, launch) => {
+      const pid = p.deps.startWorker(session, turn, launch);
+      setTimeout(() => void p.work(session), 1);
+      return pid;
+    },
+  };
+  const result = await runSessionsCommand('sessions:follow', [id], p.where, { ...givingUpAfter(15_000, deps), write: () => {} });
+  assert.ok(edited);
+  assert.match(result.output, /is done/);
+  assert.deepEqual(await p.requests(id), ['First', 'New words']);
+  assert.equal(readQueue(p.where, id).paused, null);
 });
 
 test('a queue resumed since the restart is not paused by a process that looked before', async () => {
@@ -827,7 +995,12 @@ test('a queued turn that ran whole while an approval was being prepared refuses 
     assert.equal(decided.status, 409);
     assert.match(decided.body.error, /Review its new changes/);
     assert.equal(fs.readFileSync(path.join(p.root, 'README.md'), 'utf8'), 'hello\n', 'nothing was written');
-    assert.equal((await call<Review>(`/threads/${thread.id}/review`)).body.decision, null);
+    const again = await call<Review>(`/threads/${thread.id}/review`);
+    assert.equal(again.body.decision, null);
+    // The refusal let go of the project's approval lock: the new changes can be approved at once.
+    const approved = await call(`/threads/${thread.id}/decision`, { verdict: 'approved', revision: again.body.changes.revision });
+    assert.equal(approved.status, 200);
+    assert.equal(fs.readFileSync(path.join(p.root, 'README.md'), 'utf8'), 'hello\nlater\n');
   });
 });
 

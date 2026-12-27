@@ -1,6 +1,7 @@
+import { needsThreadDetail, groupByTurn, coalesced } from '../thread-state';
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
 import { newerQueue } from '../../../src/app/queue-view';
 import { Composer } from '../components/Composer';
@@ -125,24 +126,34 @@ export function ThreadPage({ id }: { id: string }) {
   const [nextAgent, setNextAgent] = useState<string | null>(null);
   // Loads can finish out of order; only the latest one is shown.
   const generation = useRef(0);
+  const loadedTurns = useRef<number | null>(null);
+  // Status and turn count the last good load saw, and the latest a summary asked for.
+  const loadedKey = useRef('');
+  const wantedKey = useRef('');
 
-  const load = useCallback(async () => {
+  // One detail load at a time, and one more after it if a summary asked meanwhile (coalesced).
+  const load = useMemo(() => coalesced(async () => {
     const mine = ++generation.current;
     const latest = () => mine === generation.current;
     try {
       const next = await api.thread(id);
       if (!latest()) return;
+      loadedTurns.current = next.turnsList.length;
+      loadedKey.current = `${next.status}|${next.turnsList.length}`;
       setThread(current => withQueue(current, next, next.queue));
       setError(null);
       api.changes(id).then(found => { if (latest()) setChanges(found); }, () => { if (latest()) setChanges(null); });
     } catch (failure) {
       if (!latest()) return;
       noteOffline(failure);
-      setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
+      // A failed refresh keeps the detail already shown; the error page is only for a thread never loaded.
+      if (loadedTurns.current === null) setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
     }
-  }, [id, noteOffline]);
+  }, () => wantedKey.current !== loadedKey.current), [id, noteOffline]);
 
   useEffect(() => {
+    loadedTurns.current = null;
+    loadedKey.current = ''; wantedKey.current = '';
     setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null);
     void load();
     let lastStatus = '';
@@ -152,7 +163,7 @@ export function ThreadPage({ id }: { id: string }) {
       } else {
         const key = `${message.thread.status}|${message.thread.turns}`;
         setThread(current => current && withQueue(current, { ...current, ...message.thread }, message.queue));
-        if (lastStatus && key !== lastStatus) { void load(); void reloadThreads(); }
+        if (needsThreadDetail(loadedTurns.current, message.thread.turns) || (lastStatus && key !== lastStatus)) { wantedKey.current = key; void load(); void reloadThreads(); }
         lastStatus = key;
       }
     }, setLive);
@@ -160,11 +171,7 @@ export function ThreadPage({ id }: { id: string }) {
 
   useEffect(() => { if (thread) document.title = `acp · ${thread.name}`; }, [thread]);
 
-  const byTurn = useMemo(() => {
-    const map = new Map<number, RunEvent[]>();
-    for (const event of events) if (event.kind !== 'request') map.set(event.turn, [...(map.get(event.turn) ?? []), event]);
-    return map;
-  }, [events]);
+  const byTurn = useMemo(() => groupByTurn(events), [events]);
 
   if (error) {
     const missing = error.status === 404;

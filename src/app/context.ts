@@ -148,6 +148,10 @@ export interface PlaceOptions {
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext, options: PlaceOptions = {}): Promise<void> {
   // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
   const placed: string[] = [];
+  for (const folder of context.folders) {
+    const target = path.resolve(worktree, folder);
+    if (!target.startsWith(path.resolve(worktree) + path.sep) || !insideReally(worktree,target) || !fs.statSync(target).isDirectory()) throw new ContextError(400, folder + ' is not available in this thread checkout');
+  }
   try {
     const stopped = () => new ContextError(409, 'The turn was stopped before its files and skills were put in place.');
     if (context.attachments.length) {

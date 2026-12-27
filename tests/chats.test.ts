@@ -23,7 +23,8 @@ import { snippet } from '../src/chats/store.js';
 const SECRET = `sk-${'a1B2'.repeat(8)}`;
 
 function setup() {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-chats-')));
+  // The native spelling, as the app resolves projects: on Windows the temporary folder can be given in its short 8.3 form.
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-chats-')));
   const root = path.join(base, 'my-app');
   fs.mkdirSync(root);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
@@ -567,4 +568,16 @@ test('a snippet folds the text as the search does, so a word-final sigma still m
   // Lower-cased whole, a final Σ becomes ς; one character at a time it would become σ.
   assert.match(snippet(`${'x'.repeat(100)} ΟΣ`, 'ος'), /ΟΣ/);
   assert.match(snippet(`${'x'.repeat(100)} ος`, 'ΟΣ'), /ος/);
+});
+
+test('an import with nothing removed says what was checked, not that the chat holds no secret', async () => {
+  const { root, home, dataDir } = setup();
+  claudeChats(home, root);
+  const deps = { home, rpc: noAppServer };
+  const chats = JSON.parse((await runChatsCommand(['--json'], { root, dataDir }, deps)).output) as Array<{ id: string; kind: string }>;
+  const helper = chats.find(chat => chat.kind !== 'main')!;
+  const imported = await runChatsCommand(['--import', helper.id], { root, dataDir }, deps);
+  assert.equal(imported.exitCode, 0);
+  assert.doesNotMatch(imported.output, /No secrets/i);
+  assert.match(imported.output, /known secret patterns/i);
 });
