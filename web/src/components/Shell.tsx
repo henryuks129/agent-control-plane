@@ -36,7 +36,7 @@ function Sidebar({ open, onClose, onHide }: { open: boolean; onClose: () => void
         {threads?.length === 0 && <span className="xs muted" style={{ padding: '6px 10px 6px 28px' }}>No threads yet</span>}
         {threads?.map(thread => (
           <Link key={thread.id} className={`nav-item thread-link ${path === `/threads/${thread.id}` ? 'active' : ''}`} to={`/threads/${thread.id}`} onClick={onClose} title={thread.name}>
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{thread.name}{thread.question && <small className="xs" style={{ display: 'block', color: 'var(--warning)' }}>{statusLabel(thread)}</small>}</span><StatusDot status={thread.status} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{thread.name}{(thread.question || thread.plan === 'ready') && <small className="xs" style={{ display: 'block', color: 'var(--warning)' }}>{statusLabel(thread)}</small>}</span><StatusDot status={thread.status} />
           </Link>
         ))}
       </nav>

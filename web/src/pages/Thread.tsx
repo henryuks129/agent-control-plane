@@ -70,7 +70,7 @@ function AgentPanel({ thread, agent, changes, onClose }: { thread: ThreadDetail;
   return (
     <aside className="panel open" aria-label="Agent activity">
       <div className="scroll">
-        <div className="row"><div className="grow"><h2>{head}</h2><span className="xs muted">{thread.status === 'done' ? 'Ready for your review.' : thread.status === 'working' ? 'Output streams into the thread.' : thread.reason ?? 'Kept at the last checkpoint.'}</span></div>
+        <div className="row"><div className="grow"><h2>{head}</h2><span className="xs muted">{thread.status === 'done' ? 'Ready for your review.' : thread.status === 'working' ? 'Output streams into the thread.' : thread.plan === 'ready' ? 'Nothing changes until you go ahead.' : thread.reason ?? 'Kept at the last checkpoint.'}</span></div>
           <button className="quiet icon-btn" onClick={onClose} aria-label="Close panel"><Icon name="close" /></button></div>
         <h3>Working on this thread</h3>
         <div className="coord"><AgentMark agent={thread.agent} name={thread.agentName} /><div className="grow"><strong className="sm" style={{ fontWeight: 550 }}>{thread.agentName}{thread.model ? ` · ${thread.model}` : ''}</strong>
