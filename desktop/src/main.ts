@@ -5,7 +5,7 @@
 // with no Node and no filesystem access; everything native (menu, titlebar,
 // dialogs, the server's lifecycle) lives here in the main process.
 
-import { app, BrowserWindow, dialog, Menu, session, shell, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, shell, systemPreferences, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
-import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict, requestAllowed } from './core/policy.js';
+import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict, requestAllowed, type PermissionAsk } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
 import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
@@ -182,8 +182,17 @@ function readPolicy() {
 
 function lockDown() {
   const ses = session.defaultSession;
-  ses.setPermissionRequestHandler((_contents, permission, callback) => callback(permissionAllowed(permission)));
-  ses.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission));
+  const allowed = (contents: WebContents | null, permission: string, asks: PermissionAsk) =>
+    contents !== null && contents === window?.webContents && permissionAllowed(permission, asks, server?.gone ? undefined : server?.origin);
+  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const asks: PermissionAsk = { url: details.requestingUrl, mainFrame: details.isMainFrame, media: 'mediaTypes' in details ? details.mediaTypes ?? [] : [] };
+    if (!allowed(contents, permission, asks)) return callback(false);
+    if (process.platform !== 'darwin') return callback(true);
+    // macOS asks the person once and keeps the answer. The page can change
+    // while that question is open, so it is checked again afterwards.
+    systemPreferences.askForMediaAccess('microphone').then(yes => callback(yes && allowed(contents, permission, asks)), () => callback(false));
+  });
+  ses.setPermissionCheckHandler((contents, permission, _origin, details) => allowed(contents, permission, { url: details.requestingUrl, mainFrame: details.isMainFrame, media: [details.mediaType] }));
   // Nothing from a page left over from a stopped server reaches its port.
   ses.webRequest.onBeforeRequest((details, callback) => {
     const cancel = !requestAllowed(details.url, server, retired);

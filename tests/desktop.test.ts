@@ -41,8 +41,24 @@ test('every other scheme is refused', () => {
   for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,hi', 'vscode://file/x', 'smb://server/share', 'not a url', 'https://user:pw@github.com/']) assert.equal(navigation(url, ORIGIN), 'deny', url);
 });
 
-test('no permission is granted to the page', () => {
-  for (const permission of ['media', 'notifications', 'geolocation', 'clipboard-read', 'openExternal', 'fileSystem', 'hid', 'serial', 'usb']) assert.equal(permissionAllowed(permission), false, permission);
+test('the only permission is the microphone, for acp\'s own page', () => {
+  const asks = { url: `${ORIGIN}/threads/s-1`, mainFrame: true, media: ['audio'] };
+  assert.equal(permissionAllowed('media', asks, ORIGIN), true);
+  for (const permission of ['notifications', 'geolocation', 'clipboard-read', 'openExternal', 'fileSystem', 'hid', 'serial', 'usb', 'display-capture', 'speaker-selection']) assert.equal(permissionAllowed(permission, asks, ORIGIN), false, permission);
+  // The camera, alone or along with the microphone, and anything not named.
+  for (const media of [['video'], ['audio', 'video'], ['unknown'], [undefined], []]) assert.equal(permissionAllowed('media', { ...asks, media }, ORIGIN), false, media.join());
+  // Another page, another program on this computer, and a page inside acp's.
+  for (const url of ['https://example.com/', 'http://127.0.0.1:4317/', `${ORIGIN}.example.com/`, 'about:blank', '', undefined]) assert.equal(permissionAllowed('media', { ...asks, url }, ORIGIN), false, String(url));
+  assert.equal(permissionAllowed('media', { ...asks, mainFrame: false }, ORIGIN), false);
+  // No server running: there is no page of acp's to trust.
+  assert.equal(permissionAllowed('media', asks, undefined), false);
+});
+
+test('a Mac build says why it wants the microphone, and may use it when signed', () => {
+  const file = (name: string) => fs.readFileSync(new URL(`../../desktop/${name}`, import.meta.url), 'utf8');
+  assert.match(file('electron-builder.yml'), /\n  extendInfo:\n    NSMicrophoneUsageDescription: \S.+\n/);
+  assert.doesNotMatch(file('electron-builder.yml'), /NSCameraUsageDescription/);
+  assert.match(file('build/entitlements.mac.plist'), /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/);
 });
 
 // ---- The window's security settings ----

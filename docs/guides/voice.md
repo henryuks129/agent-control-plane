@@ -104,7 +104,7 @@ Set these in the environment or in `.env`, then restart acp.
 | acp says | Do this |
 |---|---|
 | Voice needs a secure page | Browsers allow the microphone only on `https` and on `localhost`. Open acp at `http://localhost:4317` on the computer it runs on, or put it behind `https` |
-| The microphone is blocked | Allow it for the page in the browser. On a Mac, also allow the browser under System Settings → Privacy & Security → Microphone |
+| The microphone is blocked | Allow it for the page in the browser. On a Mac, also allow the browser, or acp's desktop app, under System Settings → Privacy & Security → Microphone |
 | No microphone was found | Connect one, then try again |
 | acp did not hear anything | Check that the right microphone is chosen and not muted |
 | acp heard you, but got no words back | Click Try again; acp still has the recording. If it keeps happening, talk closer to the microphone, or use a larger model |
