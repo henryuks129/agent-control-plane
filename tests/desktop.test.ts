@@ -15,6 +15,7 @@ import { rememberProject } from '../desktop/src/core/recent.js';
 import { secureWebPreferences, windowOptions } from '../desktop/src/core/window.js';
 import { stageAcp } from '../desktop/src/core/stage.js';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -523,6 +524,44 @@ test('the installers carry acp’s own icon, at the sizes each system needs', ()
   assert.equal(icns.toString('latin1', 0, 4), 'icns');
   assert.equal(icns.readUInt32BE(4), icns.length, 'the whole file is there');
   assert.ok(icns.includes('ic10'), 'holds the 1024-pixel size');
+});
+
+/** The colour at (x, y) of an 8-bit RGBA PNG with no interlace, as [r, g, b, a]. */
+function pngPixel(png: Buffer, x: number, y: number): number[] {
+  const width = png.readUInt32BE(16);
+  assert.deepEqual([png[24], png[25], png[28]], [8, 6, 0], 'an 8-bit RGBA PNG without interlace');
+  const chunks: Buffer[] = [];
+  for (let at = 8; at < png.length;) {
+    const length = png.readUInt32BE(at);
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') chunks.push(png.subarray(at + 8, at + 8 + length));
+    at += 12 + length;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(chunks));
+  const stride = width * 4;
+  const rows: Buffer[] = [];
+  for (let row = 0; row <= y; row++) {
+    const filter = raw[row * (stride + 1)];
+    const line = Buffer.from(raw.subarray(row * (stride + 1) + 1, (row + 1) * (stride + 1)));
+    const up = rows[row - 1];
+    for (let i = 0; i < stride; i++) {
+      const a = i >= 4 ? line[i - 4] : 0, b = up ? up[i] : 0, c = up && i >= 4 ? up[i - 4] : 0;
+      const paeth = () => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
+      line[i] = (line[i] + [0, a, b, (a + b) >> 1, paeth()][filter]) & 255;
+    }
+    rows.push(line);
+  }
+  return [...rows[y].subarray(x * 4, x * 4 + 4)];
+}
+
+// The chosen mark is the letter a as a chat bubble: its middle is the a's
+// hole, in the tile's colour, ringed by the mark's green.
+test('the icon is the chosen mark: the bowl of the a, with its hole in the middle', () => {
+  const png = fs.readFileSync(path.join(process.cwd(), 'desktop', 'build', 'icon.png'));
+  const green = (p: number[]) => p[1] > 180 && p[1] > p[0] + 20;
+  assert.equal(green(pngPixel(png, 512, 512)), false, 'the hole');
+  assert.equal(green(pngPixel(png, 512, 300)), true, 'the bowl above it');
+  assert.equal(green(pngPixel(png, 700, 700)), true, 'the bubble\u2019s square corner');
+  assert.equal(green(pngPixel(png, 330, 700)), false, 'beside the round side, the tile');
 });
 
 // Windows takes the icon from acp.exe's own resources, and an AppImage run
