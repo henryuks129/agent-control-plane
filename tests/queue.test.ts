@@ -15,6 +15,7 @@ import { runSessionsCommand } from '../src/sessions/cli.js';
 import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendOrQueue, startQueued, watchQueues } from '../src/sessions/queue.js';
 import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
+import { SessionQueue } from '../src/sessions/queue-store.js';
 import { runTurn } from '../src/sessions/worker.js';
 import { newerQueue, savedDraft } from '../src/app/queue-view.js';
 
@@ -1035,4 +1036,29 @@ test('a saved edit closes only the draft it was given', () => {
   assert.deepEqual(savedDraft({ ...sent, text: 'Mine and more' }, sent, queue), { id: 'q-1', revision: 2, text: 'Mine and more' }, 'typed while saving: kept, on top of what was saved');
   const other = { id: 'q-2', revision: 1, text: 'Other' };
   assert.equal(savedDraft(other, sent, queue), other);
+});
+
+test('a turn that another acp opens just after the queue is held is not stopped', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  const file = path.join(p.where.dataDir, 'acp.sqlite');
+  const pause = SessionQueue.prototype.pause;
+  // Between the two reads in stopSession, another acp ends turn 1 and opens turn 2.
+  SessionQueue.prototype.pause = function (this: SessionQueue, ...args: Parameters<typeof pause>) {
+    pause.apply(this, args);
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE session_turns SET ended_at='x', outcome='done' WHERE session_id=? AND n=1").run(id);
+    db.prepare("INSERT INTO session_turns(session_id, n, request, started_at) VALUES(?, 2, 'other', 'x')").run(id);
+    db.close();
+  } as typeof pause;
+  let stopped = 0;
+  try {
+    await assert.rejects(stopSession(p.where, id, { ...p.deps, stopProcess: () => { stopped++; } }, { turn: 1 }), /turn 2, not turn 1, so nothing was stopped/);
+  } finally { SessionQueue.prototype.pause = pause; }
+  assert.equal(stopped, 0, 'no program was stopped');
+  const db = new DatabaseSync(file);
+  const row = db.prepare('SELECT stopping FROM sessions WHERE id=?').get(id) as { stopping: unknown };
+  db.close();
+  assert.ok(!row.stopping, 'the newer turn is not marked to stop');
 });
