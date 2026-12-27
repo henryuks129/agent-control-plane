@@ -270,6 +270,74 @@ test('a stop that finds nothing to stop leaves the reason the queue is paused as
 
 // ---- Restart, and nothing lost or sent twice ----
 
+test('once the server is stopping, its watch starts nothing, not even in a look already under way', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  await runTurn(p.where, id, { run: p.run });
+  assert.equal(p.started.length, 1);
+  // A look already under way when the stop comes ends before starting anything.
+  await startQueued(p.where, p.deps, () => true);
+  assert.equal(p.started.length, 1);
+  assert.deepEqual(await p.texts(id), ['Second']);
+  // A watch stopped before its next look never takes one.
+  const stop = watchQueues(p.where, p.deps, 5);
+  stop();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(p.started.length, 1);
+  assert.deepEqual(await p.texts(id), ['Second']);
+});
+
+test('a watch stopped while its look is starting a message starts no other after it', async () => {
+  const p = setup();
+  const one = await p.start('One');
+  const two = await p.start('Two');
+  await send(p, one.id, 'One more');
+  await send(p, two.id, 'Two more');
+  await runTurn(p.where, one.id, { run: p.run });
+  await runTurn(p.where, two.id, { run: p.run });
+  let stop: () => void = () => {};
+  const startWorker = p.deps.startWorker;
+  // The first start stops the watch, as the server's close would mid-look.
+  const deps: SessionDeps = { ...p.deps, startWorker: (...args) => { stop(); return startWorker(...args); } };
+  stop = watchQueues(p.where, deps, 5);
+  for (const until = Date.now() + 10_000; p.started.length < 3 && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  stop();
+  assert.equal(p.started.length, 3, 'two first turns, then one queued message and no more');
+});
+
+test('a watch stopped while a message it took is still being prepared starts no turn for it', async () => {
+  const p = setup({ claude: true });
+  const { id } = await p.start();
+  await send(p, id, 'For Claude', { agent: 'claude' });
+  await runTurn(p.where, id, { run: p.run });
+  let stop: () => void = () => {};
+  let checked = false;
+  // Moving to another agent first checks it is ready: a real wait, during which the server is asked to close.
+  const deps: SessionDeps = { ...p.deps, run: async (binary, args, opts) => { if (binary === 'claude' && args[0] === '--version') { checked = true; stop(); } return p.run(binary, args, opts); } };
+  stop = watchQueues(p.where, deps, 5);
+  for (const until = Date.now() + 10_000; !checked && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(checked, 'the watch took the message');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  stop();
+  assert.equal(p.started.length, 1, 'no worker for the message');
+  assert.deepEqual(await p.requests(id), ['First']);
+  assert.deepEqual(await p.texts(id), ['For Claude'], 'the message still waits');
+});
+
+test('a server that starts stopping while an admitted turn is prepared takes the turn back and starts no worker', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await runTurn(p.where, id, { run: p.run });
+  let halted = false;
+  // The check before admission passes; the stop comes while the turn is prepared.
+  const sent = sendFollowUp(p.where, id, 'Next', p.deps, { halted: () => halted, prepare: async () => { halted = true; } });
+  await assert.rejects(sent, /shut down before this message started/);
+  assert.equal(p.started.length, 1, 'no worker for the taken-back turn');
+  assert.deepEqual(await p.requests(id), ['First'], 'the admitted turn was taken back');
+});
+
 test('after a restart the queue is still there, paused, until Resume', async () => {
   const p = setup();
   const { id } = await p.start();
@@ -927,7 +995,12 @@ test('a queued turn that ran whole while an approval was being prepared refuses 
     assert.equal(decided.status, 409);
     assert.match(decided.body.error, /Review its new changes/);
     assert.equal(fs.readFileSync(path.join(p.root, 'README.md'), 'utf8'), 'hello\n', 'nothing was written');
-    assert.equal((await call<Review>(`/threads/${thread.id}/review`)).body.decision, null);
+    const again = await call<Review>(`/threads/${thread.id}/review`);
+    assert.equal(again.body.decision, null);
+    // The refusal let go of the project's approval lock: the new changes can be approved at once.
+    const approved = await call(`/threads/${thread.id}/decision`, { verdict: 'approved', revision: again.body.changes.revision });
+    assert.equal(approved.status, 200);
+    assert.equal(fs.readFileSync(path.join(p.root, 'README.md'), 'utf8'), 'hello\nlater\n');
   });
 });
 

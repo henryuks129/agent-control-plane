@@ -89,6 +89,8 @@ export interface FollowUpOptions {
   prepare?: (session: Session, stopped: () => boolean) => Promise<void>;
   /** The waiting message this turn is for. If the turn cannot start, the message goes back to the queue. */
   queued?: QueuedRef;
+  /** True once whatever sent this has stopped (a server shutting down): no turn is admitted, and one admitted is taken back before its worker starts. */
+  halted?: () => boolean;
 }
 
 export const DEFAULT_SESSION_LIMIT = 3;
@@ -288,7 +290,6 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   });
   await checkReady(agent, deps.run);
 
-
   // Time first, so ids sort by age; the random part keeps two started in the
   // same millisecond apart.
   const id = `s-${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
@@ -332,6 +333,7 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   const moving = switchTo && switchTo.id !== current.agent ? switchTo : undefined;
   if (moving) await checkReady(moving, deps.run);
 
+  if (options.halted?.()) throw new NotNow('acp is shutting down; the message waits for the next start');
   const { before, opened } = withStore(where, store => {
     reconcile(store, deps);
     const session = find(store, project, ref);
@@ -349,6 +351,8 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     // A stop asked for while the turn is prepared (waiting for a lock, say) is
     // checked before anything is written, not only before the worker starts.
     await prepare(opened, () => withStore(where, store => store.get(opened.id)?.stopping === opened.turns));
+    // Stopped while it was prepared: taken back below, and a queued message goes back to wait.
+    if (options.halted?.()) throw new NotNow('acp shut down before this message started. It is paused: resume the thread to send it');
   } catch (error) {
     // Only while this turn still owns the session; a stop or a later turn is left as it is.
     try {
@@ -363,8 +367,13 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     return withStore(handoff(where), store => {
       if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
       if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
-      const pid = deps.startWorker(opened.id, opened.turns, opened.launch);
-      if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
+      let pid: number | undefined;
+      try { pid = deps.startWorker(opened.id, opened.turns, opened.launch); }
+      catch (error) {
+        store.needsYou(opened.id, `ACP could not start its background worker: ${error instanceof Error ? error.message : String(error)}`, opened.turns);
+        return store.get(opened.id)!;
+      }
+      if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker', opened.turns); return store.get(opened.id)!; }
       if (!store.claimTurn(opened.id, opened.turns, pid)) {
         deps.stopProcess(pid);
         throw stopped();

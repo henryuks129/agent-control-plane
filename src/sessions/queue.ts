@@ -25,13 +25,14 @@ export interface Message {
 }
 
 /** Sends a message now, with what + added to it. */
-export async function sendMessage(where: Where, ref: string, message: Message, deps: SessionDeps, queued?: QueuedRef): Promise<Session> {
+export async function sendMessage(where: Where, ref: string, message: Message, deps: SessionDeps, queued?: QueuedRef, halted?: () => boolean): Promise<Session> {
   const words = message.text.trim();
   const context = resolveContext(await projectOf(where.root), where.dataDir, message.context);
   return sendFollowUp(where, ref, context && words ? `${words}${contextBlock(context)}` : words, deps, {
     agent: message.agent,
     model: message.model,
     queued,
+    halted,
     // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
     // Without context, sendFollowUp itself withdraws an earlier turn's chosen skills.
     prepare: context ? async (session, stopped) => {
@@ -135,9 +136,11 @@ const isLocked = (error: unknown) => (error as { errcode?: number }).errcode ===
  * until the limit is reached. Each thread starts at most one: its next one
  * waits for that turn. Safe to call at any time and from several processes.
  */
-export async function startQueued(where: Where, deps: SessionDeps): Promise<void> {
+export async function startQueued(where: Where, deps: SessionDeps, stopping: () => boolean = () => false): Promise<void> {
   const tries = new Map<string, number>();
   for (;;) {
+    // A server that is stopping starts nothing more; what waits is paused at the next start (reconcile).
+    if (stopping()) return;
     const next = withStore(where, store => {
       reconcile(store, deps);
       const session = store.startable().find(candidate => (tries.get(candidate.id) ?? 0) < MAX_TRIES);
@@ -149,7 +152,7 @@ export async function startQueued(where: Where, deps: SessionDeps): Promise<void
     const tried = (tries.get(session.id) ?? 0) + 1;
     tries.set(session.id, MAX_TRIES);
     try {
-      await sendMessage({ ...where, root: session.project }, session.id, message, deps, { id: message.id, revision: message.revision });
+      await sendMessage({ ...where, root: session.project }, session.id, message, deps, { id: message.id, revision: message.revision }, stopping);
     } catch (error) {
       if (error instanceof NoRoom) return;
       // Edited or moved while it was being started: look at the queue again.
@@ -172,11 +175,12 @@ export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000): ()
   const used = () => fs.existsSync(path.join(where.dataDir, 'acp.sqlite'));
   if (used()) try { withStore(where, store => reconcile(store, deps)); } catch { /* Tried again at the next look. */ }
   let busy = false;
+  let stopped = false;
   const timer = setInterval(() => {
-    if (busy || !used()) return;
+    if (busy || stopped || !used()) return;
     busy = true;
-    startQueued(where, deps).catch(() => { /* Tried again at the next look. */ }).finally(() => { busy = false; });
+    startQueued(where, deps, () => stopped).catch(() => { /* Tried again at the next look. */ }).finally(() => { busy = false; });
   }, everyMs);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => { stopped = true; clearInterval(timer); };
 }

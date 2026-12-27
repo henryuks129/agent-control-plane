@@ -6,5 +6,7 @@ test('the standard source build produces the UI served by acp start',()=>{
  const pkg=JSON.parse(fs.readFileSync(new URL('../../package.json',import.meta.url),'utf8'));
  assert.match(pkg.scripts.build,/npm run web:build/);
  const docker=fs.readFileSync(new URL('../../Dockerfile',import.meta.url),'utf8');
- assert.ok(docker.indexOf('COPY web ./web')<docker.indexOf('RUN npm run build'),'the production build must have web sources before compiling');
+ const copy=docker.indexOf('COPY web ./web');
+ const build=docker.indexOf('RUN npm run build');
+ assert.ok(copy >= 0 && build >= 0 && copy < build,'the production build must have web sources before compiling');
 });
