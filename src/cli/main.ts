@@ -4,7 +4,7 @@ import { loadSettings } from './config.js';
 import { protectAcpFolders } from './protect.js';
 import { runMemoryCommand } from '../memory/cli.js';
 import { runDesignCommand } from '../design/cli.js';
-import { runImportCommand } from '../skills/cli.js';
+import { runImportCommand } from '../import/cli.js';
 import { serve } from '../mcp/server.js';
 import { runRunsCommand } from '../providers/runs-cli.js';
 import { runAgentsCommand } from '../providers/cli.js';

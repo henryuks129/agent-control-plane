@@ -56,13 +56,13 @@ import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, showSession, s
 import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { eventsFile, readEvents, type SessionEvent } from '../sessions/worker.js';
-import { slashEntries } from '../skills/menu.js';
+import { slashEntries } from '../import/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
 import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
-import { loadAllMcp, loadRecord } from '../skills/import.js';
+import { loadAllMcp, loadRecord } from '../import/import.js';
 import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,

@@ -11,7 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { replaceFile } from '../skills/files.js';
+import { replaceFile } from '../import/files.js';
 import { parseRule, type Rule } from './rules.js';
 
 export interface ProjectMemory {
