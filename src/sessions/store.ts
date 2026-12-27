@@ -128,6 +128,8 @@ export class SessionStore {
     if (!sessionColumns.includes('stopping')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'));
     if (!sessionColumns.includes('launcher')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN launcher INTEGER'));
     if (!sessionColumns.includes('launch')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN launch TEXT'));
+    // The OpenCode conversation known to work in the session's worktree (see toSession).
+    if (!sessionColumns.includes('placed_session_id')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN placed_session_id TEXT'));
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
     // Ownership is kept apart from status: an older worker can clear the old
@@ -427,7 +429,7 @@ export class SessionStore {
   }
 
   setAgentSessionId(id: string, agentSessionId: string) {
-    this.db.prepare('UPDATE sessions SET agent_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, new Date().toISOString(), id);
+    this.db.prepare('UPDATE sessions SET agent_session_id=?,placed_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, agentSessionId, new Date().toISOString(), id);
   }
 
   /** Records that turn `n` is being stopped, so whoever ends it ends it as stopped. */
@@ -553,7 +555,10 @@ function toSession(row: any): Session {
     worktree: row.worktree,
     branch: row.branch,
     base: row.base,
-    agentSessionId: row.agent_session_id ?? undefined,
+    // OpenCode keeps the folder a conversation began in, whatever later turns
+    // are given. An older ACP began them in the project itself, so only one
+    // recorded as begun in the worktree is resumed; the rest start again.
+    agentSessionId: row.agent === 'opencode' && row.placed_session_id !== row.agent_session_id ? undefined : row.agent_session_id ?? undefined,
     status: row.status,
     reason: row.reason ?? undefined,
     pid: row.pid ?? undefined,
