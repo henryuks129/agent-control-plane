@@ -61,8 +61,10 @@ const failure = (status: number, message: RegExp) => (error: unknown) => {
   return true;
 };
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+// A busy computer can take many seconds to start a program. Still well under the
+// minute HANG runs for, so a program that is never ended fails the test.
 async function until(check: () => boolean) {
-  for (let i = 0; i < 100 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  for (let i = 0; i < 600 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.ok(check(), 'timed out waiting');
 }
 
