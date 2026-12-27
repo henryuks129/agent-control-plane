@@ -52,6 +52,17 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
 
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {
+    // Every answer names the desktop launch, so the app can refuse a page
+    // from another program that took the port after this server exited.
+    if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
+    // No connection is kept open for the desktop app. A request cut off when the server dies
+    // is resent by the browser on a new connection, with its token and past the app's checks,
+    // to whatever listens on the port by then; only a reused connection is resent.
+    // Left open: a request that passed the app's checks in the moments before it heard of the
+    // exit. Its token opens nothing, because the app makes a new one for every server start
+    // (first open, switch, Try Again) and this server keeps it in memory only. Its body, a
+    // prompt say, can still reach the newcomer.
+    if (env.ACP_DESKTOP_INSTANCE) response.setHeader('Connection', 'close');
     try {
       const wrongHost=hostRefusal(request.headers.host,allowedHosts);
       if (wrongHost) return json(response,403,{error:wrongHost});
@@ -62,10 +73,7 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       if (await appApi(request, response, url)) return;
       if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
       if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: settings.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:settings.dataDir})); }
-      if (url.pathname === '/healthz') {
-        if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
-        return json(response, 200, { status: 'ok' });
-      }
+      if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
       if (serveWeb(request, response, url)) return;
       return json(response, 404, { error: 'Not found' });
     } catch (error) {
@@ -77,7 +85,11 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
     // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
     startedAt = Date.now();
     const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };
-    server.on('close', watchQueues(where, sessionDeps(where)));
+    const stopWatching = watchQueues(where, sessionDeps(where));
+    // Stopped when the close is asked for, not when it ends: an open event stream
+    // keeps the server up, and nothing queued may start while it shuts down.
+    const close = server.close.bind(server);
+    server.close = (done?: (error?: Error) => void) => { stopWatching(); return close(done); };
   });
   return server;
 }
