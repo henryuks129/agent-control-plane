@@ -510,3 +510,17 @@ test('without a window, Windows and Linux quit after startup; macOS keeps its me
   assert.equal(quitWithoutWindow('darwin', false), false);
   assert.equal(quitWithoutWindow('linux', true), false);
 });
+
+// ---- The app's icon ----
+
+// Without these files electron-builder ships Electron's own icon.
+test('the installers carry acp’s own icon, at the sizes each system needs', () => {
+  const icon = (name: string) => fs.readFileSync(path.join(process.cwd(), 'desktop', 'build', name));
+  const png = icon('icon.png');
+  assert.equal(png.toString('latin1', 1, 4), 'PNG');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1024, 1024]);
+  const icns = icon('icon.icns');
+  assert.equal(icns.toString('latin1', 0, 4), 'icns');
+  assert.equal(icns.readUInt32BE(4), icns.length, 'the whole file is there');
+  assert.ok(icns.includes('ic10'), 'holds the 1024-pixel size');
+});

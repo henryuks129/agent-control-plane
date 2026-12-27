@@ -58,6 +58,8 @@ for (const folder of apps) {
   problems.push(...exposureProblems(files));
   // The archive check needs the archive's hash in the app; on macOS it is in Info.plist.
   if (where.plist && !fs.readFileSync(where.plist, 'utf8').includes('ElectronAsarIntegrity')) problems.push('Info.plist has no ElectronAsarIntegrity: the archive would not be checked');
+  // Electron's own icon is what a build without desktop/build/icon.icns gets.
+  if (where.plist && fs.readFileSync(where.plist, 'utf8').includes('electron.icns')) problems.push('Info.plist names electron.icns: the app would show Electron\'s icon, not acp\'s');
   if (problems.length) {
     failed = true;
     console.error(`Release check failed for ${folder}:`);
