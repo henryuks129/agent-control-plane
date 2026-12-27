@@ -146,20 +146,20 @@ const SPECIFIC_SECRETS: Array<[string, RegExp]> = [
 // A name that holds a secret: the word itself, or a longer name ending in it
 // (OPENAI_API_KEY, AWS_SECRET_ACCESS_KEY, openaiApiKey, "password"). The name
 // must end there, so `tokenizer`, `max_tokens` and `passwordHash` are code.
-const SECRET_WORD = String.raw`(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|pwd)`;
+const SECRET_WORD = String.raw`(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd)`;
 // A name may follow `$`, as in PHP, PowerShell and Perl (`$password = ...`).
-const ASSIGNED_NAME = String.raw`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,64}?${SECRET_WORD}(?![A-Za-z0-9])["']?\s*(?::=|=>|[:=])\s*`;
+const ASSIGNED_NAME = String.raw`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,64}?${SECRET_WORD}(?![A-Za-z0-9])\\?["']?\s*(?::=|=>|[:=])\s*`;
 // A bare value: a long run of the characters keys are made of, as the check
-// has always matched. Only a call or an index after it (`fetchToken(user)`)
-// shows it is code.
-const BARE_VALUE = String.raw`[A-Za-z0-9_\-/+][A-Za-z0-9_\-/+=]{15,}(?![A-Za-z0-9_\-/+=(\[])`;
+// has always matched, with any dotted parts after it (a.b.c tokens), so it
+// is removed whole.
+const BARE_VALUE = String.raw`[A-Za-z0-9_\-/+][A-Za-z0-9_\-/+=]{15,}(?:\.[A-Za-z0-9_\-/+=]+)*(?![A-Za-z0-9_\-/+=])`;
 // A quoted value runs to its own closing quote, spaces and the other quote
 // included, so a password is judged, and removed, whole.
 // Backticks count as quotes, and a quote with a backslash before it does not
 // end the value.
 const QUOTED_VALUE = String.raw`(?<quote>["'${'`'}])(?<quoted>(?:\\.|(?!\k<quote>)[^\r\n\\]){8,}?)\k<quote>`;
 // A quote with no end (a log or chat line cut off) is read as a bare value.
-const ASSIGNED = new RegExp(String.raw`(?<name>${ASSIGNED_NAME})(?:${QUOTED_VALUE}|(?<open>["'${'`'}]?)(?<bare>${BARE_VALUE}))`, 'gi');
+const ASSIGNED = new RegExp(String.raw`(?<name>${ASSIGNED_NAME})(?:${QUOTED_VALUE}|(?<open>\\?["'${'`'}]?)(?<bare>${BARE_VALUE}))`, 'gi');
 
 // Only recognisable placeholder forms are let through, never a value that
 // merely contains such a word: a real key can hold "sample" or "your".
@@ -203,6 +203,10 @@ function assignedSecrets(text: string): Array<{ index: number; name: string; val
     const value = quoted ?? bare;
     // The opening quote of a value that never closes stays with the name.
     const name = match.groups!.name + (open ?? '');
+    // A plain name followed by ( or [ is code (`fetchTokenFromServer(user)`);
+    // a value that looks like a key stays a key whatever follows it.
+    const next = text[match.index + whole.length];
+    if (bare !== undefined && (next === '(' || next === '[') && /^[A-Za-z_]+$/.test(bare)) continue;
     if (looksSecret(value, quote !== undefined)) found.push({ index: match.index, name, value: quote ? `${quote}${value}${quote}` : value, whole });
   }
   return found;

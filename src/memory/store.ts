@@ -64,13 +64,26 @@ export function readMemoryFile(file: string): MemoryFileRead {
   try { return { state: 'text', text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }; } catch { return { state: 'not-utf8' }; }
 }
 
-/** Whether `file`, with every link on its way resolved, is inside `root`. */
-function insideProject(root: string, file: string): boolean {
-  try {
-    const relative = path.relative(fs.realpathSync(root), fs.realpathSync(file));
-    // Only a whole ".." part leads out: "..notes.md" is a file in the project.
-    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-  } catch { return true; /* not there: nothing to read */ }
+/**
+ * Whether `relative` inside `root` is reached without passing a link. A
+ * memory file, or a folder on the way to it, that is a link could point at
+ * any file on the computer, or at a private, ignored file inside the
+ * project; its text would then reach an agent's prompt. The project's own
+ * folder may be reached through a link: only the steps below it count.
+ */
+export function isOwnPath(root: string, relative: string): boolean {
+  let current: string;
+  try { current = fs.realpathSync(root); } catch { return true; /* no project folder: nothing to read */ }
+  for (const part of relative.split(/[\\/]/).filter(Boolean)) {
+    current = path.join(current, part);
+    try { if (fs.lstatSync(current).isSymbolicLink()) return false; } catch { return true; /* not there yet, and nothing above it was a link */ }
+  }
+  return true;
+}
+
+/** Throws unless `relative` is reached without a link, so nothing is written where a link points. */
+export function requireOwnPath(root: string, relative: string): void {
+  if (!isOwnPath(root, relative)) throw new Error(`${relative} is, or is inside, a link, so ACP will not write there. Replace the link with a folder or file.`);
 }
 
 /**
@@ -129,22 +142,21 @@ export function initProjectMemory(root: string): string[] {
  * before every write to the folder.
  */
 export function keepLocalOutOfGit(root: string): void {
+  requireOwnPath(root, '.acp/local/.gitignore');
   const file = path.join(root, '.acp', 'local', '.gitignore');
-  if (fs.existsSync(file) || isLink(file)) return;
+  if (fs.existsSync(file)) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try { fs.writeFileSync(file, '*\n', { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 
 /** Reads the project and rule layers. A project without `.acp/` is simply empty. */
 export function loadProjectMemory(root: string): ProjectMemory {
-  // A memory file, or a folder above it, can be a link to anywhere on the
-  // computer; its text would then reach the agent's prompt. Only files inside
-  // the project are read.
+  // A memory file that is a link, or sits in a linked folder, is left out and
+  // named instead (see isOwnPath).
   const refused: string[] = [];
   const read = (relative: string) => {
-    const file = path.join(root, relative);
-    if (!insideProject(root, file)) { refused.push(relative); return null; }
-    return readText(file);
+    if (!isOwnPath(root, relative)) { refused.push(relative); return null; }
+    return readText(path.join(root, relative));
   };
   const knowledge = (read('.acp/knowledge.md') ?? '').trim();
 

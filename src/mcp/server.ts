@@ -19,7 +19,7 @@ import readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { proposeRule, readCheckpoint, writeCheckpoint } from '../memory/local.js';
 import { renderBundle, resolveMemory } from '../memory/resolve.js';
-import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
+import { isOwnPath, loadProjectMemory, loadUserMemory } from '../memory/store.js';
 
 export interface McpContext {
   /** The project the agent is working in. */
@@ -50,7 +50,8 @@ function required(args: Record<string, unknown>, name: string): string {
 /** Each searchable memory file with the name an agent can open it by. */
 function memoryFiles(ctx: McpContext): Array<{ label: string; text: string }> {
   const files: Array<{ label: string; text: string }> = [];
-  const add = (label: string, file: string) => { if (fs.existsSync(file)) files.push({ label, text: fs.readFileSync(file, 'utf8') }); };
+  // The same rule as memory_get: a memory file reached through a link is not read.
+  const add = (label: string, file: string) => { if (isOwnPath(ctx.root, label) && fs.existsSync(file)) files.push({ label, text: fs.readFileSync(file, 'utf8') }); };
   add('.acp/knowledge.md', path.join(ctx.root, '.acp', 'knowledge.md'));
   const rules = path.join(ctx.root, '.acp', 'rules');
   if (fs.existsSync(rules)) for (const file of fs.readdirSync(rules).filter(name => name.endsWith('.md')).sort()) add(`.acp/rules/${file}`, path.join(rules, file));

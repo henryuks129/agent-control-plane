@@ -7,7 +7,8 @@ import path from 'node:path';
 import { findSecrets, redactSecrets, syncProject } from '../src/memory/agents-file.js';
 import { initProjectMemory, loadProjectMemory } from '../src/memory/store.js';
 import { renderBundle, resolveMemory } from '../src/memory/resolve.js';
-import { writeCheckpoint } from '../src/memory/local.js';
+import { readCheckpoint, writeCheckpoint } from '../src/memory/local.js';
+import { handleMessage } from '../src/mcp/server.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 // Every value below is made up. Each is put together at run time, so no
@@ -189,22 +190,32 @@ test('a .acp folder that links outside the project is not read', () => {
   assert.equal(memory.rules.length, 0);
 });
 
-test('a rule, or the rules folder, that links outside the project is not read; one inside it is', () => {
+test('a rule, or the rules folder, that is a link is not read, even to a file inside the project', () => {
   const root = tempProject();
   const elsewhere = tempProject();
   write(elsewhere, 'secret.md', '---\npaths: [src/**]\n---\nPrivate rule.');
   write(root, 'docs/shared-rule.md', '---\npaths: [docs/**]\n---\nShared rule.');
-  fs.mkdirSync(path.join(root, '.acp', 'rules'), { recursive: true });
+  write(root, '.acp/rules/own.md', '---\npaths: [src/**]\n---\nOwn rule.');
   fs.symlinkSync(path.join(elsewhere, 'secret.md'), path.join(root, '.acp', 'rules', 'outside.md'));
   fs.symlinkSync(path.join(root, 'docs', 'shared-rule.md'), path.join(root, '.acp', 'rules', 'inside.md'));
   const memory = loadProjectMemory(root);
-  assert.deepEqual(memory.rules.map(rule => rule.name), ['inside']);
-  assert.deepEqual(memory.refused, ['.acp/rules/outside.md']);
+  assert.deepEqual(memory.rules.map(rule => rule.name), ['own']);
+  assert.deepEqual(memory.refused, ['.acp/rules/inside.md', '.acp/rules/outside.md']);
 
   const other = tempProject();
   fs.mkdirSync(path.join(other, '.acp'));
   fs.symlinkSync(elsewhere, path.join(other, '.acp', 'rules'));
   assert.equal(loadProjectMemory(other).rules.length, 0);
+});
+
+test('a knowledge file linked to an ignored file inside the project is not read', () => {
+  const root = tempProject();
+  write(root, 'private-settings', 'Private settings.\n');
+  fs.mkdirSync(path.join(root, '.acp'));
+  fs.symlinkSync(path.join('..', 'private-settings'), path.join(root, '.acp', 'knowledge.md'));
+  const memory = loadProjectMemory(root);
+  assert.equal(memory.knowledge, '');
+  assert.deepEqual(memory.refused, ['.acp/knowledge.md']);
 });
 
 test('a project reached through a linked parent folder still reads its own memory', () => {
@@ -306,16 +317,14 @@ test('sync keeps a byte order mark at the start of AGENTS.md and CLAUDE.md', () 
 
 // ---- Review: links and the ignore rule ----
 
-test('a link to a file inside the project whose name starts with two dots is read', () => {
+test('a file whose name starts with two dots is inside the project, not above it', () => {
   const root = tempProject();
-  write(root, '..notes.md', 'Notes kept at the top.\n');
-  write(root, '..rule.md', '---\npaths: [src/**]\n---\nA rule kept at the top.');
-  fs.mkdirSync(path.join(root, '.acp', 'rules'), { recursive: true });
-  fs.symlinkSync(path.join('..', '..notes.md'), path.join(root, '.acp', 'knowledge.md'));
-  fs.symlinkSync(path.join('..', '..', '..rule.md'), path.join(root, '.acp', 'rules', 'top.md'));
+  write(root, '.acp/..notes.md', 'x');
+  write(root, '.acp/knowledge.md', 'Notes kept here.\n');
+  write(root, '.acp/rules/..rule.md', '---\npaths: [src/**]\n---\nA rule.');
   const memory = loadProjectMemory(root);
-  assert.equal(memory.knowledge, 'Notes kept at the top.');
-  assert.deepEqual(memory.rules.map(rule => rule.name), ['top']);
+  assert.equal(memory.knowledge, 'Notes kept here.');
+  assert.deepEqual(memory.rules.map(rule => rule.name), ['..rule']);
   assert.equal(memory.refused, undefined);
 });
 
@@ -389,6 +398,12 @@ const CAUGHT: string[] = [
   `maps key ${FAKE.google}`,
   'ghp_' + 'Fake'.repeat(9),
   'sk-' + 'Fake0'.repeat(5),
+  `$api_key="${FAKE.v}"`,
+  // A value followed by a bracket is still a value when it looks like a key.
+  `password=${FAKE.v}(`,
+  `password=${FAKE.v}[`,
+  // JSON inside a string, as logs and chats quote it.
+  `{\\"api_key\\":\\"${FAKE.v}\\"}`,
   // A name after $ (PHP, PowerShell, Perl).
   `$password = '${FAKE.v}';`,
   `$password = "${FAKE.v}"`,
@@ -438,6 +453,7 @@ const CLEAN: string[] = [
   '"password": "your-password-here"',
   'const token = fetchTokenFromServer(user);',
   'passwordHash: "abc12345"',
+  '# PWD: /home/someone/projects/app',
   '"node_modules/js-tokens": { "version": "4.0.0", "integrity": "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==" }',
 ];
 
@@ -488,4 +504,38 @@ test('every assignment the earlier check caught is still caught', () => {
     }
   }
   assert.ok(checked > 500, `only ${checked} lines checked`);
+});
+
+
+test('a dotted value is removed whole, not only its first part', () => {
+  const text = `token=${FAKE.v}.${FAKE.v}.${FAKE.v}`;
+  assert.equal(redactSecrets(text).text, 'token=[secret removed]');
+});
+
+// ---- Review: every way agents read memory goes through the same check ----
+
+test('memory_search does not return memory files that are links', () => {
+  const root = tempProject();
+  const elsewhere = tempProject();
+  write(elsewhere, 'private.md', 'private words from elsewhere\n');
+  fs.mkdirSync(path.join(root, '.acp', 'rules'), { recursive: true });
+  fs.symlinkSync(path.join(elsewhere, 'private.md'), path.join(root, '.acp', 'knowledge.md'));
+  fs.symlinkSync(path.join(elsewhere, 'private.md'), path.join(root, '.acp', 'rules', 'x.md'));
+  const answer = handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_search', arguments: { query: 'private words' } } }, { root, dataDir: tempProject() });
+  assert.doesNotMatch(JSON.stringify(answer), /private words from elsewhere/);
+});
+
+test('a checkpoint is not written through a linked .acp/local, nor read through a linked file', () => {
+  const root = tempProject();
+  const elsewhere = tempProject();
+  fs.mkdirSync(path.join(root, '.acp'));
+  fs.symlinkSync(elsewhere, path.join(root, '.acp', 'local'));
+  assert.throws(() => writeCheckpoint(root, { task: 'task one', done: 'Halfway.', next: 'The rest.' }), /link/);
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+
+  const other = tempProject();
+  write(elsewhere, 'private.md', 'Private.\n');
+  fs.mkdirSync(path.join(other, '.acp', 'local', 'checkpoints'), { recursive: true });
+  fs.symlinkSync(path.join(elsewhere, 'private.md'), path.join(other, '.acp', 'local', 'checkpoints', 'task-two.md'));
+  assert.equal(readCheckpoint(other, 'task two'), null);
 });
