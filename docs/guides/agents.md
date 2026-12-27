@@ -239,6 +239,9 @@ stays in the thread. Press Resume, or:
 acp send fix-login --resume
 ```
 
+If an agent does not exit when its turn ends, the thread stays "working" and
+keeps its place in the limit on how many work at once. `acp stop` frees it.
+
 ### Answer an agent's question
 
 An agent that needs a decision from you asks, and its thread shows "Needs your
