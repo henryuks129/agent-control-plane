@@ -1431,4 +1431,30 @@ test('an OpenCode conversation an older ACP began is not resumed: it would go on
   const last = calls.at(-1)!;
   assert.ok(!last.args.includes('ses_older') && !last.args.includes('--session'));
   assert.match(last.input!, /Remember PELICAN[\s\S]*And now\?|And now\?[\s\S]*Remember PELICAN/, 'the new conversation gets the earlier request');
+  // The older conversation's edits went to the project, so nothing says they are here.
+  assert.doesNotMatch(last.input!, /already in this worktree/);
+  assert.match(last.input!, /not checked that their changes are in this worktree/);
 });
+
+for (const agent of [undefined, 'codex'] as const) {
+  test(`a follow-up that never started keeps an older OpenCode conversation on record${agent ? ', also when it was to move to another agent' : ''}`, async () => {
+    const project = tempProject();
+    const { run } = fakeAgents();
+    const { deps } = fakeDeps(run);
+    const session = await startSession(where(project), { agent: 'opencode', request: 'First', mode: 'edit' }, deps);
+    await runTurn({ dataDir: project.dataDir }, session.id, { run });
+    const recorded = () => {
+      const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+      try { return (db.prepare('SELECT agent_session_id AS id FROM sessions WHERE id=?').get(session.id) as { id: string | null }).id; } finally { db.close(); }
+    };
+    const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+    db.prepare('UPDATE sessions SET agent_session_id=? WHERE id=?').run('ses_older', session.id);
+    db.close();
+    await assert.rejects(sendFollowUp(where(project), session.id, 'And now?', deps, { agent, prepare: async () => { throw new Error('no skills'); } }), /no skills/);
+    const after = new SessionStore(project.dataDir).get(session.id)!;
+    assert.equal(after.turns, 1, 'the turn was taken back');
+    assert.equal(after.agent, 'opencode');
+    assert.equal(recorded(), 'ses_older');
+    assert.equal(after.agentSessionId, undefined, 'and it is still not resumed');
+  });
+}
