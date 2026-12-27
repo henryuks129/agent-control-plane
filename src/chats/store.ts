@@ -110,11 +110,32 @@ export class ChatStore {
 /** Unicode case folding close enough for search: composed form, then lower case. */
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
-function snippet(source: string, query: string): string {
-  // Cut from the same composed form the match was found in, so the offset points at the match.
+export function snippet(source: string, query: string): string {
+  // The match is found with the search's own fold, lower-casing the whole
+  // text, which reads context (a word-final Σ becomes ς). Lower case can be
+  // longer than the text (İ becomes two characters), so each folded position
+  // also remembers where in the text it came from, taken one character at a
+  // time: context changes which letter, not how many.
   const text = source.normalize('NFC');
-  const at = Math.max(0, fold(text).indexOf(fold(query)));
+  let perCharacter = '';
+  const from: number[] = [];
+  for (let i = 0; i < text.length;) {
+    const char = String.fromCodePoint(text.codePointAt(i)!);
+    const lower = char.toLowerCase();
+    for (let k = 0; k < lower.length; k++) from.push(i);
+    perCharacter += lower;
+    i += char.length;
+  }
+  const whole = fold(text);
+  const folded = whole.length === perCharacter.length ? whole : perCharacter;
+  const wanted = fold(query);
+  const found = wanted ? folded.indexOf(wanted) : -1;
+  const at = found < 0 ? 0 : from[found];
+  // Through the end of the character the match's last folded character came
+  // from, which may stand for more of the folded copy than the match uses.
+  const last = found < 0 ? 0 : from[found + Math.max(0, wanted.length - 1)];
+  const end = found < 0 ? 0 : last + String.fromCodePoint(text.codePointAt(last) ?? 32).length;
   const start = Math.max(0, at - 60);
-  const piece = text.slice(start, at + query.length + 60).replace(/\s+/g, ' ').trim();
-  return `${start > 0 ? '…' : ''}${piece}${at + query.length + 60 < text.length ? '…' : ''}`;
+  const piece = text.slice(start, end + 60).replace(/\s+/g, ' ').trim();
+  return `${start > 0 ? '…' : ''}${piece}${end + 60 < text.length ? '…' : ''}`;
 }

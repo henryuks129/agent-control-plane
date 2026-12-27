@@ -22,7 +22,9 @@
 //   POST /threads                      start one: NewThreadRequest
 //   GET  /threads/:id                  one thread with its turns and checkpoint
 //   GET  /threads/:id/events           server-sent events: RunEvent, then thread changes
-//   POST /threads/:id/messages         a follow-up: FollowUpRequest (may move to another agent or model)
+//   POST /threads/:id/messages         a follow-up: FollowUpRequest (may move to another agent or model; `queue` lets it wait)
+//   POST /threads/:id/queue/resume     start a paused queue again
+//   POST /threads/:id/queue/:message/edit | move | remove   change a message that still waits
 //   POST /threads/:id/stop             stop the agent
 //   GET  /threads/:id/changes          what the thread changed, from Git
 //   GET  /threads/:id/diff?revision=…  the whole diff of that revision, when the page's copy was cut
@@ -49,7 +51,9 @@ import { listAgents, type AgentStatus } from '../providers/detect.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
-import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
+import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { eventsFile, readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
@@ -58,12 +62,12 @@ import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js'
 import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
-import { loadMcp, loadRecord } from '../skills/import.js';
+import { loadAllMcp, loadRecord } from '../skills/import.js';
 import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
-  type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
+  type SentMessage, type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
 } from './contracts.js';
 import { markApplying, settleWriter, withDecisions } from './decisions.js';
@@ -291,6 +295,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         worktree: checkpoint.worktree, changed: checkpoint.changed, commits: checkpoint.commits, lastMessage: checkpoint.lastMessage, next: checkpoint.next, at: checkpoint.at,
       } : null,
       decision,
+      queue: readQueue(where, session.id),
     };
   }
 
@@ -361,7 +366,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       : overlap.length ? `You have your own edits in ${overlap.join(', ')}. Commit or put them aside first`
       : applies ? `It does not apply to your project: ${applies}`
       : null);
-    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, patch, fullDiff: snapshot.fullDiff, result: snapshot.result };
+    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, queued: readQueue(where, session.id).messages.length, patch, fullDiff: snapshot.fullDiff, result: snapshot.result };
   }
 
   const publicReview = ({ patch: _patch, fullDiff: _fullDiff, result: _result, ...rest }: Awaited<ReturnType<typeof review>>): Review => rest;
@@ -397,10 +402,15 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
             const { session } = await showSession(where, ref, deps);
             const latest=await readChanges(session.worktree,session.base,session.branch);
             const preimageProblem=await checkApplies(project,current.patch,latest.before);
-            if (session.status === 'working' || session.turns !== current.thread.turns || latest.changes.revision !== revision || preimageProblem) {
+            // A queued turn can also have run whole since the changes were read:
+            // the thread would close with its work left out.
+            if (session.status === 'working' || session.turns !== current.thread.turns) {
               withDecisions(where.dataDir, store => store.drop(id));
-              const moved = session.status === 'working' || session.turns !== current.thread.turns || latest.changes.revision !== revision;
-              throw new HttpError(409, moved || !preimageProblem ? 'The turn or reviewed input changed during approval. Review the latest changes again' : preimageProblem);
+              throw new HttpError(409, 'The agent has worked again since you reviewed this. Review its new changes when it finishes');
+            }
+            if (latest.changes.revision !== revision || preimageProblem) {
+              withDecisions(where.dataDir, store => store.drop(id));
+              throw new HttpError(409, latest.changes.revision !== revision || !preimageProblem ? 'The turn or reviewed input changed during approval. Review the latest changes again' : preimageProblem);
             }
             let failure: unknown;
             // Git is recorded before it can write, so a server killed meanwhile leaves the record to Git until it exits.
@@ -425,7 +435,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         }
       } else {
         decision = { verdict, revision, note, applied: [], at: new Date().toISOString() };
-        withDecisions(where.dataDir, store => store.save(id, decision));
+        // The same rule as approval: a follow-up admitted since the review wins, and the reject is refused.
+        if (!withDecisions(where.dataDir, store => store.rejectIfIdle(id, decision, current.thread.turns))) throw new HttpError(409, 'The agent has worked again since you reviewed this. Review its new changes when it finishes');
       }
       const rest = publicReview(current);
       return { ...rest, thread: { ...rest.thread, decided: verdict }, decision, evidence: { ...rest.evidence, blockedBy: `Already ${verdict}` } } satisfies Review;
@@ -485,7 +496,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         summary: skill.summary,
         source: skill.repository !== 'this project' ? 'built in' : record.skills[skill.name]?.from ?? 'this project',
       })),
-      mcp: Object.entries(loadMcp(root)).map(([name, server]) => ({ name, from: server.from, transport: server.transport })),
+      mcp: Object.entries(loadAllMcp(root)).map(([name, server]) => ({ name, from: server.from, transport: server.transport })),
     };
   }
 
@@ -502,7 +513,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   }
 
   function stream(request: http.IncomingMessage, response: http.ServerResponse, ref: string, after: number, first: ThreadSummary) {
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    // No connection header of its own: under the desktop app the server's Connection: close must stand (src/cli/ui.ts).
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
     let seq = after;
     const readNewEvents=createEventReader(eventsFile(where.dataDir,first.id));
     let waiting: SessionEvent[]=[];
@@ -543,8 +555,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       try {
         const session = (await showSession(where, ref, deps)).session;
         const thread = toSummary(session, withDecisions(where.dataDir, store => store.get(session.id)));
-        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}`;
-        if (key !== last && send({ type: 'thread', thread })) last = key;
+        const queue = readQueue(where, session.id);
+        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}|${JSON.stringify(queue)}`;
+        if (key !== last && send({ type: 'thread', thread, queue })) last = key;
       } catch { /* read again next time */ }
     };
     let busy = false;
@@ -562,7 +575,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     if (!url.pathname.startsWith(`${API_PREFIX}/`)) return false;
     const parts = url.pathname.slice(API_PREFIX.length + 1).split('/').filter(Boolean).map(decodeURIComponent);
-    const [area, ref, action] = parts;
+    const [area, ref, action, item, verb] = parts;
     try {
       if (request.method === 'GET') {
         if (area === 'overview' && !ref) return json(response, 200, await overview()), true;
@@ -652,22 +665,28 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           // A decided thread is closed: more work there could never be approved.
           // Taken in turn with approvals, so a follow-up and an approval are never both let in.
           // sendFollowUp refuses a closed thread whichever API it comes through.
-          const followUp = async () => {
-            const text = optionalString(input.text, 'text') ?? '';
-            const context = resolveContext(await projectRoot(), where.dataDir, input.context);
-            return sendFollowUp(where, ref, context && text.trim() ? `${text.trim()}${contextBlock(context)}` : text, deps, {
-              agent: optionalString(input.agent, 'agent'),
-              model: optionalString(input.model, 'model'),
-              // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
-              // Without context, sendFollowUp itself withdraws an earlier turn's chosen skills.
-              prepare: context ? async (session, stopped) => {
-                await prepareTurnContext(session.worktree, where.dataDir, session.id, session.turns, context, text.trim(), { agent: session.agent, stopped });
-              } : undefined,
-            });
-          };
-          const queued = approvals.then(followUp, followUp);
-          approvals = queued.catch(() => {});
-          return json(response, 200, toSummary(await queued)), true;
+          const message = { text: optionalString(input.text, 'text') ?? '', agent: optionalString(input.agent, 'agent'), model: optionalString(input.model, 'model'), context: input.context };
+          const followUp = async () => input.queue === true
+            ? sendOrQueue(where, ref, message, deps)
+            : { session: await sendMessage(where, ref, message, deps), queued: false };
+          const turn = approvals.then(followUp, followUp);
+          approvals = turn.catch(() => {});
+          const { session, queued } = await turn;
+          return json(response, 200, { ...toSummary(session), queued, queue: readQueue(where, session.id) } satisfies SentMessage), true;
+        }
+        if (area === 'threads' && ref && action === 'queue' && item) {
+          if (item === 'resume' && !verb) return json(response, 200, await resumeQueue(where, ref, deps)), true;
+          if (verb === 'remove') return json(response, 200, await removeQueued(where, ref, item)), true;
+          if (verb === 'move') {
+            const { direction } = input;
+            if (direction !== 'up' && direction !== 'down') throw new HttpError(400, 'direction must be "up" or "down"');
+            return json(response, 200, await moveQueued(where, ref, item, direction)), true;
+          }
+          if (verb === 'edit') {
+            if (!Number.isInteger(input.revision)) throw new HttpError(400, 'Name the revision you edited');
+            return json(response, 200, await editQueued(where, ref, item, { text: optionalString(input.text, 'text') ?? '', revision: input.revision as number })), true;
+          }
+          return false;
         }
         if (area === 'threads' && ref && action === 'stop') return json(response, 200, toSummary(await stopSession(where, ref, deps))), true;
         if (area === 'threads' && ref && action === 'decision') return json(response, 200, await decide(ref, input)), true;
@@ -676,7 +695,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       return false;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : statusFor(message), { error: message });
+      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : error instanceof NotNow ? 409 : statusFor(message), { error: message });
       return true;
     }
   };

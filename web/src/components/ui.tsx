@@ -1,8 +1,11 @@
+import openCodeLogo from '../marks/opencode-light.svg?inline';
+import codexLogo from '../marks/openai-mark.svg?inline';
+import claudeLogo from '../marks/claude-mark.svg?inline';
 // Small pieces shared by every page, ported from the app design's markup.
 import type { ReactNode } from 'react';
 import { MARK, WORD } from '../brand';
 import { Icon, type IconName } from '../icons';
-import type { ThreadStatus } from '../api';
+import type { ThreadStatus, TurnContext } from '../api';
 
 export function Symbol({ size = 24 }: { size?: number }) {
   return <svg className="mark" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: MARK }} />;
@@ -19,7 +22,7 @@ export function Lockup({ height = 24 }: { height?: number }) {
 
 // Official marks on white tiles, never recoloured (design rule). Agents
 // without a supplied mark get their initial, not an invented logo.
-const MARKS: Record<string, string> = { claude: '/marks/claude-mark.svg', codex: '/marks/openai-mark.svg', opencode: '/marks/opencode-light.svg' };
+const MARKS: Record<string, string> = { claude: claudeLogo, codex: codexLogo, opencode: openCodeLogo };
 
 export function AgentMark({ agent, name, size = '' }: { agent: string; name?: string; size?: '' | 'sm' | 'lg' }) {
   const src = MARKS[agent];
@@ -104,4 +107,15 @@ export function AgentText({ text, error = false }: { text: string; error?: boole
         : part.split(/(`[^`\n]+`)/g).map((piece, j) => (piece.startsWith('`') && piece.endsWith('`') && piece.length > 2 ? <code key={`${i}-${j}`}>{piece.slice(1, -1)}</code> : piece)))}
     </div>
   );
+}
+
+/** What + added to a message. */
+export function ContextChips({ context }: { context: TurnContext }) {
+  const items = [
+    ...context.attachments.map(file => ({ icon: (file.type.startsWith('image/') ? 'image' : 'file') as 'image' | 'file', label: file.name })),
+    ...context.folders.map(folder => ({ icon: 'folder' as const, label: folder })),
+    ...context.skills.map(name => ({ icon: 'library' as const, label: name })),
+    ...context.mcp.map(name => ({ icon: 'link' as const, label: name })),
+  ];
+  return <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>{items.map(item => <span className="chip" key={`${item.icon}${item.label}`}><Icon name={item.icon} />{item.label}</span>)}</div>;
 }

@@ -47,10 +47,11 @@ export function answeredByInstance(headers: Record<string, string[] | string> | 
  * now (one stopped or being replaced, or another program that took the port).
  * `other`: none of acp's origins.
  */
-export function responseVerdict(target: string, current: { origin: string; instance: string; exit?: string } | undefined, retired: ReadonlySet<string>, headers: Record<string, string[] | string> | undefined): 'acp' | 'cancel' | 'other' {
+export function responseVerdict(target: string, current: { origin: string; instance: string; gone?: boolean } | undefined, retired: ReadonlySet<string>, headers: Record<string, string[] | string> | undefined): 'acp' | 'cancel' | 'other' {
   let origin: string;
   try { origin = new URL(target).origin; } catch { return 'other'; }
-  if (current && origin === current.origin) return !current.exit && answeredByInstance(headers, current.instance) ? 'acp' : 'cancel';
+  // `gone` is set the moment the server exits; its exit message can come a second later.
+  if (current && origin === current.origin) return !current.gone && answeredByInstance(headers, current.instance) ? 'acp' : 'cancel';
   return retired.has(origin) ? 'cancel' : 'other';
 }
 
@@ -59,9 +60,9 @@ export function responseVerdict(target: string, current: { origin: string; insta
  * server must not reach its port: another program may hold it now, and
  * refusing its answer later cannot take back an upload or a prompt.
  */
-export function requestAllowed(target: string, current: { origin: string; exit?: string } | undefined, retired: ReadonlySet<string>): boolean {
+export function requestAllowed(target: string, current: { origin: string; gone?: boolean } | undefined, retired: ReadonlySet<string>): boolean {
   let origin: string;
   try { origin = new URL(target).origin; } catch { return true; }
-  if (current && origin === current.origin) return !current.exit;
+  if (current && origin === current.origin) return !current.gone;
   return !retired.has(origin);
 }

@@ -39,10 +39,14 @@ function live(holder: Holder): boolean {
 }
 
 /** Takes the project's approval lock, tries again for `waitMs`, and refuses after that. */
-export async function withProjectLock<T>(root: string, work: (lock: ProjectLock) => Promise<T>, options: { waitMs?: number; pollMs?: number } = {}): Promise<T> {
+export async function withProjectLock<T>(root: string, work: (lock: ProjectLock) => Promise<T>, options: { waitMs?: number; pollMs?: number; started?: typeof processStarted } = {}): Promise<T> {
   const gitDir = (await exec('git', ['rev-parse', '--git-common-dir'], { cwd: root })).stdout.trim();
   const file = path.join(path.resolve(root, gitDir), 'acp-approval.sqlite');
-  ownStarted ??= processStarted(process.pid) ?? 'unknown';
+  const started = options.started ?? processStarted;
+  // Asked again until it is known: a holder stored as "unknown" would look dead
+  // to a server that can read this one's start, and that server would take over.
+  const self = options.started ? options.started(process.pid) : (ownStarted ??= processStarted(process.pid) ?? undefined);
+  if (!self) throw Object.assign(new Error('acp could not tell which process it is, so it cannot hold this project\'s approval lock safely. Try again in a moment. If it keeps happening, restart acp; nothing has been written'), { status: 409 });
   const token = randomUUID();
   const db = open(file);
   try {
@@ -51,8 +55,8 @@ export async function withProjectLock<T>(root: string, work: (lock: ProjectLock)
       try {
         const holder = db.prepare('SELECT * FROM approval_lock WHERE id = 1').get() as Holder | undefined;
         // A holder in this process is live while its token is held; another one while it runs.
-        if (holder && (holder.owner === process.pid && holder.owner_started === ownStarted ? held.has(holder.token) : live(holder))) { db.exec('COMMIT'); return false; }
-        db.prepare('INSERT OR REPLACE INTO approval_lock(id, token, owner, owner_started, writer, writer_started) VALUES (1, ?, ?, ?, NULL, NULL)').run(token, process.pid, ownStarted!);
+        if (holder && (holder.owner === process.pid && holder.owner_started === self ? held.has(holder.token) : live(holder))) { db.exec('COMMIT'); return false; }
+        db.prepare('INSERT OR REPLACE INTO approval_lock(id, token, owner, owner_started, writer, writer_started) VALUES (1, ?, ?, ?, NULL, NULL)').run(token, process.pid, self);
         db.exec('COMMIT');
         return true;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -66,9 +70,11 @@ export async function withProjectLock<T>(root: string, work: (lock: ProjectLock)
     try {
       return await work({
         setWriter: pid => {
-          const started = processStarted(pid);
-          if (!started) throw new Error('Could not record the process writing the change');
-          db.prepare('UPDATE approval_lock SET writer = ?, writer_started = ? WHERE id = 1 AND token = ?').run(pid, started, token);
+          const writerStarted = started(pid);
+          if (!writerStarted) throw new Error('Could not record the process writing the change');
+          const { changes } = db.prepare('UPDATE approval_lock SET writer = ?, writer_started = ? WHERE id = 1 AND token = ?').run(pid, writerStarted, token);
+          // Git gets the patch only after this returns, so a lost lock writes nothing.
+          if (!changes) throw new Error('This approval no longer holds the project\'s approval lock, so nothing was written');
         },
       });
     } finally {
