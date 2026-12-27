@@ -1,7 +1,7 @@
 // The native menu for each OS, as plain data. The main process turns each
 // `action` into a function; `role` items are Electron's built-in commands.
 
-export type Action = 'open-project' | 'open-recent' | 'reload-server' | 'open-docs' | 'report-issue' | 'show-logs';
+export type Action = 'open-project' | 'open-recent' | 'reload-server' | 'open-docs' | 'report-issue' | 'show-logs' | 'check-updates';
 
 export interface MenuItem {
   label?: string;
@@ -17,8 +17,10 @@ export interface MenuItem {
 
 const separator: MenuItem = { type: 'separator' };
 
-export function menuTemplate(platform: NodeJS.Platform, { appName, dev, recent = [] }: { appName: string; dev: boolean; recent?: string[] }): MenuItem[] {
+/** `update` is the version found, once there is one to install. */
+export function menuTemplate(platform: NodeJS.Platform, { appName, dev, recent = [], update }: { appName: string; dev: boolean; recent?: string[]; update?: string }): MenuItem[] {
   const mac = platform === 'darwin';
+  const updates: MenuItem = { label: update ? `Install Update ${update}…` : 'Check for Updates…', action: 'check-updates' };
   const file: MenuItem = {
     label: 'File',
     submenu: [
@@ -52,13 +54,13 @@ export function menuTemplate(platform: NodeJS.Platform, { appName, dev, recent =
       { label: 'acp Documentation', action: 'open-docs' },
       { label: 'Report a Problem', action: 'report-issue' },
       { label: 'Show Logs', action: 'show-logs' },
-      ...(mac ? [] : [separator, { role: 'about' }]),
+      ...(mac ? [] : [separator, updates, { role: 'about' }]),
     ],
   };
   if (!mac) return [file, edit, view, help];
   const app: MenuItem = {
     label: appName,
-    submenu: [{ role: 'about' }, separator, { role: 'services' }, separator, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, separator, { role: 'quit' }],
+    submenu: [{ role: 'about' }, updates, separator, { role: 'services' }, separator, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, separator, { role: 'quit' }],
   };
   const window: MenuItem = { role: 'windowMenu', label: 'Window' };
   return [app, file, edit, view, window, help];

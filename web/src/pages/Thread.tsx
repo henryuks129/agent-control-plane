@@ -240,7 +240,7 @@ export function ThreadPage({ id }: { id: string }) {
             </div>
           </div>
           <Queue key={thread.id} thread={thread} onQueue={setQueue} />
-          <Composer agents={agents?.agents ?? []} agent={target} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
+          <Composer agents={agents?.agents ?? []} agent={target} onAgent={setNextAgent} onSend={send} place={thread.id} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>

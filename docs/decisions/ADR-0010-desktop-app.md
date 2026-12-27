@@ -27,7 +27,8 @@ possible. Windows on Arm and Linux on Arm count as fully supported too.
   24.23), so no separate Node runtime is bundled.
 - **electron-builder 26** (MIT) makes every installer from one config: dmg
   and zip on macOS, an NSIS installer on Windows, AppImage and deb on Linux.
-  The same tool handles notarisation, Windows signing and updates later.
+  The same tool handles notarisation and Windows signing later; updates
+  are the app's own (§6).
   Rejected: Electron Forge (no built-in AppImage maker), and
   `@electron/packager` plus our own scripts for each format (more code to
   keep, and no AppImage or NSIS).
@@ -163,12 +164,46 @@ CI smoke test.
 - Signing secrets live only in a release workflow that runs from `main`.
   Pull request builds never receive them.
 
-### 6. Updates (later)
+### 6. Updates
 
-electron-builder's updater, reading GitHub Releases. It stays off until Mac
-builds are signed (macOS refuses to update an unsigned app). Before it is
-turned on: an update only downloads after the person agrees, and the app
-says what changed. deb users update through their package manager.
+The app updates itself, never through a browser, and without Apple or
+Windows certificates. electron-builder's updater is not used: on macOS it
+refuses an unsigned app.
+
+- **What makes an update trustworthy.** Each release carries
+  `acp-update.json`, which lists every installer with its size and
+  SHA-256, and `acp-update.json.sig`, an Ed25519 signature over that file's
+  exact bytes. The public keys are built into the app
+  (`desktop/src/core/update/keys.ts`). The app refuses a list signed with
+  any other key, a version that is not newer than its own, and a download
+  whose size or hash does not match. The private key is held by the
+  maintainer and used only by the release job (docs/guides/updates.md).
+  The list names its key, so a key can be replaced.
+- **Where it comes from.** The list is read from the latest release. The
+  installer comes from that version's own release, so a release published
+  in between cannot mix two versions.
+- **How each system installs it.**
+  - macOS: the app downloads the release's .zip itself. A file the app
+    downloads carries no quarantine mark, so Gatekeeper does not stop it.
+    It unpacks the .zip beside the app and checks that it is acp at that
+    version. A detached script then waits for the app to quit, swaps the
+    bundles, puts the old one back if the swap fails, and opens the app.
+    It refuses a translocated app (one opened from Downloads) and a folder
+    it cannot write to.
+  - Windows: the NSIS installer runs with `/S --force-run`. It installs
+    over the app and starts it again.
+  - Linux: an AppImage is downloaded beside itself and renamed over itself.
+    A .deb is installed with `pkexec dpkg -i`, so the system asks for the
+    password. Other installs say they cannot update themselves.
+- **What comes back.** Before quitting, the app saves the project, the page
+  and the page's own `acp-` storage, drafts included (the page's origin
+  changes with the server's port). It restores them on the next start. A
+  saved file older than ten minutes is ignored. Session workers run
+  detached, so agents that are working carry on.
+- **When.** The app checks 20 seconds after it starts, then every six
+  hours. It only asks: nothing downloads until the person chooses Install
+  and Restart. The menu has Check for Updates…. A build with no key
+  built in never checks on its own.
 
 ## Consequences
 

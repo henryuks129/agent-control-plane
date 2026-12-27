@@ -64,7 +64,7 @@ export function NewThreadPage() {
               <div className="row" style={{ flexWrap: 'wrap' }}>{STARTERS.map(text => <button key={text} onClick={() => setDraft(text)}>{text}</button>)}</div>
             </div></div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={agent} onAgent={chooseAgent} mode={mode} onMode={chooseMode} onSend={send} blocked={blocked} initial={draft} />
+          <Composer agents={agents?.agents ?? []} agent={agent} onAgent={chooseAgent} mode={mode} onMode={chooseMode} onSend={send} blocked={blocked} initial={draft} place="new" />
         </section>
         {panelOpen && (
           <aside className="panel open" aria-label="Agents">

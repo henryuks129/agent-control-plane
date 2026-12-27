@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
 import { AgentMark, Soon } from './ui';
+import { draftKey, loadDraft, saveDraft } from '../draft';
 
 interface Props {
   agents: AgentInfo[];
@@ -21,6 +22,8 @@ interface Props {
   blocked?: string | null;
   placeholder?: string;
   initial?: string;
+  /** Where this composer is ("new", or a thread id): its draft is saved under that. */
+  place?: string;
 }
 
 // Each project has its own skills, so the list is kept per project.
@@ -35,8 +38,11 @@ const loadSlash = () => {
   return entries;
 };
 
-export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
-  const [text, setText] = useState(initial);
+export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working, onStop, blocked, placeholder, initial = '', place }: Props) {
+  // Saved as it is typed, per project and thread, so a restart keeps it.
+  const saveAs = place ? draftKey(currentProject(), place) : null;
+  const [text, setText] = useState(() => initial || (saveAs ? loadDraft(localStorage, saveAs) : ''));
+  useEffect(() => { if (saveAs) saveDraft(localStorage, saveAs, text); }, [saveAs, text]);
   const [menu, setMenu] = useState<'' | 'slash' | 'at' | 'plus' | 'folder' | 'skills'>('');
   // What + added to this message. Uploads happen as soon as a file is picked.
   const [files, setFiles] = useState<Attachment[]>([]);
@@ -62,7 +68,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const [sending, setSending] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => { setText(initial); }, [initial]);
+  // A new `initial` replaces the text; the first run would only wipe the saved draft.
+  const mounted = useRef(false);
+  useEffect(() => { if (mounted.current) setText(initial); mounted.current = true; }, [initial]);
   // What was read for one project is not shown in another.
   const project = currentProject();
   useEffect(() => { setSlash(null); setSlashError(null); setCaps(null); setBrowse(null); }, [project]);
