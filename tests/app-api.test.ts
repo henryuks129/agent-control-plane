@@ -613,6 +613,21 @@ const approve = async (base: string, id: string) => {
   return post(base, `/api/app/threads/${id}/decision`, { verdict: 'approved', revision: changes.revision });
 };
 
+test('a reject is refused while a follow-up that another acp admitted is starting, and the thread stays open', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), 'b\n'), async (base, project, id) => {
+    const { changes } = await get<Review>(base, `/api/app/threads/${id}/review`);
+    // Admitted by a terminal acp or another server after this review was read.
+    const store = new SessionStore(project.dataDir);
+    store.openTurn(id, 'One more thing', 10);
+    store.close();
+    const refused = await post(base, `/api/app/threads/${id}/decision`, { verdict: 'rejected', revision: changes.revision });
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json() as { error: string }).error, /worked again|working/);
+    assert.equal(withDecisions(project.dataDir, decisions => decisions.get(id)), null, 'no verdict was recorded');
+  });
+});
+
 test('approval writes the agent\'s exact bytes, even in a file that is not UTF-8', async () => {
   const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "café\n" in Latin-1
   await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'menu.txt'), 'tea\n'), cwd => fs.writeFileSync(path.join(cwd, 'menu.txt'), Buffer.concat([Buffer.from('tea\n'), latin1])), async (base, project, id) => {

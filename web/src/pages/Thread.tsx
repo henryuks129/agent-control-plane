@@ -1,7 +1,7 @@
-import { needsThreadDetail, groupByTurn } from '../thread-state';
+import { needsThreadDetail, groupByTurn, coalesced } from '../thread-state';
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
 import { newerQueue } from '../../../src/app/queue-view';
 import { Composer } from '../components/Composer';
@@ -128,7 +128,8 @@ export function ThreadPage({ id }: { id: string }) {
   const generation = useRef(0);
   const loadedTurns = useRef<number | null>(null);
 
-  const load = useCallback(async () => {
+  // One detail load at a time, and one more after it if a summary asked meanwhile (coalesced).
+  const load = useMemo(() => coalesced(async () => {
     const mine = ++generation.current;
     const latest = () => mine === generation.current;
     try {
@@ -143,7 +144,7 @@ export function ThreadPage({ id }: { id: string }) {
       noteOffline(failure);
       setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
     }
-  }, [id, noteOffline]);
+  }), [id, noteOffline]);
 
   useEffect(() => {
     loadedTurns.current = null;

@@ -89,6 +89,8 @@ export interface FollowUpOptions {
   prepare?: (session: Session, stopped: () => boolean) => Promise<void>;
   /** The waiting message this turn is for. If the turn cannot start, the message goes back to the queue. */
   queued?: QueuedRef;
+  /** True once whatever sent this has stopped (a server shutting down): no turn is admitted, and one admitted is taken back before its worker starts. */
+  halted?: () => boolean;
 }
 
 export const DEFAULT_SESSION_LIMIT = 3;
@@ -331,6 +333,7 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   const moving = switchTo && switchTo.id !== current.agent ? switchTo : undefined;
   if (moving) await checkReady(moving, deps.run);
 
+  if (options.halted?.()) throw new NotNow('acp is shutting down; the message waits for the next start');
   const { before, opened } = withStore(where, store => {
     reconcile(store, deps);
     const session = find(store, project, ref);
@@ -348,6 +351,8 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     // A stop asked for while the turn is prepared (waiting for a lock, say) is
     // checked before anything is written, not only before the worker starts.
     await prepare(opened, () => withStore(where, store => store.get(opened.id)?.stopping === opened.turns));
+    // Stopped while it was prepared: taken back below, and a queued message goes back to wait.
+    if (options.halted?.()) throw new NotNow('acp is shutting down; the message waits for the next start');
   } catch (error) {
     // Only while this turn still owns the session; a stop or a later turn is left as it is.
     try {

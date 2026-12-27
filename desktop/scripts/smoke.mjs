@@ -30,7 +30,8 @@ const app = process.argv[2] ?? findApp();
 const project = process.env.ACP_DESKTOP_PROJECT ?? path.dirname(desktop);
 const shot = process.env.ACP_DESKTOP_SMOKE_SHOT ?? path.join(release, `smoke-${process.platform}-${process.arch}.png`);
 // The project the app switches to: new, with one commit, as a person's would be.
-const second = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-smoke-switch-')));
+// .native: on Windows it expands short names (RUNNER~1) the way the server reports folders.
+const second = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-smoke-switch-')));
 const git = (...args) => execFileSync('git', args, { cwd: second, encoding: 'utf8' });
 git('init', '-q');
 git('-c', 'user.name=acp', '-c', 'user.email=acp@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init');
@@ -54,7 +55,7 @@ child.on('close', code => {
   const order = ['old server exited', 'blank page loaded', 'new server started'];
   const problems = !switched ? ['the app did not switch projects'] : [
     ...(JSON.stringify(switched.steps) === JSON.stringify(order) ? [] : [`steps were ${JSON.stringify(switched.steps)}, not ${JSON.stringify(order)}`]),
-    ...(switched.root && fs.realpathSync(switched.root) === second ? [] : [`the new server serves ${switched.root}, not ${second}`]),
+    ...(switched.root && fs.realpathSync.native(switched.root) === second ? [] : [`the new server serves ${switched.root}, not ${second}`]),
     ...(switched.oldServerReached ? ['the page could still reach the old server'] : []),
     ...(switched.pageOrigin === switched.origin ? [] : [`the window shows ${switched.pageOrigin}, not the new server ${switched.origin}`]),
     ...(switched.text ? [] : ['the web app drew nothing after the switch']),

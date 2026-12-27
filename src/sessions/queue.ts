@@ -25,13 +25,14 @@ export interface Message {
 }
 
 /** Sends a message now, with what + added to it. */
-export async function sendMessage(where: Where, ref: string, message: Message, deps: SessionDeps, queued?: QueuedRef): Promise<Session> {
+export async function sendMessage(where: Where, ref: string, message: Message, deps: SessionDeps, queued?: QueuedRef, halted?: () => boolean): Promise<Session> {
   const words = message.text.trim();
   const context = resolveContext(await projectOf(where.root), where.dataDir, message.context);
   return sendFollowUp(where, ref, context && words ? `${words}${contextBlock(context)}` : words, deps, {
     agent: message.agent,
     model: message.model,
     queued,
+    halted,
     // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
     // Without context, sendFollowUp itself withdraws an earlier turn's chosen skills.
     prepare: context ? async (session, stopped) => {
@@ -151,7 +152,7 @@ export async function startQueued(where: Where, deps: SessionDeps, stopping: () 
     const tried = (tries.get(session.id) ?? 0) + 1;
     tries.set(session.id, MAX_TRIES);
     try {
-      await sendMessage({ ...where, root: session.project }, session.id, message, deps, { id: message.id, revision: message.revision });
+      await sendMessage({ ...where, root: session.project }, session.id, message, deps, { id: message.id, revision: message.revision }, stopping);
     } catch (error) {
       if (error instanceof NoRoom) return;
       // Edited or moved while it was being started: look at the queue again.

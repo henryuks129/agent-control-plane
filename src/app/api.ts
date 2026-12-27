@@ -435,7 +435,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         }
       } else {
         decision = { verdict, revision, note, applied: [], at: new Date().toISOString() };
-        withDecisions(where.dataDir, store => store.save(id, decision));
+        // The same rule as approval: a follow-up admitted since the review wins, and the reject is refused.
+        if (!withDecisions(where.dataDir, store => store.rejectIfIdle(id, decision, current.thread.turns))) throw new HttpError(409, 'The agent has worked again since you reviewed this. Review its new changes when it finishes');
       }
       const rest = publicReview(current);
       return { ...rest, thread: { ...rest.thread, decided: verdict }, decision, evidence: { ...rest.evidence, blockedBy: `Already ${verdict}` } } satisfies Review;

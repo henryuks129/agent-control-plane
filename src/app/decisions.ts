@@ -121,6 +121,23 @@ export class DecisionStore {
   }
 
   /** Records a rejection, which writes nothing and so is final at once. */
+  /**
+   * Records a rejection only if the thread is still as it was reviewed: not
+   * working, and with no turn after `turns`. Checked and written in one
+   * transaction, under the lock openTurn admits a follow-up with, so a
+   * rejection and a follow-up can never both go ahead. False when refused.
+   */
+  rejectIfIdle(sessionId: string, decision: ReviewDecision, turns: number): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT s.status AS status, (SELECT COUNT(*) FROM session_turns t WHERE t.session_id = s.id) AS turns FROM sessions s WHERE s.id = ?').get(sessionId) as { status: string; turns: number } | undefined;
+      if (!row || row.status === 'working' || Number(row.turns) !== turns) { this.db.exec('ROLLBACK'); return false; }
+      this.save(sessionId, decision);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
   save(sessionId: string, decision: ReviewDecision) {
     this.db.prepare("INSERT INTO thread_decisions(session_id,verdict,revision,note,applied,at,state) VALUES(?,?,?,?,?,?,'done')")
       .run(sessionId, decision.verdict, decision.revision, decision.note, JSON.stringify(decision.applied), decision.at);

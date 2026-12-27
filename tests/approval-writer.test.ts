@@ -104,6 +104,8 @@ function line(child: ChildProcess, prefix: string): Promise<string> {
 }
 
 async function kill(child: ChildProcess) {
+  // A child that has exited already (its Git was killed first, say) sends no more 'exit'.
+  if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise(resolve => child.once('exit', resolve));
   child.kill('SIGKILL');
   await exited;
@@ -222,4 +224,31 @@ test('two servers recovering one approval at once settle it exactly once, and ag
   assert.equal(await run(), 'false');
   assert.equal(store(f, s => s.get('thread'))?.verdict, 'approved');
   assert.equal(store(f, s => s.pending('thread')), null);
+});
+
+test('a server that cannot read its own start takes no lock, so it never holds one under a name that later looks dead', async () => {
+  const f = fixture();
+  let worked = false;
+  await assert.rejects(withProjectLock(f.root, async () => { worked = true; }, { waitMs: 300, started: () => undefined }), /could not tell which process/i);
+  assert.equal(worked, false);
+  // Nothing was left behind: the next approval takes the lock at once.
+  assert.equal(await withProjectLock(f.root, async () => 'taken', { waitMs: 300 }), 'taken');
+});
+
+test('a holder whose lock was taken over cannot record a writer under it', async () => {
+  const f = fixture();
+  const { DatabaseSync } = await import('node:sqlite');
+  await assert.rejects(withProjectLock(f.root, async lock => {
+    const db = new DatabaseSync(path.join(f.root, '.git', 'acp-approval.sqlite'));
+    db.prepare("UPDATE approval_lock SET token = 'someone-else' WHERE id = 1").run();
+    db.close();
+    lock.setWriter(process.pid);
+  }), /no longer holds/);
+});
+
+test('cleaning up a harness that has already exited finishes at once', async () => {
+  const child = spawn(process.execPath, ['-e', '']);
+  await new Promise(resolve => child.once('exit', resolve));
+  const done = await Promise.race([kill(child).then(() => 'done'), new Promise(resolve => setTimeout(() => resolve('stuck'), 2_000))]);
+  assert.equal(done, 'done');
 });

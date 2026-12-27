@@ -315,7 +315,7 @@ test('while a server is replaced, nothing answering on an earlier server\'s port
   assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours' }, retired, ours), 'acp');
   assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours' }, retired, { 'x-acp-instance': ['theirs'] }), 'cancel');
   // A server that has exited is no longer acp, even with the right marker.
-  assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours', exit: 'exited with code 0' }, retired, ours), 'cancel');
+  assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours', gone: true }, retired, ours), 'cancel');
   // A port reused by the next server is acp's again once that server is current.
   assert.equal(responseVerdict('http://127.0.0.1:5001/', { origin: 'http://127.0.0.1:5001', instance: 'ours' }, retired, ours), 'acp');
   // Anything else (an external page opened in the browser) is not this hook's business.
@@ -340,7 +340,9 @@ test('a page left from a stopped server sends nothing to its port', () => {
   // An upload or follow-up from the old page must not reach whatever took that port.
   assert.equal(requestAllowed('http://127.0.0.1:5001/api/app/threads', undefined, retired), false);
   assert.equal(requestAllowed('http://127.0.0.1:5001/api/app/threads', current, retired), false);
-  assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', { ...current, exit: 'exited with code 1' }, retired), false);
+  // Refused from the moment the server exits (gone), not once its exit message is ready, up to a second later while stderr drains.
+  assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', { ...current, gone: true }, retired), false);
+  assert.equal(responseVerdict('http://127.0.0.1:5002/', { ...current, gone: true }, retired, { 'x-acp-instance': ['ours'] }), 'cancel');
   // The current, running server is reached as usual, and so is anything that is not acp's.
   assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', current, retired), true);
   assert.equal(requestAllowed('https://example.test/', undefined, retired), true);

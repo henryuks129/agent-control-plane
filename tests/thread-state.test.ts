@@ -20,3 +20,27 @@ test('events are grouped by turn in order, without requests, and without changin
  assert.deepEqual(grouped.get(2)?.map(event=>event.seq),[3]);
  assert.equal(JSON.stringify(events),copy);
 });
+
+test('a load asked for while one runs waits for it, and runs once more after it, however many asked', async () => {
+  const { coalesced } = await import('../web/src/thread-state.js');
+  let running = 0;
+  let most = 0;
+  let runs = 0;
+  const gates: Array<() => void> = [];
+  const load = coalesced(async () => {
+    runs++; running++; most = Math.max(most, running);
+    await new Promise<void>(resolve => gates.push(resolve));
+    running--;
+  });
+  const first = load();
+  void load(); void load(); void load();
+  assert.equal(runs, 1, 'nothing else starts while the first runs');
+  gates.shift()!();
+  await first;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(runs, 2, 'one more run for everything asked meanwhile');
+  gates.shift()!();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(runs, 2);
+  assert.equal(most, 1, 'never two at once');
+});

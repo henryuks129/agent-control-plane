@@ -180,11 +180,15 @@ function lockDown() {
   ses.setPermissionRequestHandler((_contents, permission, callback) => callback(permissionAllowed(permission)));
   ses.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission));
   // Nothing from a page left over from a stopped server reaches its port.
-  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !requestAllowed(details.url, server, retired) }));
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    const cancel = !requestAllowed(details.url, server, retired);
+    if (cancel && SMOKE) smokeCancelled.push(details.url);
+    callback({ cancel });
+  });
   // The credential stays in the main process, including across page reloads.
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     // Once the server has exited, whatever answers on its port is not acp and gets no credential.
-    if (!server || server.exit || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
+    if (!server || server.gone || !authorizeDesktopRequest(details.url, server.origin, details.webContentsId, window?.webContents.id)) return callback({requestHeaders: details.requestHeaders});
     const headers = {...details.requestHeaders};
     for (const name of Object.keys(headers)) if (name.toLowerCase() === 'authorization') delete headers[name];
     callback({requestHeaders: {...headers, Authorization: `Bearer ${server.token}`}});
@@ -319,6 +323,8 @@ async function start() {
 
 /** In a smoke run's project switch, what happened, in order. */
 let smokeSteps: string[] | undefined;
+/** In a smoke run, every request the app cancelled. */
+const smokeCancelled: string[] = [];
 
 /** Waits up to 20 seconds for the web app to draw real text, not only its loading placeholder; returns its start. */
 async function drawnText(shown: BrowserWindow): Promise<string> {
@@ -341,10 +347,16 @@ async function smokeSwitch(shown: BrowserWindow, project: string) {
   shown.webContents.on('did-finish-load', blank);
   try { await openProject(path.resolve(project)); } finally { shown.webContents.off('did-finish-load', blank); smokeSteps = undefined; }
   const text = await drawnText(shown);
-  // A request from the new page to the old server's origin must not get through.
-  const oldServerReached = await shown.webContents.executeJavaScript(`fetch(${JSON.stringify(`${old.origin}/healthz`)}).then(() => true, () => false)`);
+  // A request from the new page to the old server's origin must be cancelled by
+  // the app itself, not merely fail because nothing listens there now. If the
+  // new server got the same port, that origin is the new server's and is meant
+  // to be reached; the old server has exited (see steps).
+  const portReused = old.origin === server?.origin;
+  const probe = `${old.origin}/healthz?smoke-switch`;
+  if (!portReused) await shown.webContents.executeJavaScript(`fetch(${JSON.stringify(probe)}, { mode: 'no-cors' }).then(() => true, () => false)`);
+  const oldServerReached = portReused ? false : !smokeCancelled.includes(probe);
   const overview = await fetch(`${server?.origin}/api/app/overview`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json()) as { project?: { root?: string } };
-  return { steps, root: overview.project?.root ?? null, oldServerReached, origin: server?.origin, pageOrigin: new URL(shown.webContents.getURL()).origin, text };
+  return { steps, root: overview.project?.root ?? null, oldServerReached, portReused, origin: server?.origin, pageOrigin: new URL(shown.webContents.getURL()).origin, text };
 }
 
 /** CI only: proves the packaged app starts acp and shows the web app. */
