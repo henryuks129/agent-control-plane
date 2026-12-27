@@ -17,7 +17,7 @@ import { promisify } from 'node:util';
 import { addIgnoreLine } from '../skills/files.js';
 import { lockGitRepository, LockBusy } from '../skills/import.js';
 import { attachSkills, availableSkills, CHOSEN_SCOPE, SkillNotAttached, skillFoldersOf, type DesignSkill } from '../design/skills.js';
-import { loadMcp } from '../skills/import.js';
+import { loadAllMcp } from '../skills/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
 
 const exec = promisify(execFile);
@@ -102,7 +102,7 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
   });
   const available = availableSkills(root);
   const skills = names(raw.skills, 'skills').map(name => available.find(skill => skill.name === name) ?? (() => { throw new ContextError(400, `No skill called "${name}"`); })());
-  const servers = loadMcp(root);
+  const servers = loadAllMcp(root);
   const mcp = names(raw.mcp, 'mcp').map(name => { if (!Object.hasOwn(servers, name)) throw new ContextError(400, `No MCP server called "${name}". Bring it in with acp import`); return name; });
   if (!attachments.length && !folders.length && !skills.length && !mcp.length) return null;
   return { attachments, folders, skills, mcp };
@@ -148,6 +148,10 @@ export interface PlaceOptions {
 export async function placeContext(worktree: string, dataDir: string, context: ResolvedContext, options: PlaceOptions = {}): Promise<void> {
   // Files this call put there, taken out again if it fails, so a refused turn leaves no inputs behind for a later one.
   const placed: string[] = [];
+  for (const folder of context.folders) {
+    const target = path.resolve(worktree, folder);
+    if (!target.startsWith(path.resolve(worktree) + path.sep) || !insideReally(worktree,target) || !fs.statSync(target).isDirectory()) throw new ContextError(400, folder + ' is not available in this thread checkout');
+  }
   try {
     const stopped = () => new ContextError(409, 'The turn was stopped before its files and skills were put in place.');
     if (context.attachments.length) {

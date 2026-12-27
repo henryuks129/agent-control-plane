@@ -56,7 +56,7 @@ async function run(args: string[], where: ChatWhere, deps: ChatDeps): Promise<Re
       if (!ids.length) return { output: `Name the chats to import, or all.\n\n${CHATS_USAGE}`, exitCode: 1 };
       const { imported, failed } = await importChats(where, ids.length === 1 && ids[0] === 'all' ? 'all' : ids, deps);
       const removed = imported.reduce((sum, chat) => sum + chat.redacted, 0);
-      const lines = [`Imported ${plural(imported.length, 'chat')}.${removed ? ` Removed ${plural(removed, 'secret')} first.` : ' No secrets found.'}`, ...imported.map(row)];
+      const lines = [`Imported ${plural(imported.length, 'chat')}.${removed ? ` Removed ${plural(removed, 'secret')} first.` : ' None of the known secret patterns was found.'}`, ...imported.map(row)];
       if (failed.length) lines.push('', `Could not import ${failed.length}:`, ...failed.map(failure => `${failure.id}  ${failure.title}: ${failure.error}`));
       if (imported.length) lines.push('', `Read one with: acp chats ${imported[0].id}`);
       return { output: lines.join('\n'), exitCode: failed.length ? 1 : 0 };

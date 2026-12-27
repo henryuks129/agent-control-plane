@@ -5,8 +5,8 @@
 import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
 import type { QueuePause } from '../app/contracts.js';
-import { followSession, readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
-import { listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
+import { readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
+import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
 import { runTurn } from './worker.js';
 
@@ -174,7 +174,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
 
   if (command === 'sessions:follow') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
-    const session = await followSession(where, args[0], deps.write, deps);
+    const session = await followSession(where, args[0], deps.write, { ...deps, startNext: () => startQueued(where, deps) });
     // The turn may have ended well and what waited behind it still not start.
     const { messages, paused } = readQueue(where, session.id);
     const left = paused ? `\n${plural(messages.length, 'message')} still waiting. ${pausedLine(session, paused)}` : '';

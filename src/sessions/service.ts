@@ -89,6 +89,8 @@ export interface FollowUpOptions {
   prepare?: (session: Session, stopped: () => boolean) => Promise<void>;
   /** The waiting message this turn is for. If the turn cannot start, the message goes back to the queue. */
   queued?: QueuedRef;
+  /** True once whatever sent this has stopped (a server shutting down): no turn is admitted, and one admitted is taken back before its worker starts. */
+  halted?: () => boolean;
 }
 
 export const DEFAULT_SESSION_LIMIT = 3;
@@ -288,7 +290,6 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
   });
   await checkReady(agent, deps.run);
 
-
   // Time first, so ids sort by age; the random part keeps two started in the
   // same millisecond apart.
   const id = `s-${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
@@ -332,6 +333,7 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   const moving = switchTo && switchTo.id !== current.agent ? switchTo : undefined;
   if (moving) await checkReady(moving, deps.run);
 
+  if (options.halted?.()) throw new NotNow('acp is shutting down; the message waits for the next start');
   const { before, opened } = withStore(where, store => {
     reconcile(store, deps);
     const session = find(store, project, ref);
@@ -349,6 +351,8 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     // A stop asked for while the turn is prepared (waiting for a lock, say) is
     // checked before anything is written, not only before the worker starts.
     await prepare(opened, () => withStore(where, store => store.get(opened.id)?.stopping === opened.turns));
+    // Stopped while it was prepared: taken back below, and a queued message goes back to wait.
+    if (options.halted?.()) throw new NotNow('acp shut down before this message started. It is paused: resume the thread to send it');
   } catch (error) {
     // Only while this turn still owns the session; a stop or a later turn is left as it is.
     try {
@@ -363,8 +367,13 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     return withStore(handoff(where), store => {
       if (store.get(opened.id)?.stopping === opened.turns) {store.stop(opened.id,opened.turns);throw stopped();}
       if (!store.claimTurn(opened.id, opened.turns)) throw stopped();
-      const pid = deps.startWorker(opened.id, opened.turns, opened.launch);
-      if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker'); return store.get(opened.id)!; }
+      let pid: number | undefined;
+      try { pid = deps.startWorker(opened.id, opened.turns, opened.launch); }
+      catch (error) {
+        store.needsYou(opened.id, `ACP could not start its background worker: ${error instanceof Error ? error.message : String(error)}`, opened.turns);
+        return store.get(opened.id)!;
+      }
+      if (pid === undefined) { store.needsYou(opened.id, 'ACP could not start its background worker', opened.turns); return store.get(opened.id)!; }
       if (!store.claimTurn(opened.id, opened.turns, pid)) {
         deps.stopProcess(pid);
         throw stopped();
@@ -404,11 +413,12 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     reconcile(store, deps);
     const { id } = find(store, project, ref);
     // The queue is held first: a message about to start is either held here
-    // or already the open turn, which is then the one stopped. An earlier
-    // pause keeps its reason, which may say what to check before Resume:
-    // nothing has been stopped yet. The turn's end records the stop.
+    // or already the open turn, which is then the one stopped.
     const waiting = store.queue.next(id) !== undefined;
-    store.queue.pause(id, 'stopped', null, { keep: true });
+    // With nothing to stop, a queue that is paused already keeps its reason:
+    // it can be the only thing that says a message may have run before. So
+    // does one whose stop is not confirmed yet: the turn's end records that.
+    if (waiting || store.get(id)!.status === 'working') store.queue.pause(id, 'stopped', null, { keep: true });
     const found = store.get(id)!;
     if (found.status !== 'working') {
       if (waiting) return found;
@@ -476,4 +486,59 @@ export function readOutput(dataDir: string, sessionId: string, from: number): { 
     fs.closeSync(handle);
   }
   return { text: buffer.toString('utf8'), next: size };
+}
+
+/** How long `acp follow` leaves the next message to the worker, and then waits between looks. */
+const START_NEXT_MS = 2000;
+
+/**
+ * Prints the session's output and keeps printing as it grows, until the
+ * current turn and any queued message that may still start have ended.
+ * Returns the session as it ended.
+ *
+ * `startNext` starts what waits. The worker does that after its turn, but one
+ * that was lost never will, and with the app closed nothing else looks: the
+ * following would wait for good.
+ */
+export async function followSession(where: Where, ref: string, write: (text: string) => void, deps: Checks & { pollMs?: number; startNext?: () => Promise<void> }): Promise<Session> {
+  const project = await projectOf(where.root);
+  const id = withStore(where, store => find(store, project, ref).id);
+  let offset = 0;
+  const drain = () => {
+    const { text, next } = readOutput(where.dataDir, id, offset);
+    if (text) write(text);
+    offset = next;
+  };
+  let idleSince: number | undefined;
+  let starting: Promise<void> | undefined;
+  try {
+    for (;;) {
+      drain();
+      const { session, more } = withStore(where, store => {
+        reconcile(store, deps);
+        // The queue is read first: a message leaves it only as its turn opens,
+        // so one that starts in between shows as a working session.
+        const more = store.queue.next(id) !== undefined && !store.closed(id);
+        return { session: store.get(id)!, more };
+      });
+      // What a start of its own still changes belongs in the answer too.
+      if (session.status !== 'working' && !more && !starting) {
+        // The worker writes its last lines before it marks the turn ended.
+        drain();
+        return session;
+      }
+      if (session.status === 'working' || starting) idleSince = undefined;
+      else if (Date.now() - (idleSince ??= Date.now()) >= START_NEXT_MS) {
+        // Not awaited: it may start other threads too, and checking their
+        // agents can take a minute, which must not hold up this one's output.
+        // Another process may hold the database; the next look tries again.
+        starting = deps.startNext?.().catch(() => {}).finally(() => { starting = undefined; });
+      }
+      await new Promise(resolve => setTimeout(resolve, deps.pollMs ?? 500));
+    }
+  } finally {
+    // Also when a look fails: the command exits after this, which would cut
+    // off a message being started.
+    await starting;
+  }
 }
