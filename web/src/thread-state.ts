@@ -22,13 +22,14 @@ export function groupByTurn<E extends { turn: number; kind: string }>(events: re
  * reflects what was asked last. Two overlapping loads could finish out of
  * order and let a late failure hide a success.
  */
-export function coalesced(run: () => Promise<void>): () => Promise<void> {
+export function coalesced(run: () => Promise<void>, stillNeeded: () => boolean = () => true): () => Promise<void> {
   let current: Promise<void> | null = null;
   let again = false;
   const start = (): Promise<void> => {
     current = run().finally(() => {
       current = null;
-      if (again) { again = false; void start(); }
+      // Asked again meanwhile: run once more, unless what just loaded already answers it.
+      if (again) { again = false; if (stillNeeded()) void start(); }
     });
     return current;
   };

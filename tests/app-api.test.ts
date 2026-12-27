@@ -613,6 +613,29 @@ const approve = async (base: string, id: string) => {
   return post(base, `/api/app/threads/${id}/decision`, { verdict: 'approved', revision: changes.revision });
 };
 
+test('a reject is not saved when a turn ran to its end after the thread was read', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), 'b\n'), async (_base, project, id) => {
+    const store = new SessionStore(project.dataDir);
+    const read = store.get(id)!.turns;
+    // Between the read and the save, a follow-up is admitted and finishes: idle again, one turn more.
+    const opened = store.openTurn(id, 'One more thing', 10);
+    store.finishTurn(id, opened.turns, { status: 'done', exitCode: 0, checkpoint: opened.checkpoint! });
+    assert.equal(store.get(id)!.status, 'done');
+    store.close();
+    const decision = { verdict: 'rejected' as const, revision: 'r', note: null, applied: [], at: new Date().toISOString() };
+    const decisions = new DecisionStore(project.dataDir);
+    try {
+      assert.equal(decisions.rejectIfIdle(id, decision, read), false, 'refused: the thread has a turn the reader did not see');
+      assert.equal(decisions.get(id), null);
+      assert.equal(decisions.rejectIfIdle(id, decision, read + 1), true, 'saved when the count matches');
+      // A decision already there (an approval in progress, say) is a refusal, not a database error.
+      assert.equal(decisions.rejectIfIdle(id, decision, read + 1), false, 'a second verdict is refused');
+    } finally { decisions.close(); }
+  });
+});
+
 test('a reject is refused while a follow-up that another acp admitted is starting, and the thread stays open', async () => {
   const { SessionStore } = await import('../src/sessions/store.js');
   await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), 'b\n'), async (base, project, id) => {

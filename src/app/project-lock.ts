@@ -46,7 +46,7 @@ export async function withProjectLock<T>(root: string, work: (lock: ProjectLock)
   // Asked again until it is known: a holder stored as "unknown" would look dead
   // to a server that can read this one's start, and that server would take over.
   const self = options.started ? options.started(process.pid) : (ownStarted ??= processStarted(process.pid) ?? undefined);
-  if (!self) throw Object.assign(new Error('acp could not tell which process it is, so it cannot hold this project\'s approval lock safely. Try again in a moment'), { status: 409 });
+  if (!self) throw Object.assign(new Error('acp could not tell which process it is, so it cannot hold this project\'s approval lock safely. Try again in a moment. If it keeps happening, restart acp; nothing has been written'), { status: 409 });
   const token = randomUUID();
   const db = open(file);
   try {

@@ -44,3 +44,30 @@ test('a load asked for while one runs waits for it, and runs once more after it,
   assert.equal(runs, 2);
   assert.equal(most, 1, 'never two at once');
 });
+
+test('a load asked for meanwhile is skipped when the finished one already shows what was asked for', async () => {
+  const { coalesced } = await import('../web/src/thread-state.js');
+  let runs = 0;
+  let wanted = 'idle|2';
+  let loaded = '';
+  const gates: Array<() => void> = [];
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const load = coalesced(async () => {
+    runs++;
+    const read = wanted; // what the server held when this load read it
+    await new Promise<void>(resolve => gates.push(resolve));
+    loaded = read;
+  }, () => wanted !== loaded);
+  // A summary with the same turns arrives while the first load runs.
+  void load(); void load();
+  gates.shift()!(); await settle();
+  assert.equal(runs, 1, 'the first load already had what the summary asked for');
+  // The status changes after a load read the thread: that still loads again.
+  void load();
+  wanted = 'working|3';
+  void load();
+  gates.shift()!(); await settle();
+  assert.equal(runs, 3, 'a newer status loads again');
+  gates.shift()!(); await settle();
+  assert.equal(runs, 3);
+});

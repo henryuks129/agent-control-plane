@@ -56,11 +56,21 @@ child.on('close', code => {
   const problems = !switched ? ['the app did not switch projects'] : [
     ...(JSON.stringify(switched.steps) === JSON.stringify(order) ? [] : [`steps were ${JSON.stringify(switched.steps)}, not ${JSON.stringify(order)}`]),
     ...(switched.root && fs.realpathSync.native(switched.root) === second ? [] : [`the new server serves ${switched.root}, not ${second}`]),
-    ...(switched.oldServerReached ? ['the page could still reach the old server'] : []),
+    ...(switched.oldServerReached ? ['a request to the old server was not cancelled by the app'] : []),
+    ...(switched.pageReachedOld ? ['the page itself got an answer from the old origin'] : []),
     ...(switched.pageOrigin === switched.origin ? [] : [`the window shows ${switched.pageOrigin}, not the new server ${switched.origin}`]),
     ...(switched.text ? [] : ['the web app drew nothing after the switch']),
     ...(git('status', '--porcelain') === '' ? [] : [`git status in the new project is not clean:\n${git('status', '--porcelain')}`]),
   ];
-  if (problems.length) { console.error(`Smoke test failed on the project switch:\n- ${problems.join('\n- ')}`); process.exit(1); }
+  // A server that dies on its own: whatever listens on its port next gets no request and no token.
+  const crashLine = output.split('\n').find(text => text.startsWith('ACP_DESKTOP_SMOKE_CRASH '));
+  const crashed = crashLine && JSON.parse(crashLine.slice('ACP_DESKTOP_SMOKE_CRASH '.length));
+  problems.push(...(!crashed ? ['the app did not report the stopped-server check'] : [
+    ...(crashed.gone ? [] : ['the app did not mark the killed server as gone']),
+    ...(crashed.answer === 'refused' ? [] : ['the page got an answer after its server died']),
+    ...(crashed.reached ? [`a listener on the dead server's port got ${crashed.reached} request(s)${crashed.tokenSent ? ', with the token' : ''}`] : []),
+  ]));
+  if (crashed && !crashed.listening) console.warn('The stand-in could not listen on the dead server\'s port; only the page\'s refusal was checked');
+  if (problems.length) { console.error(`Smoke test failed after the project switch:\n- ${problems.join('\n- ')}`); process.exit(1); }
   console.log(`Smoke test passed on ${result.platform}-${result.arch}; screenshot: ${shot}`);
 });

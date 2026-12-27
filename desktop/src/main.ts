@@ -8,6 +8,7 @@
 import { app, BrowserWindow, dialog, Menu, session, shell, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -338,6 +339,8 @@ async function drawnText(shown: BrowserWindow): Promise<string> {
  * the order things really happened in, whether the page could still reach
  * the old server, and what the new one serves.
  */
+const smokeStep = (step: string) => console.log(`ACP_DESKTOP_SMOKE_STEP ${step} ${new Date().toISOString()}`);
+
 async function smokeSwitch(shown: BrowserWindow, project: string) {
   const old = server!;
   const steps: string[] = [];
@@ -345,18 +348,52 @@ async function smokeSwitch(shown: BrowserWindow, project: string) {
   old.process.once('exit', () => steps.push('old server exited'));
   const blank = () => { if (shown.webContents.getURL() === 'about:blank') steps.push('blank page loaded'); };
   shown.webContents.on('did-finish-load', blank);
+  smokeStep('switching');
   try { await openProject(path.resolve(project)); } finally { shown.webContents.off('did-finish-load', blank); smokeSteps = undefined; }
+  smokeStep('switched');
   const text = await drawnText(shown);
-  // A request from the new page to the old server's origin must be cancelled by
+  smokeStep('new page drawn');
+  // A request in the window's session to the old server's origin must be cancelled by
   // the app itself, not merely fail because nothing listens there now. If the
   // new server got the same port, that origin is the new server's and is meant
   // to be reached; the old server has exited (see steps).
   const portReused = old.origin === server?.origin;
   const probe = `${old.origin}/healthz?smoke-switch`;
-  if (!portReused) await shown.webContents.executeJavaScript(`fetch(${JSON.stringify(probe)}, { mode: 'no-cors' }).then(() => true, () => false)`);
+  // Sent through the window's session, not from the page: the page's own CSP
+  // (connect-src 'self') already stops it in the renderer, before the request
+  // hooks this check is about would ever see it.
+  // Bounded: a request the guard cancelled must not hold the check up if it never settles.
+  if (!portReused) await Promise.race([shown.webContents.session.fetch(probe).then(() => true, () => false), new Promise(resolve => setTimeout(resolve, 5000))]);
+  smokeStep('probe sent through the session');
+  // Only a probe the app's guard saw and cancelled counts: one that never left the page proves nothing.
   const oldServerReached = portReused ? false : !smokeCancelled.includes(probe);
+  // A second check: the page itself cannot get an answer from the old origin either.
+  const pageReachedOld = portReused ? false : await shown.webContents.executeJavaScript(`fetch(${JSON.stringify(`${old.origin}/healthz?smoke-page`)}, { mode: 'no-cors' }).then(() => true, () => false)`);
+  smokeStep('page probe done');
   const overview = await fetch(`${server?.origin}/api/app/overview`, { headers: { Authorization: `Bearer ${server?.token}` } }).then(response => response.json()) as { project?: { root?: string } };
-  return { steps, root: overview.project?.root ?? null, oldServerReached, portReused, origin: server?.origin, pageOrigin: new URL(shown.webContents.getURL()).origin, text };
+  return { steps, root: overview.project?.root ?? null, oldServerReached, pageReachedOld, portReused, origin: server?.origin, pageOrigin: new URL(shown.webContents.getURL()).origin, text };
+}
+
+/**
+ * CI only: the server dies without being asked, and a stand-in starts
+ * listening on its port at once. The page then asks its own origin (which its
+ * CSP allows) for data. Nothing may reach the stand-in: no request, no token.
+ */
+async function smokeCrash(shown: BrowserWindow) {
+  const live = server!;
+  const port = Number(new URL(live.origin).port);
+  const seen: Array<{ url?: string; token: boolean; afterGone: boolean }> = [];
+  const standIn = http.createServer((request, response) => { seen.push({ url: request.url, token: Boolean(request.headers.authorization), afterGone: live.gone === true }); response.end('{}'); });
+  // Bound in the exit handler, so it is listening while the exit's reason is still being read.
+  const bound = new Promise<boolean>(resolve => live.process.once('exit', () => {
+    standIn.once('error', () => resolve(false));
+    standIn.listen(port, '127.0.0.1', () => resolve(true));
+  }));
+  if (live.process.pid) process.kill(live.process.pid, 'SIGKILL');
+  const listening = await bound;
+  const answer = await shown.webContents.executeJavaScript("fetch('/api/app/overview').then(() => 'answered', () => 'refused')");
+  await new Promise<void>(resolve => standIn.close(() => resolve()));
+  return { gone: live.gone === true, listening, answer, reached: seen.length, tokenSent: seen.some(item => item.token), requests: seen };
 }
 
 /** CI only: proves the packaged app starts acp and shows the web app. */
@@ -385,6 +422,7 @@ async function smoke() {
   if (/Connect to acp|Instance access token/.test(text)) throw new Error('Desktop reload lost authenticated access');
   const second = process.env.ACP_DESKTOP_SMOKE_SWITCH;
   if (second) console.log(`ACP_DESKTOP_SMOKE_SWITCH ${JSON.stringify(await smokeSwitch(shown, second))}`);
+  console.log(`ACP_DESKTOP_SMOKE_CRASH ${JSON.stringify(await smokeCrash(shown))}`);
   await stopServer();
   app.exit(0);
 }

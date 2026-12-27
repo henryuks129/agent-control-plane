@@ -314,6 +314,18 @@ test('a watch stopped while a message it took is still being prepared starts no 
   assert.deepEqual(await p.texts(id), ['For Claude'], 'the message still waits');
 });
 
+test('a server that starts stopping while an admitted turn is prepared takes the turn back and starts no worker', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await runTurn(p.where, id, { run: p.run });
+  let halted = false;
+  // The check before admission passes; the stop comes while the turn is prepared.
+  const sent = sendFollowUp(p.where, id, 'Next', p.deps, { halted: () => halted, prepare: async () => { halted = true; } });
+  await assert.rejects(sent, /shut down before this message started/);
+  assert.equal(p.started.length, 1, 'no worker for the taken-back turn');
+  assert.deepEqual(await p.requests(id), ['First'], 'the admitted turn was taken back');
+});
+
 test('after a restart the queue is still there, paused, until Resume', async () => {
   const p = setup();
   const { id } = await p.start();

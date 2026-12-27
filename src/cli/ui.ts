@@ -55,6 +55,10 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
     // Every answer names the desktop launch, so the app can refuse a page
     // from another program that took the port after this server exited.
     if (env.ACP_DESKTOP_INSTANCE) response.setHeader('x-acp-instance', env.ACP_DESKTOP_INSTANCE);
+    // No connection is kept open for the desktop app. A request cut off when the server dies
+    // is resent by the browser on a new connection, with its token and past the app's checks,
+    // to whatever listens on the port by then; only a reused connection is resent.
+    if (env.ACP_DESKTOP_INSTANCE) response.setHeader('Connection', 'close');
     try {
       const wrongHost=hostRefusal(request.headers.host,allowedHosts);
       if (wrongHost) return json(response,403,{error:wrongHost});
