@@ -49,6 +49,14 @@ test('browser sessions expire and non-local peers or public binds cannot open th
   assert.equal(denied.headers['cache-control'],'no-store');
 });
 
+// Windows browsers are not matched to their user yet; there they open with
+// the single-use link acp prints. Elsewhere the owner check lets them in.
+async function opening(base: string): Promise<Record<string,string>> {
+  if (['linux','darwin'].includes(process.platform)) return {};
+  const minted = await fetch(base+'/api/access/code',{method:'POST',headers:{authorization:'Bearer synthetic-browser-access-token','content-type':'application/json'},body:'{}'});
+  return {'x-acp-open-code':(await minted.json() as {code: string}).code};
+}
+
 async function instance(work: (base: string) => Promise<void>, env: NodeJS.ProcessEnv = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-browser-access-'));
   const server = startUi({dataDir:dir,worktreeDir:path.join(dir,'worktrees')}, 0, '127.0.0.1', {ACP_API_TOKEN:'synthetic-browser-access-token', ...env});
@@ -61,7 +69,7 @@ test('local browser opens automatically with a bounded HttpOnly session and no p
   const stale = await fetch(base+'/api/access',{method:'POST',headers:{origin:base,'content-type':'application/json','x-acp-instance-id':'obsolete'},body:'{}'});
   assert.equal(stale.status,409);
   assert.equal(stale.headers.get('set-cookie'),null);
-  const opened = await fetch(base+'/api/access', {method:'POST',headers:{origin:base,'content-type':'application/json'},body:'{}'});
+  const opened = await fetch(base+'/api/access', {method:'POST',headers:{origin:base,'content-type':'application/json',...await opening(base)},body:'{}'});
   assert.equal(opened.status, 200);
   const cookie = opened.headers.get('set-cookie');
   assert.ok(cookie);
@@ -136,7 +144,7 @@ test('look-alike local requests cannot open a session or use one without this ta
     assert.equal(response.headers.get('set-cookie'),null, JSON.stringify(headers));
   }
   // A cookie that leaked to another program, without this tab's instance id, cannot write either.
-  const opened = await fetch(base+'/api/access',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:'{}'});
+  const opened = await fetch(base+'/api/access',{method:'POST',headers:{origin:base,'content-type':'application/json',...await opening(base)},body:'{}'});
   const cookie = opened.headers.get('set-cookie')!.split(';')[0];
   const write = await fetch(base+'/api/app/threads',{method:'POST',headers:{cookie,origin:base,'content-type':'application/json'},body:'{}'});
   assert.equal(write.status,409);

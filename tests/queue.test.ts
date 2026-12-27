@@ -897,7 +897,8 @@ test('the app queues, edits, moves, removes and resumes, and a queued message ke
     assert.equal((await call<ThreadQueue>(`${at}/queue/${b.id}/remove`, {})).body.messages.length, 2);
     assert.equal((await call(`${at}/queue/${b.id}/remove`, {})).status, 409);
 
-    await call(`${at}/stop`, {});
+    // Stop names the turn the person saw running.
+    assert.equal((await call(`${at}/stop`, { turn: (await call<ThreadDetail>(at)).body.turns })).status, 200);
     assert.equal((await call<ThreadDetail>(at)).body.queue.paused?.why, 'stopped');
     const resumed = await call<ThreadQueue>(`${at}/queue/resume`, {});
     assert.deepEqual(resumed.body.messages.map(message => message.text), ['C2']);
