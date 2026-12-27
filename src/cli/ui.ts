@@ -58,6 +58,10 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
     // No connection is kept open for the desktop app. A request cut off when the server dies
     // is resent by the browser on a new connection, with its token and past the app's checks,
     // to whatever listens on the port by then; only a reused connection is resent.
+    // Left open: a request that passed the app's checks in the moments before it heard of the
+    // exit. Its token opens nothing, because the app makes a new one for every server start
+    // (first open, switch, Try Again) and this server keeps it in memory only. Its body, a
+    // prompt say, can still reach the newcomer.
     if (env.ACP_DESKTOP_INSTANCE) response.setHeader('Connection', 'close');
     try {
       const wrongHost=hostRefusal(request.headers.host,allowedHosts);

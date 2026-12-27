@@ -79,10 +79,12 @@ function fakeDeps(run: CommandRunner): SessionDeps {
   };
 }
 
-async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>, trusted: Set<string> = new Set()) {
+async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>, trusted: Set<string> = new Set(), closing = false) {
   const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, deps, trusted);
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    // As acp ui does for the desktop app (src/cli/ui.ts).
+    if (closing) response.setHeader('Connection', 'close');
     if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -264,6 +266,31 @@ test('writes from the configured public address are accepted behind a proxy, oth
     assert.equal(trusted.status, 200);
     assert.equal((await post(base, '/api/app/agents/codex/connect', {}, { origin: 'https://acp.example.org:8443' })).status, 403);
   }, new Set(['https://acp.example.org']));
+});
+
+test('with no connection kept open, the event stream, a large upload and many quick requests still work', async () => {
+  const project = tempProject();
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello' })).json() as ThreadSummary;
+    // The stream keeps the server's Connection: close, and still streams.
+    const stream = await new Promise<{ connection?: string; first: string }>((resolve, reject) => {
+      const request = http.get(`${base}/api/app/threads/${thread.id}/events`, response => {
+        response.once('data', chunk => { resolve({ connection: response.headers.connection, first: String(chunk) }); request.destroy(); });
+      });
+      request.on('error', error => { if (!request.destroyed) reject(error); });
+    });
+    assert.equal(stream.connection, 'close');
+    assert.match(stream.first, /data: /);
+    // Near the attachment limit.
+    const big = Buffer.alloc(9 * 1024 * 1024, 7).toString('base64');
+    const uploaded = await post(base, '/api/app/attachments', { name: 'big.bin', type: 'application/octet-stream', data: big });
+    assert.equal(uploaded.status, 201);
+    // A new connection each time, many at once.
+    for (let round = 0; round < 4; round++) {
+      const answers = await Promise.all(Array.from({ length: 50 }, () => fetch(`${base}/api/app/threads`).then(response => response.status)));
+      assert.deepEqual([...new Set(answers)], [200]);
+    }
+  }, new Set(), true);
 });
 
 test('the event stream sends what happened so far, then new events and thread changes as they come', async () => {

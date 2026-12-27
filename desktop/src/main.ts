@@ -21,7 +21,7 @@ import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
-import { replaceServer } from './core/switch.js';
+import { replaceServer, switchFailure } from './core/switch.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -110,10 +110,12 @@ function serverLog() {
   return fs.createWriteStream(path.join(folder, 'server.log'), { flags: 'a' });
 }
 
-async function startServer(project: string) {
+async function startServer(project: string, wanted: () => boolean = () => true) {
   // Cached pages and assets carry an earlier server's instance; one that
   // used the same port would have them refused. They are local, so cheap to load again.
   await session.defaultSession.clearCache();
+  // A start given up on (its time ran out) must not go on to start a server later.
+  if (!wanted()) throw new Error('This start was given up on');
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const launch = serverLaunch({ acpRoot: acpRoot(), project });
@@ -147,7 +149,9 @@ async function startServer(project: string) {
   }));
   void closeLogWhenDone(log, [child.stdout, child.stderr], exited);
   await waitForHealth(origin, { exited: () => current.exit, instance });
+  if (!wanted()) { if (server === current) server = undefined; retired.add(origin); child.kill(); throw new Error('This start was given up on'); }
   smokeSteps?.push('new server started');
+  if (smokeSteps) smokeStep('new server started');
   return current;
 }
 
@@ -233,30 +237,36 @@ const queued = oneAtATime();
 /** One open at a time: each stops the current server and starts another. */
 function openProject(project: string) { return queued(() => openProjectNow(project)); }
 
+let attempts = 0;
+
 async function openProjectNow(project: string) {
   const settings = readSettings();
   settings.recent = rememberProject(settings.recent, project);
   writeSettings(settings);
   buildMenu(settings.recent);
   for (;;) {
+    const attempt = ++attempts;
     try {
       let started!: Awaited<ReturnType<typeof startServer>>;
+      let shown!: BrowserWindow;
       await replaceServer({
         stop: stopServer,
         unload: async () => { await window?.loadURL('about:blank'); },
-        start: async () => { started = await startServer(project); },
+        start: async () => { started = await startServer(project, () => attempt === attempts); },
+        // Awaited for a new window too: a page that fails to load goes to the retry dialog.
+        load: async () => { shown = window ?? openWindow(false); await shown.loadURL(`${started.origin}/`); },
       }, Boolean(window));
-      // Awaited for a new window too: a page that fails to load goes to the retry dialog.
-      const shown = window ?? openWindow(false);
-      await shown.loadURL(`${started.origin}/`);
       if (process.platform === 'darwin') shown.setRepresentedFilename(project);
       return;
     } catch (error) {
+      // Whatever of this attempt finishes late changes nothing now.
+      attempts++;
       await stopServer();
       if (SMOKE) throw error;
+      // An old page that would not close stays as it is: no new server starts while it may show.
       const { response } = await dialog.showMessageBox({
         type: 'error',
-        message: "acp's server could not start",
+        message: switchFailure(error),
         detail: `${error instanceof Error ? error.message : String(error)}\n\nProject: ${project}\nLog: ${path.join(app.getPath('logs'), 'server.log')}`,
         buttons: ['Try Again', 'Choose Another Project…', 'Show Log', 'Quit'],
         defaultId: 0,
@@ -345,8 +355,8 @@ async function smokeSwitch(shown: BrowserWindow, project: string) {
   const old = server!;
   const steps: string[] = [];
   smokeSteps = steps;
-  old.process.once('exit', () => steps.push('old server exited'));
-  const blank = () => { if (shown.webContents.getURL() === 'about:blank') steps.push('blank page loaded'); };
+  old.process.once('exit', () => { steps.push('old server exited'); smokeStep('old server exited'); });
+  const blank = () => { if (shown.webContents.getURL() === 'about:blank') { steps.push('blank page loaded'); smokeStep('blank page loaded'); } };
   shown.webContents.on('did-finish-load', blank);
   smokeStep('switching');
   try { await openProject(path.resolve(project)); } finally { shown.webContents.off('did-finish-load', blank); smokeSteps = undefined; }

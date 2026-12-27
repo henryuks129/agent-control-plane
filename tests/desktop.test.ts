@@ -334,6 +334,41 @@ test('switching projects unloads the old page before the new server is current',
   assert.deepEqual(order, ['stop', 'start']);
 });
 
+test('a switch step that never finishes ends in an error naming it, so the person can try again', async () => {
+  const { replaceServer } = await import('../desktop/src/core/switch.js');
+  const never = () => new Promise<void>(() => {});
+  const done = async () => {};
+  const limits = { stop: 50, unload: 50, start: 50, load: 50 };
+  const cases: Array<[string, RegExp]> = [['stop', /old server did not stop/], ['unload', /old page did not close/], ['start', /new server did not start/], ['load', /new page did not load/]];
+  for (const [stuck, message] of cases) {
+    const steps = { stop: done, unload: done, start: done, load: done, [stuck]: never };
+    const began = Date.now();
+    await assert.rejects(replaceServer(steps, true, limits), message, stuck);
+    assert.ok(Date.now() - began < 2000, `${stuck} was given up on in time`);
+  }
+  // Steps that finish are unaffected, and the page load comes last.
+  const order: string[] = [];
+  const step = (name: string) => async () => { order.push(name); };
+  await replaceServer({ stop: step('stop'), unload: step('unload'), start: step('start'), load: step('load') }, true, limits);
+  assert.deepEqual(order, ['stop', 'unload', 'start', 'load']);
+});
+
+test('after a switch step that never settles, the next open still runs, and the dialog names that step', async () => {
+  const { replaceServer, switchFailure, SwitchStepError } = await import('../desktop/src/core/switch.js');
+  const { oneAtATime } = await import('../desktop/src/core/queue.js');
+  const open = oneAtATime();
+  const limits = { stop: 50, unload: 50, start: 50, load: 50 };
+  const done = async () => {};
+  const stuck = open(() => replaceServer({ stop: done, unload: () => new Promise<void>(() => {}), start: done, load: done }, true, limits));
+  const failure = await stuck.then(() => null, (error: unknown) => error);
+  assert.ok(failure instanceof SwitchStepError && failure.step === 'unload');
+  const next = await Promise.race([open(async () => 'ran'), new Promise(resolve => setTimeout(() => resolve('blocked'), 1000))]);
+  assert.equal(next, 'ran', 'Open, Open Recent and Reload are not held by the stuck step');
+  assert.match(switchFailure(failure), /previous page/i);
+  assert.match(switchFailure(new SwitchStepError('load', 'x')), /could not show/i);
+  assert.match(switchFailure(new Error('boom')), /server could not start/i);
+});
+
 test('a page left from a stopped server sends nothing to its port', () => {
   const retired = new Set(['http://127.0.0.1:5001']);
   const current = { origin: 'http://127.0.0.1:5002', instance: 'ours' };

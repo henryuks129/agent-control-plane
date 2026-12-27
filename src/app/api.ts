@@ -513,7 +513,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   }
 
   function stream(request: http.IncomingMessage, response: http.ServerResponse, ref: string, after: number, first: ThreadSummary) {
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    // No connection header of its own: under the desktop app the server's Connection: close must stand (src/cli/ui.ts).
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
     let seq = after;
     const readNewEvents=createEventReader(eventsFile(where.dataDir,first.id));
     let waiting: SessionEvent[]=[];
