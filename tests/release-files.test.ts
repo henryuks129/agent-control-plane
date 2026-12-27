@@ -152,8 +152,9 @@ case "$1 $2:$method" in
   "api "*:PATCH) jq --arg n "$name" 'map(if .id == 7 then .name = $n | .prerelease = false else . end)' "$db" | save; jq -r ".[] | select(.id == 7) | $filter" "$db";;
   "api "*:DELETE) jq --argjson id "\${path##*/}" 'map(select(.id != $id))' "$db" | save;;
   "api "*) case "$path" in
-    */releases) jq -r "$filter" "$db";;
-    */matching-refs/*) jq -r "$filter" "$STATE/tags.json";;
+    */releases) [ -z "$LIST_DOWN" ] || exit 1; jq -r "$filter" "$db";;
+    */matching-refs/*) [ -z "$TAGS_DOWN" ] || exit 1; jq -r "$filter" "$STATE/tags.json";;
+    */releases/*) jq -r --argjson id "\${path##*/}" ".[] | select(.id == \\$id) | $filter" "$db";;
     */commits/*) printf '%s\\n' "$TAGGED";;
     *) exit 9;; esac;;
   *) exit 9;;
@@ -171,9 +172,10 @@ function bench(releases: Release[] = [], tagged = '') {
   fs.writeFileSync(at('state/tags.json'), JSON.stringify(tagged ? [{ ref: `refs/tags/${TAG}` }] : []));
   fs.writeFileSync(at('work/files/a.dmg'), 'abc');
   fs.writeFileSync(at('work/files/SHA256SUMS.txt'), 'sum');
+  // As GitHub runs a step that names no shell: with -e, without pipefail.
   const run = (name: string, env: Record<string, string> = {}, cwd = at('work')) => {
     fs.writeFileSync(at('output'), '');
-    const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step(name)], { cwd, encoding: 'utf8', env: {
+    const result = spawnSync('/bin/bash', ['-e', '-c', step(name)], { cwd, encoding: 'utf8', env: {
       PATH: [at('bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(':'), HOME: root, STATE: at('state'), TAGGED: tagged,
       TAG, UNCHECKED: `NOT READY: acp ${TAG}`, GH_REPO: 'o/r', GITHUB_REPOSITORY: 'o/r', GITHUB_SHA: SHA, GITHUB_OUTPUT: at('output'), GITHUB_STEP_SUMMARY: at('summary'), ...env } });
     return { ok: result.status === 0, said: result.stdout + result.stderr, output: fs.readFileSync(at('output'), 'utf8') };
@@ -241,6 +243,44 @@ test('a version tag on another commit stops the draft; one on this commit does n
   assert.match(made.said, /another commit/);
   assert.deepEqual(other.releases(), []);
   assert.ok(bench([], SHA).run(MAKE).ok);
+});
+
+test('a tag lookup that fails stops the draft instead of passing as "no tag"', posix, () => {
+  const { run, releases } = bench([], 'b'.repeat(40));
+  assert.equal(run(MAKE, { TAGS_DOWN: '1' }).ok, false);
+  assert.deepEqual(releases(), []);
+});
+
+test('a draft on another commit is never marked ready, and is removed', posix, () => {
+  const { run, at, releases } = bench();
+  assert.ok(run(MAKE).ok);
+  fs.writeFileSync(at('state/releases.json'), JSON.stringify(releases().map(release => ({ ...release, target_commitish: 'main' }))));
+  assert.equal(run(CHECK).ok, false);
+  assert.match(releases()[0].name, /^NOT READY/);
+  assert.ok(run(CLEAN).ok);
+  assert.deepEqual(releases(), []);
+});
+
+test('a version tag made on another commit while the draft is checked keeps it from being marked ready', posix, () => {
+  const { run, at, releases } = bench();
+  assert.ok(run(MAKE).ok);
+  fs.writeFileSync(at('state/tags.json'), JSON.stringify([{ ref: `refs/tags/${TAG}` }]));
+  const checked = run(CHECK, { TAGGED: 'b'.repeat(40) });
+  assert.equal(checked.ok, false);
+  assert.match(checked.said, /another commit/);
+  assert.match(releases()[0].name, /^NOT READY/);
+  assert.equal(run(CHECK, { TAGS_DOWN: '1' }).ok, false);
+});
+
+test('a clean-up that cannot see the releases says so instead of passing', posix, () => {
+  const { run } = bench();
+  assert.ok(run(MAKE).ok);
+  assert.equal(run(CLEAN, { LIST_DOWN: '1' }).ok, false);
+});
+
+test('a Desktop run started by hand cannot cancel the builds of a release', () => {
+  // In a called workflow github.workflow is the caller's name, so the two differ.
+  assert.match(repoFile('.github/workflows/desktop.yml'), /^  group: \$\{\{ github\.workflow \}\}-builds-\$\{\{ github\.ref \}\}$/m);
 });
 
 test('only main itself, or a matching tag on it, is planned for release', posix, () => {

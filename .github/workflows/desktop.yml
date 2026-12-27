@@ -21,8 +21,10 @@ on:
 permissions:
   contents: read
 
+# Named after the workflow that was started, so a Desktop run on main never
+# cancels the builds of a release.
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: ${{ github.workflow }}-builds-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

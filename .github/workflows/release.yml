@@ -115,7 +115,9 @@ jobs:
             exit 1
           fi
           # Again, after the builds: a tag made meanwhile would name other sources than these files.
-          if [ -n "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref')" ]; then
+          # Held in a variable first: inside [ ] a failed call would pass as "no tag".
+          ref=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref')
+          if [ -n "$ref" ]; then
             tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
             if [ "$tagged" != "$GITHUB_SHA" ]; then
               echo "::error::The tag $TAG is on another commit ($tagged). Raise the version in desktop/package.json."
@@ -157,9 +159,24 @@ jobs:
             echo "::error::GitHub does not hold the files that were built for $TAG."
             exit 1
           fi
+          # The commit and the tag come before the final title: the last step
+          # removes only a draft that still says it is not ready.
+          commit=$(gh api "repos/$GH_REPO/releases/$id" --jq .target_commitish)
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::The draft for $TAG is on $commit, not on the commit that was built."
+            exit 1
+          fi
+          ref=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref')
+          if [ -n "$ref" ]; then
+            tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::The tag $TAG was made on another commit ($tagged) meanwhile. Raise the version in desktop/package.json."
+              exit 1
+            fi
+          fi
           state=$(gh api -X PATCH "repos/$GH_REPO/releases/$id" -f name="acp $TAG" -F prerelease=false \
-            --jq '"\(.draft) \(.prerelease) \(.target_commitish)"')
-          if [ "$state" != "true false $GITHUB_SHA" ]; then
+            --jq '"\(.draft) \(.prerelease)"')
+          if [ "$state" != "true false" ]; then
             echo "::error::The draft for $TAG is not as expected: $state"
             exit 1
           fi
@@ -169,5 +186,5 @@ jobs:
         # an earlier draft, a checked one or a published release.
         if: (failure() || cancelled()) && steps.make.outputs.made == 'true'
         run: |
-          gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft and .tag_name == env.TAG and .name == env.UNCHECKED) | .id' |
-            while read -r id; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
+          ids=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft and .tag_name == env.TAG and .name == env.UNCHECKED) | .id')
+          for id in $ids; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
