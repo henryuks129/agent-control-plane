@@ -90,3 +90,20 @@ export async function closeLogWhenDone(log: NodeJS.WritableStream, outputs: Arra
   await Promise.all(outputs.filter(output => output).map(output => finished(output!).catch(() => undefined)));
   log.end(`--- acp ${why}\n`);
 }
+
+/**
+ * Everything a server start waits for before it forks the server. A start
+ * whose time ran out (replaceServer gave up on it) is checked once more
+ * after the last wait, right before the fork: the person's login shell can
+ * take seconds, and a fork after that would put a server nobody wants
+ * over the one a Try Again is already starting.
+ */
+export async function beforeFork(wanted: () => boolean, steps: { clearCache(): Promise<void>; port(): Promise<number>; shellPath(): Promise<string | undefined> }): Promise<{ port: number; shellPath: string | undefined }> {
+  const givenUp = () => new Error('This start was given up on');
+  await steps.clearCache();
+  if (!wanted()) throw givenUp();
+  const port = await steps.port();
+  const shellPath = await steps.shellPath();
+  if (!wanted()) throw givenUp();
+  return { port, shellPath };
+}

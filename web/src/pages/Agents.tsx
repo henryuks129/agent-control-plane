@@ -7,6 +7,8 @@ import { Page } from '../components/Shell';
 import { AgentMark, Banner, Empty, Skeleton, timeAgo } from '../components/ui';
 import { Icon } from '../icons';
 import { useApp } from '../state';
+import { StepButton } from '../components/StepButton';
+import { hints, isDesktop, type Hint } from '../hints';
 
 const PILL: Record<AgentInfo['readiness'], [string, string]> = {
   ready: ['ok', 'Ready'], 'signed-out': ['warn', 'Signed out'], 'not-installed': ['', 'Not installed'], unchecked: ['', 'Sign-in not checked'],
@@ -29,9 +31,20 @@ function Usage({ agent }: { agent: AgentInfo }) {
 }
 
 function Card({ agent }: { agent: AgentInfo }) {
-  const [connect, setConnect] = useState<{ command: string; steps: string | null } | null>(null);
+  const desktop = isDesktop();
+  const [connect, setConnect] = useState<{ hint: Hint; steps: string | null } | null>(null);
+  const [installNote, setInstallNote] = useState<Hint | null>(null);
   const [pill, label] = PILL[agent.readiness];
-  const ask = async () => { try { setConnect(await api.connect(agent.id)); } catch { setConnect({ command: agent.connectCommand, steps: null }); } };
+  // In the desktop app Connect opens the agent's own sign-in in a terminal window; the command shows only if none could open.
+  const ask = async () => {
+    try {
+      const reply = await api.connect(agent.id, desktop);
+      setConnect({ hint: desktop && !reply.opened ? hints.noTerminal(reply.command) : hints.signIn(desktop, agent.name, reply.command), steps: reply.steps });
+    } catch { setConnect({ hint: desktop ? { text: `acp could not open ${agent.name}'s sign-in. Press Connect to try again.` } : hints.signIn(false, agent.name, agent.connectCommand), steps: null }); }
+  };
+  const install = async () => { const reply = await api.install(agent.id); setInstallNote(reply.opened ? { text: 'The installer is running in a terminal window. When it ends, press Check again.' } : hints.noTerminal(reply.command)); };
+  const single = hints.singleRuns(desktop, agent.id);
+  const toInstall = hints.install(desktop, agent.install);
   return (
     <div className="card">
       <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -41,14 +54,14 @@ function Card({ agent }: { agent: AgentInfo }) {
         <span className={`pill ${pill}`}>{label}</span>
         {agent.installed && agent.readiness !== 'ready' && <button className="quiet" style={{ fontSize: 12 }} onClick={() => void ask()}>Connect</button>}
       </div>
-      {agent.installed && agent.readiness === 'ready' && !agent.canStartThreads && <p className="xs muted" style={{ margin: '8px 0 0' }}>Ready for single runs (<span className="mono">acp run {agent.id}</span>). Threads work with Claude Code, Codex and OpenCode for now.</p>}
-      {!agent.installed && <p className="xs muted" style={{ margin: '8px 0 0' }}>Install with <code className="cmd">{agent.install}</code></p>}
+      {agent.installed && agent.readiness === 'ready' && !agent.canStartThreads && <p className="xs muted" style={{ margin: '8px 0 0' }}>{single.text}{single.command && <> (<span className="mono">{single.command}</span>)</>}</p>}
+      {!agent.installed && <p className="xs muted row" style={{ margin: '8px 0 0', gap: 8 }}>{toInstall.text} {toInstall.command ? <code className="cmd">{toInstall.command}</code> : <StepButton small action="install-agent" work={install} />}</p>}
+      {installNote && <p className="xs muted" style={{ margin: '6px 0 0' }}>{installNote.text}{installNote.command && <> <code className="cmd">{installNote.command}</code></>}</p>}
       {connect && (
         <div className="coord" style={{ marginTop: 10, flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-          <span className="sm">Run this in your terminal. It opens {agent.name}'s own sign-in; acp never sees your password.</span>
-          <code className="cmd">{connect.command}</code>
+          <span className="sm">{connect.hint.text}</span>
+          {connect.hint.command && <code className="cmd">{connect.hint.command}</code>}
           {connect.steps && <span className="xs muted">{connect.steps}</span>}
-          <span className="xs muted">Then press Check again.</span>
         </div>
       )}
       {agent.models && agent.models.length > 0 && (
@@ -82,7 +95,7 @@ export function AgentsPage() {
       {usageError && <Banner tone="bad" icon="alert">Could not refresh usage: {usageError}</Banner>}
       {agentsError && <Banner tone="bad" icon="alert">Could not check the agents: {agentsError}</Banner>}
       {!agents && agentsLoading && <Skeleton rows={4} />}
-      {agents && installed.length === 0 && <Empty icon="agents" title="No agents found" action={<code className="cmd">npm install -g @openai/codex</code>}>Install one, then check again.</Empty>}
+      {agents && installed.length === 0 && <Empty icon="agents" title="No agents found" action={isDesktop() ? <button onClick={() => setShowAll(true)}>Show agents to install</button> : <code className="cmd">{hints.install(false, agents.agents.find(agent => agent.id === 'codex')?.install ?? '').command}</code>}>Install one, then check again.</Empty>}
       <div className="grid">{installed.map(agent => <Card key={agent.id} agent={agent} />)}</div>
       {others.length > 0 && (
         <>
@@ -90,7 +103,7 @@ export function AgentsPage() {
           {showAll && <div className="grid">{others.map(agent => <Card key={agent.id} agent={agent} />)}</div>}
         </>
       )}
-      <p className="xs muted" style={{ marginTop: 12 }}>Usage is each maker's own reading of your plan. Codex reports it when asked; Claude Code reports it through its status line (<span className="mono">acp usage --statusline</span>); OpenCode has no plan limits.</p>
+      {(note => <p className="xs muted" style={{ marginTop: 12 }}>{note.text}{note.command && <> <span className="mono">{note.command}</span></>}</p>)(hints.usageNote(isDesktop()))}
     </Page>
   );
 }

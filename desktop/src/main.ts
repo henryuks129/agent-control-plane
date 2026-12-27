@@ -16,7 +16,7 @@ import { contentSecurityPolicy, inlineScriptHashes } from './core/csp.js';
 import { menuTemplate, type MenuItem } from './core/menu.js';
 import { navigation, permissionAllowed, authorizeDesktopRequest, responseVerdict, requestAllowed } from './core/policy.js';
 import { rememberProject } from './core/recent.js';
-import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail } from './core/server.js';
+import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail, beforeFork } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
@@ -114,13 +114,11 @@ function serverLog() {
 async function startServer(project: string, wanted: () => boolean = () => true) {
   // Cached pages and assets carry an earlier server's instance; one that
   // used the same port would have them refused. They are local, so cheap to load again.
-  await session.defaultSession.clearCache();
-  // A start given up on (its time ran out) must not go on to start a server later.
-  if (!wanted()) throw new Error('This start was given up on');
-  const port = await freePort();
+  // A start given up on meanwhile throws here, before anything is forked.
+  const { port, shellPath } = await beforeFork(wanted, { clearCache: () => session.defaultSession.clearCache(), port: freePort, shellPath: loginShellPath });
   const origin = `http://127.0.0.1:${port}`;
   const launch = serverLaunch({ acpRoot: acpRoot(), project });
-  const env = serverEnvironment({ base: process.env, port, shellPath: await loginShellPath() });
+  const env = serverEnvironment({ base: process.env, port, shellPath });
   const instance = randomBytes(32).toString('hex');
   const token = randomBytes(32).toString('hex');
   env.ACP_DESKTOP_INSTANCE = instance;

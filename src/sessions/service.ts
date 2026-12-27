@@ -2,6 +2,7 @@
 // these, so a session behaves the same however it is reached.
 
 import { execFile } from 'node:child_process';
+import { forApp } from './app-text.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -158,8 +159,8 @@ export async function projectOf(root: string): Promise<string> {
     // The system's own spelling of the path, so the same folder always compares equal (on Windows Git answers with forward slashes).
     return fs.realpathSync.native((await exec('git', ['rev-parse', '--show-toplevel'], { cwd: root })).stdout.trim());
   } catch (error) {
-    if (await gitMissing(error)) throw new Error(`Git is not installed, and acp needs it to keep each thread in its own worktree. ${installGit()}`);
-    throw new Error('This folder is not a Git repository, so sessions cannot have their own worktrees. Run this from your project folder.');
+    if (await gitMissing(error)) throw forApp(new Error(`Git is not installed, and acp needs it to keep each thread in its own worktree. ${installGit()}`), 'git-missing', 'Git is not installed, and acp needs it to keep each thread in its own worktree. Install Git, then open the project again.');
+    throw forApp(new Error('This folder is not a Git repository, so sessions cannot have their own worktrees. Run this from your project folder.'), 'not-git', 'This folder is not a Git repository, so threads cannot have their own worktrees.');
   }
 }
 
@@ -185,7 +186,7 @@ export async function checkHasCommit(project: string): Promise<string> {
   try {
     return (await exec('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: project })).stdout.trim();
   } catch {
-    throw new Error('This repository has no commits yet, and a thread starts from one. Make a first commit (git add -A, then git commit -m "First commit"), then start the thread again.');
+    throw forApp(new Error('This repository has no commits yet, and a thread starts from one. Make a first commit (git add -A, then git commit -m "First commit"), then start the thread again.'), 'no-commits', 'This repository has no commits yet, and a thread starts from one. Make a first commit, then start the thread again.');
   }
 }
 
@@ -286,7 +287,7 @@ export async function checkReady(agent: ReturnType<typeof sessionAgent>, run: Co
   if (!status.installed) throw new Error(`${agent.name} is not installed. To install it, run: ${agent.install}`);
   if (status.cannotStart) throw new Error(`${agent.name} cannot be started: ${status.cannotStart}`);
   // Ready, not only signed in: OpenCode's free models need no sign-in.
-  if (!status.ready) throw new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`);
+  if (!status.ready) throw forApp(new Error(`${agent.name} is not signed in. Run acp connect ${agent.id} (it opens ${signInCommand(agent)})`), 'not-signed-in', `${agent.name} is not signed in. Sign in on the Agents page, then try again.`);
 }
 
 /**
@@ -462,7 +463,7 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps):
     // to signal and no way to see it end. The stop is recorded: the worker
     // checks for it before starting the agent, and a stop repeated once the
     // worker is recorded can confirm it. Elapsed time proves nothing about a detached worker.
-    throw new Error(`${session.name} is still starting, so its stop is not confirmed yet. Run acp stop ${session.name} again once worker ownership is recorded.`);
+    throw forApp(new Error(`${session.name} is still starting, so its stop is not confirmed yet. Run acp stop ${session.name} again once worker ownership is recorded.`), 'still-starting', `${session.name} is still starting, so its stop is not confirmed yet. Stop it again in a moment.`);
   } else {
     deps.stopProcess(session.pid);
     if (!(await gone(session.pid, deps))) {

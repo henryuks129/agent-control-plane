@@ -39,7 +39,7 @@ export function NotBuiltPage({ title, what }: { title: string; what: string }) {
   );
 }
 
-export function FullPage({ title, text, command, onRetry, busy }: { title: string; text: string; command?: string; onRetry: () => void; busy?: boolean }) {
+export function FullPage({ title, text, command, onRetry, busy, step }: { title: string; text: string; command?: string; onRetry: () => void; busy?: boolean; step?: ReactNode }) {
   return (
     <div className="scroll" style={{ height: '100%', background: 'var(--surface)' }}>
       <div className="center"><div className="hero">
@@ -47,7 +47,7 @@ export function FullPage({ title, text, command, onRetry, busy }: { title: strin
         <h2 style={{ marginTop: 28 }}>{title}</h2>
         <p>{text}</p>
         {command && <code className="mono card" style={{ display: 'block' }}>{command}</code>}
-        <div className="row" style={{ marginTop: 18 }}><button className="primary" onClick={onRetry} disabled={busy}><Icon name="refresh" />Try again</button></div>
+        <div className="row" style={{ marginTop: 18 }}>{step}<button className={step ? 'quiet' : 'primary'} onClick={onRetry} disabled={busy}><Icon name="refresh" />Try again</button></div>
       </div></div>
     </div>
   );

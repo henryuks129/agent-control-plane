@@ -58,7 +58,11 @@ test('the page for a missing project shows the actual problem, with the desktop 
   const desktop = noProjectPage('This folder is not a Git repository, so sessions cannot have their own worktrees.', true);
   assert.match(desktop.text, /File › Open Project/);
   assert.doesNotMatch(desktop.text, /acp ui/);
-  assert.equal(desktop.command, 'git init');
+  assert.equal(desktop.command, undefined, 'the desktop app asks for no terminal work');
+  assert.equal(desktop.action, 'git-init');
+  assert.equal(noProjectPage(missing, true, 'darwin').action, 'install-git');
+  assert.equal(noProjectPage(missing, true, 'linux').action, undefined, 'there is no installer acp can start on Linux');
+  assert.doesNotMatch(noProjectPage(missing, true, 'linux').text, /apt|sudo|xcode-select/);
   const terminal = noProjectPage(undefined, false);
   assert.match(terminal.text, /acp ui/);
   assert.equal(terminal.command, 'git init');
@@ -79,4 +83,18 @@ test('clicking the Dock icon with no window asks for a project when none is open
   assert.equal(onActivate({ hasWindow: false, hasServer: true }), 'open-window');
   assert.equal(onActivate({ hasWindow: true, hasServer: true }), 'nothing');
   assert.equal(onActivate({ hasWindow: true, hasServer: false }), 'nothing');
+});
+
+test('a server start given up on while its port or PATH is still being found starts no server', async () => {
+  const { beforeFork } = await import('../desktop/src/core/server.js');
+  let wanted = true;
+  const steps = {
+    clearCache: async () => {},
+    port: async () => 5001,
+    // The person's login shell can take seconds; the start runs out of time meanwhile.
+    shellPath: async () => { wanted = false; return '/usr/bin'; },
+  };
+  await assert.rejects(beforeFork(() => wanted, steps), /given up on/);
+  wanted = true;
+  assert.deepEqual(await beforeFork(() => wanted, { ...steps, shellPath: async () => '/usr/bin' }), { port: 5001, shellPath: '/usr/bin' });
 });

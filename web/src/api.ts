@@ -12,7 +12,9 @@ export type * from '../../src/app/contracts';
 
 /** A reply from acp that says no. `offline` is true when acp could not be reached at all. */
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public offline = false) { super(message); }
+  /** What kind of refusal, when acp says (no-commits, not-signed-in, …), so a page can offer the button that fixes it. */
+  code?: string;
+  constructor(public status: number, message: string, public offline = false, code?: string) { super(message); if (code) this.code = code; }
 }
 
 // The project the page is showing. Project routes carry it; without it the
@@ -46,7 +48,7 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   const text = await response.text();
   let body: unknown;
   try { body = text ? JSON.parse(text) : {}; } catch { throw new ApiError(response.status, `Unexpected reply from acp (${response.status})`); }
-  if (!response.ok) throw new ApiError(response.status, (body as { error?: string }).error ?? response.statusText);
+  if (!response.ok) throw new ApiError(response.status, (body as { error?: string }).error ?? response.statusText, false, (body as { code?: string }).code);
   return body as T;
 }
 
@@ -56,7 +58,14 @@ const enc = encodeURIComponent;
 export const api = {
   overview: () => call<Overview>('/overview'),
   agents: (refresh = false) => call<AgentsResponse>(`/agents${refresh ? '?refresh=1' : ''}`),
-  connect: (id: string) => post<ConnectResponse>(`/agents/${enc(id)}/connect`),
+  connect: (id: string, open = false) => post<ConnectResponse>(`/agents/${enc(id)}/connect`, { open }),
+  install: (id: string) => post<ConnectResponse>(`/agents/${enc(id)}/install`, { open: true }),
+  initMemory: () => post<MemoryResponse>('/memory/init'),
+  acceptProposal: (name: string) => post<MemoryResponse>('/memory/accept', { name }),
+  installGit: () => post<{ started: boolean }>('/git/install'),
+  gitInit: (path?: string) => post<{ root: string }>('/projects/git-init', path ? { path } : {}),
+  firstCommit: (path?: string) => post<{ root: string }>('/projects/first-commit', path ? { path } : {}),
+  output: (id: string) => call<{ text: string; cut: boolean }>(`/threads/${enc(id)}/output`),
   refreshUsage: () => post<AgentsResponse>('/usage/refresh'),
   threads: () => call<{ threads: ThreadSummary[] }>('/threads'),
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),

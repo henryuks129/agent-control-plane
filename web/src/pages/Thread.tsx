@@ -11,6 +11,8 @@ import { AgentMark, AgentText, Banner, ContextChips, Empty, StateLabel, Symbol, 
 import { Icon } from '../icons';
 import { Link, navigate } from '../router';
 import { useApp } from '../state';
+import { StepButton } from '../components/StepButton';
+import { hints, isDesktop } from '../hints';
 
 type Block = { kind: 'message' | 'error'; text: string; seq: number } | { kind: 'tools'; items: RunEvent[]; seq: number };
 
@@ -231,7 +233,7 @@ export function ThreadPage({ id }: { id: string }) {
               ))}
               {noEvents && thread.checkpoint?.lastMessage && (
                 <div className="msg"><div className="by"><Symbol size={20} /><strong>acp</strong>From the last checkpoint</div><AgentText text={thread.checkpoint.lastMessage} />
-                  <p className="xs muted">This thread ran before live events were recorded. Its full output: <code className="cmd">acp follow {thread.name}</code></p></div>
+                  <OldOutput id={thread.id} name={thread.name} /></div>
               )}
               {thread.decided && (
                 <div className="event"><Icon name={thread.decided === 'approved' ? 'check' : 'close'} /><div className="grow">{thread.decided === 'approved' ? 'You approved these changes' : 'You rejected these changes'}<small>{thread.decided === 'approved' ? 'They were written to your project. acp did not commit them.' : 'Nothing was applied.'}</small></div><Link className="link" to={`/review/${thread.id}`}>Details</Link></div>
@@ -244,6 +246,19 @@ export function ThreadPage({ id }: { id: string }) {
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>
+    </>
+  );
+}
+
+/** For a thread from before live events were recorded: its whole output, by button in the desktop app. */
+function OldOutput({ id, name }: { id: string; name: string }) {
+  const hint = hints.oldOutput(isDesktop(), name);
+  const [output, setOutput] = useState<{ text: string; cut: boolean } | null>(null);
+  if (hint.command) return <p className="xs muted">{hint.text} <code className="cmd">{hint.command}</code></p>;
+  return (
+    <>
+      <p className="xs muted row" style={{ gap: 8 }}>{hint.text} {!output && <StepButton small action="show-output" work={async () => setOutput(await api.output(id))} />}</p>
+      {output && <div className="card" style={{ padding: 0 }}><pre className="textblock">{output.cut ? '…\n' : ''}{output.text || 'No output was recorded.'}</pre></div>}
     </>
   );
 }

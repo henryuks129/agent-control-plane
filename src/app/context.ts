@@ -10,6 +10,7 @@
 // person's words are kept apart, for the page to show as written.
 
 import { execFile } from 'node:child_process';
+import { forApp } from '../sessions/app-text.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -103,7 +104,7 @@ export function resolveContext(root: string, dataDir: string, input: unknown): R
   const available = availableSkills(root);
   const skills = names(raw.skills, 'skills').map(name => available.find(skill => skill.name === name) ?? (() => { throw new ContextError(400, `No skill called "${name}"`); })());
   const servers = loadAllMcp(root);
-  const mcp = names(raw.mcp, 'mcp').map(name => { if (!Object.hasOwn(servers, name)) throw new ContextError(400, `No MCP server called "${name}". Bring it in with acp import`); return name; });
+  const mcp = names(raw.mcp, 'mcp').map(name => { if (!Object.hasOwn(servers, name)) throw forApp(new ContextError(400, `No MCP server called "${name}". Bring it in with acp import`), 'no-mcp', `No MCP server called "${name}" is set up for acp.`); return name; });
   if (!attachments.length && !folders.length && !skills.length && !mcp.length) return null;
   return { attachments, folders, skills, mcp };
 }

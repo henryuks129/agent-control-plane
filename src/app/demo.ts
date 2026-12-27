@@ -36,7 +36,7 @@ export const api = {
   memory: () => read(memory), resolve: (file: string) => read({ file, sections: [{ layer: 'project' as const, title: 'Project memory', bytes: 128 }], omittedRules: [] }),
   slash: () => read({entries: []}), capabilities: () => read({commands: [], skills: [], mcp: []}),
   browse: (_path: string) => read({path: root, parent: null, entries: []}), projectFolders: (_path: string) => read({path: '.', parent: null, entries: []}),
-  start: (_request: NewThreadRequest) => blocked(), send: (_id: string, _text: string, ..._rest: unknown[]) => blocked(), stop: (_id: string) => blocked(), decide: (_id: string, _request: DecideRequest) => blocked(), connect: (_id: string) => blocked(),
+  start: (_request: NewThreadRequest) => blocked(), send: (_id: string, _text: string, ..._rest: unknown[]) => blocked(), stop: (_id: string) => blocked(), decide: (_id: string, _request: DecideRequest) => blocked(), connect: (_id: string, _open?: boolean) => blocked(), install: (_id: string) => blocked(), initMemory: () => blocked(), acceptProposal: (_name: string) => blocked(), installGit: () => blocked(), gitInit: (_path?: string) => blocked(), firstCommit: (_path?: string) => blocked(), output: (_id: string) => blocked(),
   editQueued: (..._args: unknown[]) => blocked(), moveQueued: (..._args: unknown[]) => blocked(), removeQueued: (..._args: unknown[]) => blocked(), resumeQueue: (_id: string) => blocked(),
   addProject: (_path: string) => blocked(), cloneProject: (_url: string, _parent: string) => blocked(), removeProject: (_id: string) => blocked(), upload: (_file: File) => blocked(),
 };

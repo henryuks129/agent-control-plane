@@ -22,6 +22,8 @@ export interface ProjectInfo {
   branch: string | null;
   /** Why the project cannot be used, for example "not a Git repository". */
   problem?: string;
+  /** What kind of problem, so the desktop app can offer the button that fixes it: not-git, git-missing. */
+  problemCode?: string;
 }
 
 export interface Overview {
@@ -102,6 +104,8 @@ export interface ConnectResponse {
   /** Signing in opens a browser and belongs to the person, so the app hands back the command. */
   command: string;
   steps: string | null;
+  /** True when acp opened a terminal window that runs the agent's own installer or sign-in. */
+  opened?: boolean;
 }
 
 // ---- Threads ----
