@@ -107,6 +107,7 @@ Set these in the environment or in `.env`, then restart acp.
 | The microphone is blocked | Allow it for the page in the browser. On a Mac, also allow the browser under System Settings → Privacy & Security → Microphone |
 | No microphone was found | Connect one, then try again |
 | acp did not hear anything | Check that the right microphone is chosen and not muted |
+| acp heard you, but got no words back | Click Try again; acp still has the recording. If it keeps happening, talk closer to the microphone, or use a larger model |
 | The speech program could not open the model | The download is incomplete or damaged. Download it again |
 | It took too long | Record a shorter part, or use a smaller model |
 

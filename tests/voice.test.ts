@@ -51,7 +51,9 @@ function computer(script: string, options: { model?: string | null } = {}) {
   };
 }
 
-const SPEAK = `const audio = fs.readFileSync(0); note({ args, given, mode: fs.statSync(given[0].slice(1)).mode & 0o777, bytes: audio.length, env: Object.keys(process.env) }); console.log('\\n Hello from acp.\\n');`;
+// Like the real program since 1.8: with the recording on standard input and no
+// name for its output, it takes that name to be "-" too and prints no text.
+const SPEAK = `const audio = fs.readFileSync(0); note({ args, given, mode: fs.statSync(given[0].slice(1)).mode & 0o777, bytes: audio.length, env: Object.keys(process.env) }); const of = args.indexOf('-of'); if (of >= 0 && args[of + 1] !== '-') console.log('\\n Hello from acp.\\n');`;
 const failure = (status: number, message: RegExp) => (error: unknown) => {
   assert.ok(error instanceof VoiceError, String(error));
   assert.equal(error.status, status);
@@ -144,10 +146,11 @@ test('the recording goes in on standard input and the words come back', posix, a
     assert.equal(text, 'Hello from acp.');
     const seen = pc.seen();
     assert.equal(seen.bytes, audio.length);
-    assert.equal(seen.args[seen.args.indexOf('-f') + 1], '-');
-    assert.equal(seen.args[seen.args.indexOf('-l') + 1], 'en');
-    // Handed over as one argument, never read by a shell.
-    assert.equal(seen.args[seen.args.indexOf('--prompt') + 1], 'Words used here: CodeRabbit, $(touch oops); "x", two lines.');
+    // Every option, because one more or less changes what the real program does:
+    // without -of it prints nothing, and with -otxt or its like it writes a file.
+    // Checked by hand with whisper-cli 1.9.6 and real speech; do that again when this list changes.
+    assert.deepEqual(seen.args, ['-m', path.join(pc.models, 'ggml-small.en.bin'), '-f', '-', '-l', 'en', '-nt', '-np', '-of', 'text',
+      '--prompt', 'Words used here: CodeRabbit, $(touch oops); "x", two lines.']);
     // Any program on the computer can read a command line, so project words stay off it.
     assert.equal(seen.given.length, 1);
     assert.doesNotMatch(seen.given[0], /CodeRabbit/);
@@ -289,7 +292,8 @@ test('a very long line does not hold up the server', () => {
     const began = performance.now();
     hintWords('demo', line);
     const took = performance.now() - began;
-    assert.ok(took < 1000, `${line.slice(0, 6)}: ${Math.round(took)} ms`);
+    // Reading the line again for every word took minutes; a busy computer takes a few seconds.
+    assert.ok(took < 10_000, `${line.slice(0, 6)}: ${Math.round(took)} ms`);
   }
 });
 

@@ -180,9 +180,12 @@ export function createRecorder(deps: RecorderDeps) {
     try {
       const text = await deps.transcribe(wav, request.signal);
       if (current !== run) return;
+      // Only a recording with a clear sound gets this far, so no words means
+      // something went wrong, and what was said must not be lost.
+      if (!text) return idle({ tone: 'warn', text: 'acp heard you, but got no words back from the speech program. The recording is kept.', retry: true });
       unsent = null;
-      if (text) deps.insert(text);
-      idle(text ? after : { tone: 'warn', text: 'No words were found in the recording.' });
+      deps.insert(text);
+      idle(after);
     } catch (error) {
       if (current === run) idle({ tone: 'bad', text: words(error), retry: true });
     }

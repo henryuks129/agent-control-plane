@@ -137,6 +137,10 @@ export function whisperEngine({ env = process.env, home = os.homedir(), platform
     if (busy) throw new VoiceError(429, 'acp is still working on another recording. Try again when it is done.');
     // Models named .en know only English; the others are asked to find the language.
     const args = ['-m', model, '-f', '-', '-l', /\.en\b/.test(path.basename(model)) ? 'en' : 'auto', '-nt', '-np'];
+    // Since 1.8 the program names its output after its input. For "-" that means
+    // it prints nothing, so it gets another name. No file is written: that takes
+    // one of the options that choose a format.
+    args.push('-of', 'text');
     if (hints.length) args.push('--prompt', `Words used here: ${hints.join(', ')}.`);
     busy = true;
     let folder: string | undefined;

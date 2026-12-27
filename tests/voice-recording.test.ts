@@ -334,14 +334,18 @@ test('a message is not sent while a recording could still add to it', () => {
   for (const state of [{ phase: 'starting' }, { phase: 'listening', seconds: 0, level: 0 }, { phase: 'asking', heard: true }, { phase: 'writing' }] as const) assert.equal(isBusy(state), true);
 });
 
-test('no words found is said, not inserted', async () => {
-  const s = setup({ transcribe: async () => '' });
+test('when loud speech gives no words, acp says so and keeps the recording', async () => {
+  const sent: number[] = [];
+  const s = setup({ transcribe: async wav => { sent.push(wav.length); return sent.length === 1 ? '' : 'Hello.'; } });
   await s.recorder.toggle();
   await s.pass(3, TALK);
   await s.recorder.toggle();
   assert.deepEqual(s.inserted, []);
   const state = s.recorder.state();
-  assert.ok(state.phase === 'idle' && /No words/.test(state.notice?.text ?? ''));
+  assert.ok(state.phase === 'idle' && /no words/.test(state.notice?.text ?? '') && state.notice?.retry, JSON.stringify(state));
+  await s.recorder.retry();
+  assert.deepEqual(s.inserted, ['Hello.']);
+  assert.equal(sent[1], sent[0], 'the same recording is used');
 });
 
 // ---- Audio and text helpers ----
