@@ -1430,3 +1430,24 @@ test("a server's retried release waits only the server's short time for the lock
   }
   assert.ok(longest < 1000, `the event loop was held for ${longest} ms`);
 });
+
+test('an OpenCode conversation an older ACP began is not resumed: it would go on editing the project', async () => {
+  const project = tempProject();
+  const { run, calls } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'edit' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const id = new SessionStore(project.dataDir).get(session.id)!.agentSessionId;
+  assert.ok(id, 'one begun now is kept');
+
+  // As an older ACP records it: the conversation, and nothing about its folder.
+  const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  db.prepare('UPDATE sessions SET agent_session_id=? WHERE id=?').run('ses_older', session.id);
+  db.close();
+  assert.equal(new SessionStore(project.dataDir).get(session.id)!.agentSessionId, undefined);
+  await sendFollowUp(where(project), session.id, 'And now?', deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const last = calls.at(-1)!;
+  assert.ok(!last.args.includes('ses_older') && !last.args.includes('--session'));
+  assert.match(last.input!, /Remember PELICAN[\s\S]*And now\?|And now\?[\s\S]*Remember PELICAN/, 'the new conversation gets the earlier request');
+});
