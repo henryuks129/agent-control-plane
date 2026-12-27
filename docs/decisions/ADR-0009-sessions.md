@@ -81,7 +81,8 @@ messages, the commands it ran) to the output log instead of raw events.
 
 ACP does not try to guess whether an agent's last message is a question: that
 would be model judgment presented as fact (AGENTS.md rule 12). A clean finish
-is `done`; the person reads the answer and decides.
+is `done`; the person reads the answer and decides. An agent that has to ask
+uses the tool in §10, which is a recorded fact and not a guess.
 
 ### 4. Running in the background, following and stopping
 
@@ -245,6 +246,45 @@ message: it stays beside any newer reason for the pause until the person
 resumes the queue or removes the message. A turn it finished or stopped is
 not sent again. If it stopped a turn, or ended one that needed the person,
 what waited behind that turn stays paused until Resume.
+
+### 10. Questions for the person
+
+An agent sometimes needs a decision only the person can give. These agents run
+without a terminal, so their own question tools have nobody to ask: one
+reports success and shows the question to nobody.
+
+ACP gives each turn one MCP tool instead, `ask_user`. It takes up to eight
+questions, each with up to four choices, records them, and tells the agent to
+end its turn. The session then shows `needs you`, with the questions above the
+message box. The person picks a choice or writes their own words, and the
+answers start the next turn of the same conversation.
+
+**Why the turn ends.** An agent that waited for the answer would hold a
+session slot and its memory for hours, and a restart would lose the question.
+An ended turn survives both.
+
+**The first request says so.** The tool's description was not enough in
+practice: the agent asked in its reply, which ends the turn as `done`. A short
+note goes with the request that starts a conversation, and only when the agent
+was given the tool.
+
+**While a question is open** the queue behind it waits, without a pause of its
+own, and any other message waits in the queue. Stop cancels the question. One
+transaction takes the question and opens the answer's turn, so an answer is
+used once; a turn that never reached the agent leaves the question open again.
+An agent that outlives its turn can no longer ask.
+
+**What the tool may do.** Only ask. It is started for one turn, and secrets
+and control characters are removed from its text, which is shown as plain
+text. It is added to the turn's own settings and never to the person's. Where
+it cannot be passed safely (some paths on Windows), the agent runs without it.
+
+**In the terminal.** `acp sessions <session>` shows the questions and
+`acp answer <session> "<answer>"...` answers them, in order. The number of a
+choice stands for that choice.
+
+**Storage.** `session_questions`: session, turn, questions, state, and the
+session as it was, to go back to when the answer's turn does not start.
 
 ## Consequences
 

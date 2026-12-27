@@ -77,6 +77,16 @@ export function askTool(by: AskedBy): Tool {
   };
 }
 
+/**
+ * Sent with the request that starts a conversation. The tool's description is
+ * not enough: an agent asks in its reply, which ends the turn as done, or with
+ * a question tool of its own that reports success with nobody there. Codex
+ * 0.160.0 is told by its built-in instructions to use the two named here.
+ */
+export const ASK_NOTE = `# Asking the person
+Nobody reads along while you work. When you need a decision or a fact only the person can give, call the ask_user tool of the ${SERVER} MCP server with everything you need to know, then end your turn: their answer is the next message. A question in your reply does not wait for an answer, and no other tool reaches them (not request_user_input_async or send_user_message_async either).
+`;
+
 export interface AskSetup {
   args: string[];
   env?: Record<string, string>;

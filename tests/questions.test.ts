@@ -102,6 +102,7 @@ test('a turn that asked ends waiting for the person, and the answer carries on t
   await p.work(id);
   assert.equal(p.get(id).status, 'done');
   assert.equal(p.inputs.length, 2);
+  assert.ok(!p.inputs[0].includes('ask_user'), 'an agent without the tool is not told of it');
   assert.match(p.inputs[1], /Which colour should the button be\?\n+Blue/);
   assert.ok(p.calls[1].includes('resume') && p.calls[1].includes('thread-1'), 'the same conversation');
 });
@@ -321,6 +322,8 @@ test('the worker gives the agent a tool that works, and leaves no config behind'
   assert.match(called.result.content[0].text, /End your turn/);
   await runTurn(p.where, id, { run: p.run, askTool: () => TOOL });
   assert.ok(p.calls[0].some(arg => arg.includes('acp_session')));
+  // Without being told, an agent asks in its reply or with a tool of its own, and neither waits for an answer.
+  assert.match(p.inputs[0], /ask_user tool of the acp_session/);
   assert.equal(p.get(id).status, 'needs you');
   assert.ok(!fs.existsSync(path.join(p.where.dataDir, 'sessions', id, 'ask-tool.json')));
 });

@@ -17,7 +17,7 @@ import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { agentErrorDetail, newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
-import { askSetup, type AskTool } from './ask.js';
+import { ASK_NOTE, askSetup, type AskTool } from './ask.js';
 import { checkpointMessage, nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
@@ -94,7 +94,7 @@ function eventWriter(dataDir: string, sessionId: string, turn: number) {
  * agent already holds the earlier turns, so sending them again would only
  * spend tokens (ADR-0002).
  */
-async function promptFor(session: Session, dataDir: string, request: string, earlier: string[]): Promise<string> {
+async function promptFor(session: Session, dataDir: string, request: string, earlier: string[], canAsk: boolean): Promise<string> {
   const memory = renderBundle(resolveMemory({
     project: loadProjectMemory(session.project),
     user: loadUserMemory(dataDir),
@@ -109,7 +109,7 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   // A conversation started again (the first failed to begin, or the thread
   // moved to another agent) still needs to know what was asked before.
   const history = earlier.length ? `# Earlier requests in this session\nTheir work so far is already in this worktree.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
-  return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
+  return composePrompt(request, [memory, note, canAsk ? ASK_NOTE : '', history].filter(Boolean).join('\n'));
 }
 
 export async function gitState(session: Session, inspect: (args: string[]) => Promise<string> = async args => (await exec('git', args, { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout): Promise<{ changed: string[]; commits: number; gitInspection: { changed: boolean; commits: boolean } }> {
@@ -212,7 +212,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // here; it is recorded once the turn shows the conversation exists.
   const firstTurn = !session.agentSessionId;
   const chosenId = firstTurn ? newAgentSessionId(session.agent) : session.agentSessionId;
-  const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier) : request;
+  const configFile = path.resolve(dataDir, 'sessions', session.id, 'ask-tool.json');
+  const ask = deps.askTool && session.launch ? askSetup(session.agent, deps.askTool(session.id, n, session.launch), { configFile, platform: process.platform, env: process.env }) : undefined;
+  const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier, ask !== undefined) : request;
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
   let reported = session.agentSessionId;
@@ -252,8 +254,6 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
   if (!store.turnOpen(session.id, n)) return;
 
-  const configFile = path.resolve(dataDir, 'sessions', session.id, 'ask-tool.json');
-  const ask = deps.askTool && session.launch ? askSetup(session.agent, deps.askTool(session.id, n, session.launch), { configFile, platform: process.platform, env: process.env }) : undefined;
   if (ask?.config) fs.writeFileSync(configFile, ask.config);
 
   let agentPid: number | undefined;

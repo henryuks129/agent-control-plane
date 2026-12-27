@@ -238,3 +238,16 @@ stays in the thread. Press Resume, or:
 ```bash
 acp send fix-login --resume
 ```
+
+### Answer an agent's question
+
+An agent that needs a decision from you asks, and its thread shows "Needs your
+answer". Pick a choice or write your own words, and send. In the terminal,
+`acp sessions fix-login` shows the questions; answer them in order, by the
+number of a choice or in your own words:
+
+```bash
+acp answer fix-login 2 "240 px"
+```
+
+What is queued waits until you have answered. Stop cancels the question.
