@@ -125,12 +125,17 @@ fs.writeFileSync(path.join(build, 'icon.png'), draw(1024, { inset: 0, markShare:
 // macOS's tile: 824 of 1024 pixels with a shadow. At 32 pixels and under the
 // mark is drawn larger and without the shadow, so the a and its hole still
 // read in a menu or a list.
-const set = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-icon-')) + '/acp.iconset';
-fs.mkdirSync(set);
-for (const [name, size] of [['16x16', 16], ['16x16@2x', 32], ['32x32', 32], ['32x32@2x', 64], ['128x128', 128], ['128x128@2x', 256], ['256x256', 256], ['256x256@2x', 512], ['512x512', 512], ['512x512@2x', 1024]]) {
-  const small = size <= 32;
-  fs.writeFileSync(path.join(set, `icon_${name}.png`), draw(size, { inset: 100 / 1024, markShare: small ? 0.64 : 0.52, shadow: !small }));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-icon-'));
+const set = path.join(temp, 'acp.iconset');
+// Removed however it ends, iconutil failing included.
+try {
+  fs.mkdirSync(set);
+  for (const [name, size] of [['16x16', 16], ['16x16@2x', 32], ['32x32', 32], ['32x32@2x', 64], ['128x128', 128], ['128x128@2x', 256], ['256x256', 256], ['256x256@2x', 512], ['512x512', 512], ['512x512@2x', 1024]]) {
+    const small = size <= 32;
+    fs.writeFileSync(path.join(set, `icon_${name}.png`), draw(size, { inset: 100 / 1024, markShare: small ? 0.64 : 0.52, shadow: !small }));
+  }
+  execFileSync('iconutil', ['-c', 'icns', set, '-o', path.join(build, 'icon.icns')]);
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true });
 }
-execFileSync('iconutil', ['-c', 'icns', set, '-o', path.join(build, 'icon.icns')]);
-fs.rmSync(path.dirname(set), { recursive: true });
 console.log('wrote desktop/build/icon.png and icon.icns');
