@@ -1,10 +1,14 @@
+import { needsThreadDetail, groupByTurn, coalesced } from '../thread-state';
 // One live thread: the requests, the agent's messages and tool calls as they
 // stream in, how each turn ended, and the agent panel.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type TurnContext } from '../api';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
+import { afterQueue } from '../../../src/app/agent-state';
+import { newerQueue } from '../../../src/app/queue-view';
 import { Composer } from '../components/Composer';
+import { Queue } from '../components/Queue';
 import { Top } from '../components/Shell';
-import { AgentMark, AgentText, Banner, Empty, StateLabel, Symbol, timeAgo } from '../components/ui';
+import { AgentMark, AgentText, Banner, ContextChips, Empty, StateLabel, Symbol, timeAgo } from '../components/ui';
 import { Icon } from '../icons';
 import { Link, navigate } from '../router';
 import { useApp } from '../state';
@@ -24,16 +28,6 @@ function blocks(events: RunEvent[]): Block[] {
     }
   }
   return out;
-}
-
-function ContextChips({ context }: { context: TurnContext }) {
-  const items = [
-    ...context.attachments.map(file => ({ icon: (file.type.startsWith('image/') ? 'image' : 'file') as 'image' | 'file', label: file.name })),
-    ...context.folders.map(folder => ({ icon: 'folder' as const, label: folder })),
-    ...context.skills.map(name => ({ icon: 'library' as const, label: name })),
-    ...context.mcp.map(name => ({ icon: 'link' as const, label: name })),
-  ];
-  return <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>{items.map(item => <span className="chip" key={`${item.icon}${item.label}`}><Icon name={item.icon} />{item.label}</span>)}</div>;
 }
 
 function Turn({ n, request, context, events, agent, live, last, thread }: { n: number; request: string; context: TurnContext | null; events: RunEvent[]; agent: string | null; live: boolean; last: boolean; thread: ThreadDetail }) {
@@ -116,6 +110,10 @@ function AgentPanel({ thread, agent, changes, onClose }: { thread: ThreadDetail;
   );
 }
 
+/** `next` with the newer of the queue the page shows and `queue`. */
+const withQueue = (shown: ThreadDetail | null, next: ThreadDetail, queue: ThreadQueue): ThreadDetail =>
+  ({ ...next, queue: shown?.id === next.id ? newerQueue(shown.queue, queue) : queue });
+
 export function ThreadPage({ id }: { id: string }) {
   const { overview, agents, reloadThreads, noteOffline } = useApp();
   const [thread, setThread] = useState<ThreadDetail | null>(null);
@@ -130,24 +128,34 @@ export function ThreadPage({ id }: { id: string }) {
   const [nextModel, setNextModel] = useState<string | null>(null);
   // Loads can finish out of order; only the latest one is shown.
   const generation = useRef(0);
+  const loadedTurns = useRef<number | null>(null);
+  // Status and turn count the last good load saw, and the latest a summary asked for.
+  const loadedKey = useRef('');
+  const wantedKey = useRef('');
 
-  const load = useCallback(async () => {
+  // One detail load at a time, and one more after it if a summary asked meanwhile (coalesced).
+  const load = useMemo(() => coalesced(async () => {
     const mine = ++generation.current;
     const latest = () => mine === generation.current;
     try {
       const next = await api.thread(id);
       if (!latest()) return;
-      setThread(next);
+      loadedTurns.current = next.turnsList.length;
+      loadedKey.current = `${next.status}|${next.turnsList.length}`;
+      setThread(current => withQueue(current, next, next.queue));
       setError(null);
       api.changes(id).then(found => { if (latest()) setChanges(found); }, () => { if (latest()) setChanges(null); });
     } catch (failure) {
       if (!latest()) return;
       noteOffline(failure);
-      setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
+      // A failed refresh keeps the detail already shown; the error page is only for a thread never loaded.
+      if (loadedTurns.current === null) setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
     }
-  }, [id, noteOffline]);
+  }, () => wantedKey.current !== loadedKey.current), [id, noteOffline]);
 
   useEffect(() => {
+    loadedTurns.current = null;
+    loadedKey.current = ''; wantedKey.current = '';
     setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null); setNextModel(null);
     void load();
     let lastStatus = '';
@@ -156,8 +164,8 @@ export function ThreadPage({ id }: { id: string }) {
         setEvents(current => (current.some(event => event.seq === message.event.seq) ? current : [...current, message.event]));
       } else {
         const key = `${message.thread.status}|${message.thread.turns}`;
-        setThread(current => (current ? { ...current, ...message.thread } : current));
-        if (lastStatus && key !== lastStatus) { void load(); void reloadThreads(); }
+        setThread(current => current && withQueue(current, { ...current, ...message.thread }, message.queue));
+        if (needsThreadDetail(loadedTurns.current, message.thread.turns) || (lastStatus && key !== lastStatus)) { wantedKey.current = key; void load(); void reloadThreads(); }
         lastStatus = key;
       }
     }, setLive);
@@ -165,11 +173,7 @@ export function ThreadPage({ id }: { id: string }) {
 
   useEffect(() => { if (thread) document.title = `acp · ${thread.name}`; }, [thread]);
 
-  const byTurn = useMemo(() => {
-    const map = new Map<number, RunEvent[]>();
-    for (const event of events) if (event.kind !== 'request') map.set(event.turn, [...(map.get(event.turn) ?? []), event]);
-    return map;
-  }, [events]);
+  const byTurn = useMemo(() => groupByTurn(events), [events]);
 
   if (error) {
     const missing = error.status === 404;
@@ -187,11 +191,19 @@ export function ThreadPage({ id }: { id: string }) {
   const agent = agents?.agents.find(candidate => candidate.id === thread.agent);
   const working = thread.status === 'working';
   const noEvents = events.length === 0 && !working;
+  const { queue } = thread;
+  // A message sent now waits behind the running turn, or behind messages about to start.
+  const waits = working || (queue.messages.length > 0 && !queue.paused);
+  // By the time it starts, the thread is with the agent and model of the message before it.
+  const ahead = waits ? afterQueue(thread, queue.messages) : thread;
+  const target = nextAgent ?? ahead.agent;
+  const targetName = agents?.agents.find(candidate => candidate.id === target)?.name ?? thread.agentName;
+  const setQueue = (next: ThreadQueue) => setThread(current => (current?.id === thread.id ? withQueue(current, current, next) : current));
   const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
     try {
-      const next = await api.send(id, text, context, nextAgent && nextAgent !== thread.agent ? nextAgent : undefined, nextModel ?? undefined);
-      setThread(current => (current ? { ...current, ...next } : current));
+      const { queued: _queued, ...next } = await api.send(id, text, context, waits || target !== thread.agent ? target : undefined, nextModel ?? undefined);
+      setThread(current => (current?.id === thread.id ? withQueue(current, { ...current, ...next }, next.queue) : current));
       setNextAgent(null); setNextModel(null);
       void reloadThreads();
       return true;
@@ -202,9 +214,9 @@ export function ThreadPage({ id }: { id: string }) {
     }
   };
   // Another agent has its own model names, so it starts from its default.
-  const moving = nextAgent !== null && nextAgent !== thread.agent;
+  const moving = target !== ahead.agent;
   const stop = async () => {
-    try { setThread({ ...thread, ...(await api.stop(id)) }); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
+    try { const next = await api.stop(id, thread.turns); setThread(current => (current?.id === thread.id ? { ...current, ...next } : current)); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
   };
 
   return (
@@ -232,7 +244,8 @@ export function ThreadPage({ id }: { id: string }) {
               {sendError && <Banner tone="bad" icon="alert">{sendError}</Banner>}
             </div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={nextAgent ?? thread.agent} onAgent={next => { setNextAgent(next); setNextModel(null); }} needs={thread.mode} model={nextModel ?? (moving ? null : thread.model)} onModel={setNextModel} canClearModel={moving || !thread.model} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={`Follow up with ${agents?.agents.find(candidate => candidate.id === (nextAgent ?? thread.agent))?.name ?? thread.agentName}…`} />
+          <Queue key={thread.id} thread={thread} onQueue={setQueue} />
+          <Composer agents={agents?.agents ?? []} agent={target} onAgent={next => { setNextAgent(next); setNextModel(null); }} needs={thread.mode} model={nextModel ?? (moving ? null : ahead.model)} onModel={setNextModel} canClearModel={moving || !ahead.model} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>

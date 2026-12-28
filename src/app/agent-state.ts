@@ -33,6 +33,12 @@ export function agentForNewThread(agents: AgentInfo[], wanted: string | null, mo
   return usable.find(agent => agent.id === wanted) ?? usable[0];
 }
 
+/** The agent and model a thread has once the messages waiting in its queue have run. */
+export function afterQueue(thread: { agent: string; model: string | null }, waiting: Array<{ agent: string; model: string | null }>): { agent: string; model: string | null } {
+  // Another agent has its own model names, so it starts from its default.
+  return waiting.reduce((last, next) => ({ agent: next.agent, model: next.model ?? (next.agent === last.agent ? last.model : null) }), { agent: thread.agent, model: thread.model });
+}
+
 export interface ModelGroup { title: string; models: ModelInfo[] }
 
 /** Models that match the search, the ones that cost nothing first. */

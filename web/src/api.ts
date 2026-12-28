@@ -1,10 +1,10 @@
-import { accessHeaders } from './access';
+import { accessFetch, accessHeaders } from './access';
 // The typed client for acp's `/api/app` endpoints. Types come from the
 // server's own contract file, so the two cannot drift apart unnoticed.
 import type {
   Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
-  SlashEntry, StreamMessage, ThreadDetail, ThreadSummary,
+  EditQueuedRequest, SentMessage, SlashEntry, StopRequest, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary,
   ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
 } from '../../src/app/contracts';
 
@@ -33,7 +33,7 @@ function scoped(path: string): string {
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/app${scoped(path)}`, {
+    response = await accessFetch(`/api/app${scoped(path)}`, {
       method: init?.method ?? 'GET',
       headers: { ...accessHeaders(), ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
@@ -61,8 +61,13 @@ export const api = {
   threads: () => call<{ threads: ThreadSummary[] }>('/threads'),
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),
   start: (request: NewThreadRequest) => post<ThreadSummary>('/threads', request),
-  send: (id: string, text: string, context?: MessageContext, agent?: string, model?: string) => post<ThreadSummary>(`/threads/${enc(id)}/messages`, { text, context, agent, model } satisfies FollowUpRequest),
-  stop: (id: string) => post<ThreadSummary>(`/threads/${enc(id)}/stop`),
+  send: (id: string, text: string, context?: MessageContext, agent?: string, model?: string) => post<SentMessage>(`/threads/${enc(id)}/messages`, { text, context, agent, model, queue: true } satisfies FollowUpRequest),
+  editQueued: (id: string, message: string, edit: EditQueuedRequest) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/edit`, edit),
+  moveQueued: (id: string, message: string, direction: 'up' | 'down') => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/move`, { direction }),
+  removeQueued: (id: string, message: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/remove`),
+  resumeQueue: (id: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/resume`),
+  /** `turn` is the turn the person saw running; the server refuses to stop any other. */
+  stop: (id: string, turn: number) => post<ThreadSummary>(`/threads/${enc(id)}/stop`, { turn } satisfies StopRequest),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),
   fullDiff: (id: string, revision: string) => call<FullDiff>(`/threads/${enc(id)}/diff?revision=${enc(revision)}`),
   review: (id: string) => call<Review>(`/threads/${enc(id)}/review`),
@@ -104,7 +109,7 @@ export function subscribe(id: string, onMessage: (message: StreamMessage) => voi
   let retry: ReturnType<typeof setTimeout> | undefined;
   const connect = async () => {
     try {
-      const response = await fetch('/api/app' + scoped('/threads/' + enc(id) + '/events'), {
+      const response = await accessFetch('/api/app' + scoped('/threads/' + enc(id) + '/events'), {
         headers: {...accessHeaders(), ...(cursor ? {'Last-Event-ID':cursor} : {})}, signal:controller.signal,
       });
       if (!response.ok || !response.body) throw new Error('Stream unavailable');

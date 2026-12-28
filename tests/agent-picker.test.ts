@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentInfo } from '../src/app/contracts.js';
-import { agentForNewThread, agentState, groupModels } from '../src/app/agent-state.js';
+import { afterQueue, agentForNewThread, agentState, groupModels } from '../src/app/agent-state.js';
 import { localModels, openCodeConfig } from '../src/app/local-models.js';
 import type { CommandRunner } from '../src/providers/detect.js';
 import { agentById } from '../src/providers/registry.js';
@@ -50,6 +50,15 @@ test('a new thread never gets an agent that would turn read-only into editing', 
   assert.equal(pick([editOnly, both], 'edits', 'edit'), 'edits');
   assert.equal(pick([out, editOnly, both], 'out', 'edit'), 'edits', 'one that signed out since gives way');
   assert.equal(pick([editOnly], 'edits', 'ask'), undefined, 'none, rather than one that may edit');
+});
+
+test('a message behind the queue gets the agent and model the messages before it leave', () => {
+  const thread = { agent: 'opencode', model: 'free/one' };
+  assert.deepEqual(afterQueue(thread, []), thread);
+  assert.deepEqual(afterQueue(thread, [{ agent: 'opencode', model: 'free/two' }, { agent: 'opencode', model: null }]), { agent: 'opencode', model: 'free/two' });
+  // Another agent starts from its own default.
+  assert.deepEqual(afterQueue(thread, [{ agent: 'codex', model: null }]), { agent: 'codex', model: null });
+  assert.deepEqual(afterQueue(thread, [{ agent: 'codex', model: 'gpt-x' }, { agent: 'opencode', model: null }]), { agent: 'opencode', model: null });
 });
 
 // ---- Models ----

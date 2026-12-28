@@ -92,9 +92,7 @@ acp start
 ```
 
 acp prints the address it listens on, `http://127.0.0.1:4317` unless you
-change it. Open it in your browser. If the page asks for an access token,
-use `ACP_API_TOKEN` if you set it; otherwise copy it from the `api-token`
-file in acp's data folder (`.data/` in that project). `acp doctor` shows the settings in use, such as the data folder
+change it. Open it in your browser. A browser run by your own user account connects automatically. Where acp cannot show that (Windows for now, or Docker), click the link `acp start` prints (in Docker, `docker compose logs acp` shows it); it works once. `acp open` gives a new one. Public and proxied instances open a read-only sample workspace without access to the host’s agents. `acp doctor` shows the settings in use, such as the data folder
 and host.
 
 To run it in Docker instead, see [docs/guides/docker.md](docs/guides/docker.md):
@@ -107,18 +105,19 @@ docker compose up -d
 ### The desktop app
 
 The desktop app is the same web app in its own window, with acp's server
-running inside it. It lives in `desktop/` and is still in review, so it is
-not in this branch yet. Once it lands, run it from the repository root
-after the install steps above:
+running inside it. It lives in `desktop/`; its installers are unsigned for
+now. Run it from the repository root after the install steps above:
 
 ```bash
-cd desktop
-npm ci
-npm start
+(cd desktop && npm ci && npm start)
 ```
 
-It asks for a project folder the first time. `desktop/README.md` will
-explain how to build the installers for each operating system.
+It asks for a project folder the first time, and uses the agents installed
+and signed in on your computer. On Ubuntu 24.04 and later it can exit at
+start-up, because Chromium's sandbox needs a permission Ubuntu restricts;
+[desktop/README.md](desktop/README.md#ubuntu-2404-and-later) gives the
+options. That file also explains how to build and check the installers for
+each operating system.
 
 ### The `acp` command
 
@@ -130,14 +129,14 @@ Everyday commands are one word after `acp`; `acp help` lists them all.
 | `acp connect <agent> [--again]` | Open the agent's own sign-in and check its connection |
 | `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree. Agents with no read-only mode (Antigravity CLI, Amp, Cline CLI, Goose, Kimi Code) need `--edit`. acp cannot start Grok Build yet, with or without it |
 | `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with [most agents](docs/guides/agents.md#agents-in-sessions); for the others use `acp run` |
-| `acp sessions` / `acp send` / `acp follow` / `acp stop` | List sessions, send a follow-up (in the same agent conversation once acp has recorded it; otherwise in a new one given the earlier requests), stream a session's output, stop one (its worktree is kept) |
+| `acp sessions` / `acp send` / `acp follow` / `acp stop` | List sessions, send a follow-up (in the same agent conversation once acp has recorded it; otherwise in a new one given the earlier requests; `--queue` lets it wait while the agent works, `--resume` starts a paused queue again), stream a session's output, stop one (its worktree is kept) |
 | `acp usage` | How much of each agent's plan is left |
 | `acp runs` / `acp clean` / `acp remove` | Runs still on this computer; remove ones that changed nothing, or one by name |
 | `acp init` / `acp memory <files>` / `acp sync` | Start project memory, see what an agent would be told, copy the summary into `AGENTS.md` and `CLAUDE.md` |
 | `acp proposals` / `acp accept <name>` | Rules agents have proposed, and accepting one |
 | `acp import` / `acp import <name> --yes` | List the skills, commands and MCP servers your other agents have; import the ones you name |
 | `acp skills` / `acp check <files>` | Design skills a request would get; look for design mistakes |
-| `acp start` / `acp mcp` / `acp doctor` | Start ACP and print its URL, run it as an MCP server, show settings |
+| `acp start` / `acp open` / `acp mcp` / `acp doctor` | Start ACP and print its URL, open it in your browser, run it as an MCP server, show settings |
 
 In the app, typing `/` in the message box opens a menu of these words and
 your agents' skills and commands. Picking one only adds it to your message

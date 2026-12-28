@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { launchFor } from '../src/process/launch.js';
 import { runCommand } from '../src/providers/detect.js';
+import { openProgram } from '../src/providers/open.js';
 
 // npm installs every command-line tool on Windows, npm itself included, as a
 // `.cmd` file. These tests describe a Windows computer to `launchFor`, so they
@@ -198,4 +199,22 @@ test('acp connect fails when the tool becomes refused after its sign-in opened',
   const result = await runAgentsCommand('agents:connect', ['gemini'], where, { run, interactive });
   assert.equal(result.exitCode, 1);
   assert.match(result.output, /cannot be started: unsafe/);
+});
+
+test('a program is told the folder it is started in, not the one ACP was started from', async () => {
+  // OpenCode works in the folder PWD names: with ACP's own, it edited the project instead of the worktree.
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-pwd-')));
+  const before = process.env.PWD;
+  process.env.PWD = os.homedir();
+  try {
+    const print = ['-e', 'console.log(process.env.PWD)'];
+    assert.equal((await runCommand(process.execPath, print, { cwd: folder })).stdout.trim(), folder);
+    assert.equal((await runCommand(process.execPath, print)).stdout.trim(), os.homedir(), 'without a folder of its own nothing changes');
+    let said = '';
+    await openProgram(process.execPath, print, { cwd: folder, onStdout: chunk => { said += chunk; } }).exited;
+    assert.equal(said.trim(), folder, 'nor one that stays open for a conversation');
+  } finally {
+    if (before === undefined) delete process.env.PWD; else process.env.PWD = before;
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
