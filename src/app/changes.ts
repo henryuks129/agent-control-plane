@@ -266,6 +266,19 @@ async function blobContents(worktree: string, items: Expected[], env: NodeJS.Pro
 
 const utf16 = (bytes: Buffer) => (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
 
+/**
+ * Whether a file with a UTF-16 mark is UTF-16 text: an even length that
+ * decodes without error and holds no U+0000. UTF-32 (whose mark starts the
+ * same) and compressed data behind a mark fail, and are listed as not checked.
+ */
+function realUtf16(bytes: Buffer): boolean {
+  if (bytes.length % 2) return false;
+  try {
+    const text = new TextDecoder(bytes[0] === 0xff ? 'utf-16le' : 'utf-16be', { fatal: true }).decode(bytes);
+    return !text.includes('\u0000');
+  } catch { return false; }
+}
+
 /** The bytes as UTF-16, little or big endian; a last odd byte is dropped. */
 function asUtf16(bytes: Buffer, bigEndian: boolean): string {
   const even = Buffer.from(bytes.subarray(0, bytes.length - (bytes.length % 2)));
@@ -299,9 +312,9 @@ function addedText(shape: { before: Expected[]; result: Expected[] }, contents: 
   for (const item of shape.result) {
     if (item.sha === null || item.mode === '160000') continue;
     const after = contents.get(item.sha)!;
-    // A NUL in anything but UTF-16 with a mark, or UTF-16 with a mark and a
-    // stray last byte (malformed), may hold text no reading shows.
-    if (utf16(after) ? after.length % 2 === 1 : after.includes(0)) notChecked.push(item.path);
+    // A NUL in anything but UTF-16 with a mark, or a mark in front of what
+    // is not UTF-16 text, may hold text no reading shows.
+    if (utf16(after) ? !realUtf16(after) : after.includes(0)) notChecked.push(item.path);
     const from = renamedFrom.get(item.path) ?? item.path;
     const was = shape.before.find(entry => entry.path === from);
     const old = was?.sha ? contents.get(was.sha) : undefined;

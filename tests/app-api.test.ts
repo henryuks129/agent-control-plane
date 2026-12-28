@@ -2097,3 +2097,18 @@ test('UTF-16 without a byte order mark is read both ways, so a token in it is fo
     });
   }
 });
+
+test('a file with a UTF-16 mark counts as read only when it really is UTF-16 text', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const utf32le = Buffer.alloc((`key ${scanToken}\n`.length + 1) * 4);
+  [...`\ufeffkey ${scanToken}\n`].forEach((char, at) => utf32le.writeUInt32LE(char.codePointAt(0)!, at * 4));
+  let packed = Buffer.concat([Buffer.from([0xff, 0xfe]), gzipSync(`key ${scanToken}\n`)]);
+  if (packed.length % 2) packed = Buffer.concat([packed, Buffer.from([0])]);
+  for (const [name, bytes] of [['wide.txt', utf32le], ['packed.bin', packed]] as const) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, name), bytes), async (base, _project, id) => {
+      const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+      assert.deepEqual(review.evidence.unscanned, [name]);
+      assert.notEqual(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'passed', name);
+    });
+  }
+});
