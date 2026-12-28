@@ -78,8 +78,8 @@ child.on('close', async code => {
   console.log(`Smoke test passed on ${result.platform}-${result.arch}, MCP mode included; screenshot: ${shot}`);
 });
 
-/** Runs the app as an agent acp started would (src/mcp/attach.ts): stdout must carry the JSON answers alone, and it must end when its input closes. */
-function runMcp(args, input) {
+/** Runs the app in one of the modes acp starts it in, with its own data folder. */
+function runApp(args, input) {
   return new Promise(resolve => {
     const data = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-smoke-mcp-'));
     const mcp = spawn(app, args, { cwd: second, env: { ...process.env, ACP_DATA_DIR: data }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -101,7 +101,7 @@ async function checkMcp() {
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   ].map(line => JSON.stringify(line) + '\n').join('');
   const problems = [];
-  const read = await runMcp(['--acp-mcp', '--read-only'], lines);
+  const read = await runApp(['--acp-mcp', '--read-only'], lines);
   if (read.code === 'hung') problems.push('it did not end within 30 seconds of its input closing');
   else if (read.code !== 0) problems.push(`it exited with ${read.code}: ${read.err.trim().split('\n').slice(-3).join(' | ')}`);
   const answers = [];
@@ -112,9 +112,13 @@ async function checkMcp() {
   const tools = answers.find(answer => answer.id === 2)?.result?.tools?.map(tool => tool.name);
   if (JSON.stringify(tools) !== JSON.stringify(['memory_get', 'memory_search', 'checkpoint_read'])) problems.push(`read-only, it offered ${JSON.stringify(tools)}`);
   // It takes no file or folder: anything else is refused before acp runs.
-  const odd = await runMcp(['--acp-mcp', path.join(os.tmpdir(), 'other.js')], '');
+  const odd = await runApp(['--acp-mcp', path.join(os.tmpdir(), 'other.js')], '');
   if (odd.code !== 2) problems.push(`a malformed request ended with ${odd.code}, not 2`);
   if (odd.out.trim()) problems.push('a malformed request wrote to standard output');
-  if (!problems.length) console.log(`The app's MCP mode answered initialize and tools/list and ended when its input closed`);
+  // The worker mode stops at its own exit too: a session it does not find ends it with 0 and nothing printed.
+  const worker = await runApp(['--acp-session-worker', 's-smoke0000'], '');
+  if (worker.code !== 0) problems.push(`the session worker exited with ${worker.code}, not 0: ${worker.err.trim().split('\n').slice(-3).join(' | ')}`);
+  if (worker.out.trim()) problems.push(`the session worker wrote to standard output: ${worker.out.trim().slice(0, 120)}`);
+  if (!problems.length) console.log(`The app's MCP mode answered initialize and tools/list and ended when its input closed; its worker mode exited 0`);
   return problems;
 }

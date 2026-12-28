@@ -23,6 +23,9 @@ if(process.argv[2]==='purge-legacy-auth'){
 function usage(){console.log(commandList(VERSION))}
 // acp's data and worktree folders are kept out of Git before anything is
 // written there; a list that cannot be written stops the command.
+// The desktop app runs `mcp` and `sessions:work` in its main process, where exit does not
+// stop this script at once: wait here, so no later branch runs or prints.
+function exitNow(code:number):Promise<never>{process.exit(code);return new Promise<never>(()=>{})}
 async function prepared(){const settings=loadSettings();try{for(const line of await protectAcpFolders(process.cwd(),settings))console.error(`acp: ${line}`)}catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1)}return settings}
 // The typed form (`/memory show`) becomes ACP's own name for the command here,
 // once, so everything below reads one name per command.
@@ -42,13 +45,11 @@ if(command.startsWith('agents:')){const config=(await prepared());const usage=co
 if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:(await prepared()).dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Session commands need the database, but no model key.
-if(command.startsWith('sessions:')){const config=(await prepared());const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('sessions:')){const config=(await prepared());const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);await exitNow(result.exitCode)}
 // Chats read the agents' own files and ACP's database; no model key.
 if(command==='chats:list'){const config=(await prepared());const [{runChatsCommand},{realChatDeps},{projectOf}]=await Promise.all([import('../chats/cli.js'),import('../chats/service.js'),import('../sessions/service.js')]);const root=await projectOf(process.cwd()).catch(()=>process.cwd());const result=await runChatsCommand(args,{root,dataDir:config.dataDir},realChatDeps());console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.
-if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:(await prepared()).dataDir,readOnly:process.argv.slice(3).includes('--read-only')});process.exit(0);
- // In the desktop app's main process exit does not stop this script at once; nothing after may write to standard output.
- await new Promise<never>(()=>{})}
+if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:(await prepared()).dataDir,readOnly:process.argv.slice(3).includes('--read-only')});await exitNow(0)}
 if(command==='help'){usage();process.exit(0)}
 if(command==='doctor'){const settings=loadSettings();console.log(JSON.stringify({version:VERSION,node:process.version,...settings},null,2));process.exit(0)}
 // The server opens the database only when a request needs it.
