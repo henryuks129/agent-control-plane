@@ -55,8 +55,10 @@ export function keepWarnings(db: DatabaseSync) {
     const turn = Number(/^An older acp ended turn (\d+)/.exec(detail)?.[1]);
     const sent = (db.prepare('SELECT request FROM session_turns WHERE session_id=? AND n=?').get(id, turn) as { request: string } | undefined)?.request;
     const waiting = db.prepare("SELECT id, text FROM session_queue WHERE session_id=? AND state='waiting' ORDER BY position").all(id) as Array<{ id: string; text: string }>;
-    // It was the first message when the warning was written, and may have been moved since.
-    const message = waiting.find(({ text }) => sent?.startsWith(text)) ?? waiting[0];
+    // It was the first message when the warning was written, and may have been
+    // moved since. What was sent begins with its text, and what + added
+    // follows; another message can begin the same, so the longest one is it.
+    const message = waiting.filter(({ text }) => sent?.startsWith(text)).sort((a, b) => b.text.length - a.text.length)[0] ?? waiting[0];
     if (!message) continue;
     const warning = mayHaveRun(turn, sent ?? message.text);
     db.prepare('UPDATE session_queue SET may_have_run=? WHERE id=?').run(warning, message.id);

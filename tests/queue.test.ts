@@ -774,6 +774,25 @@ test('a warning from before it was kept with its message survives the upgrade an
   assert.equal(detail!.split('An older acp').length, 2, 'said once');
 });
 
+test('on upgrade an old warning goes to the message it is about, not to one ahead of it that begins the same', async () => {
+  const { p, id } = await mayHaveRun();
+  // Keeps the thread busy, so the next one waits.
+  await send(p, id, 'Do this instead');
+  await send(p, id, 'Sec');
+  const short = readQueue(p.where, id).messages.find(message => message.text === 'Sec')!;
+  await moveQueued(p.where, id, short.id, 'up');
+  await moveQueued(p.where, id, short.id, 'up');
+  assert.deepEqual(await p.texts(id), ['Sec', 'Second', 'Third']);
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  db.exec('ALTER TABLE session_queue DROP COLUMN may_have_run');
+  db.prepare('UPDATE session_queue_pauses SET detail=? WHERE session_id=?').run('An older acp ended turn 2, which was for the first message here. Check whether it ran before you resume', id);
+  db.close();
+  await removeQueued(p.where, id, short.id);
+  assert.match(readQueue(p.where, id).paused!.detail!, CHECK, 'the short message did not carry it');
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  assert.equal(readQueue(p.where, id).paused!.detail, null, 'its own message did');
+});
+
 test('an acp that only reads the pause sees the warning too, until its message is removed', async () => {
   const { p, id } = await mayHaveRun();
   assert.match(pauseRow(p, id)!, CHECK);
