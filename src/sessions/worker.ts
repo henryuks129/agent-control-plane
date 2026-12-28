@@ -114,7 +114,8 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   const note = skillsNote(wanted.filter(skill => attached.includes(skill.name)));
   // A conversation started again (the first failed to begin, or the thread
   // moved to another agent) still needs to know what was asked before.
-  const history = earlier.length ? `# Earlier requests in this session\nTheir work so far is already in this worktree.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
+  // Not that the work is here: an older ACP let OpenCode edit the project instead.
+  const history = earlier.length ? `# Earlier requests in this session\nACP has not checked that their changes are in this worktree: look before you build on them.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
   return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
 }
 
