@@ -34,7 +34,7 @@ export interface SessionDeps {
   /** Used by the worker: true once its agent (`agent`, when known) and whatever that started have exited. */
   settle?: (agent?: number) => Promise<boolean>;
   /** Used by the worker: how to start the tool its agent asks the person with. */
-  askTool?: (sessionId: string, turn: number, launch: string) => AskTool;
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool | undefined;
   /** How often to check on a worker, in ms. */
   pollMs?: number;
   /** How long a worker gets to end after each request to stop, in ms. */
@@ -424,6 +424,10 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps, 
     if (options.turn !== undefined && current.status === 'working' && options.turn !== current.turns) {
       throw new Error(`${current.name} is now working on turn ${current.turns}, not turn ${options.turn}, so nothing was stopped. Look at the thread again and stop it if you still want to.`);
     }
+    // Nor a question the caller has not seen: it belongs to the turn that asked it.
+    if (options.turn !== undefined && current.question && options.turn !== current.turns) {
+      throw new Error(`${current.name} is now waiting for your answer in turn ${current.turns}, not turn ${options.turn}, so nothing was stopped. Look at the thread again and stop it if you still want to.`);
+    }
     // The queue is held first: a message about to start is either held here
     // or already the open turn, which is then the one stopped.
     const waiting = store.queue.next(id) !== undefined;
@@ -432,7 +436,7 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps, 
     // does one whose stop is not confirmed yet: the turn's end records that.
     if (waiting || current.status === 'working') store.queue.pause(id, 'stopped', null, { keep: true });
     // An agent that asked has ended its turn: cancelling the question is the whole stop.
-    const cancelled = store.cancelQuestion(id);
+    const cancelled = store.cancelQuestion(id, options.turn);
     const found = store.get(id)!;
     // Another acp may have started a turn between the two reads: still only the turn named.
     if (options.turn !== undefined && found.status === 'working' && options.turn !== found.turns) {

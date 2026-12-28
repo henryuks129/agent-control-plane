@@ -306,11 +306,11 @@ export class SessionStore {
     });
   }
 
-  /** Cancels an idle session's open question, which stops the session. False when there is none. */
-  cancelQuestion(id: string): boolean {
+  /** Cancels an idle session's open question, which stops the session. False when there is none, or it is not from `turn`. */
+  cancelQuestion(id: string, turn?: number): boolean {
     return this.locked(() => {
       const session = this.get(id);
-      if (!session?.question || session.status === 'working') return false;
+      if (!session?.question || session.status === 'working' || (turn !== undefined && turn !== session.turns)) return false;
       this.questions.cancel(id);
       this.queue.hold(id, 'stopped', null, { keep: true });
       const checkpoint = session.checkpoint && { ...session.checkpoint, status: 'stopped', next: nextStep('stopped') };

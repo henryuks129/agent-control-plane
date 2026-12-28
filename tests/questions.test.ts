@@ -204,6 +204,22 @@ test('Stop cancels an open question and pauses what waits', async () => {
   await assert.rejects(answerQuestion(p.where, id, { question, answers: ['Red'] }, p.deps), /no longer open/);
 });
 
+test('Stop for an earlier turn leaves a question it was not about, and the queue, alone', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await p.work(id);
+  await sendFollowUp(p.where, id, 'Second', p.deps);
+  p.agent.during = () => { p.ask(id); };
+  await p.work(id);
+  await sendOrQueue(p.where, id, { text: 'Later' }, p.deps);
+  await assert.rejects(stopSession(p.where, id, p.deps, { turn: 1 }), /turn 2, not turn 1, so nothing was stopped/);
+  assert.ok(p.get(id).question);
+  assert.equal(p.get(id).status, 'needs you');
+  assert.equal(readQueue(p.where, id).paused, null);
+  assert.equal((await stopSession(p.where, id, p.deps, { turn: 2 })).status, 'stopped');
+  assert.equal(p.get(id).question, undefined);
+});
+
 test('Stop during the turn that asked cancels its question', async () => {
   const p = setup();
   const { id } = await p.start();
@@ -296,11 +312,38 @@ test('an agent acp cannot give the tool to runs as it did before', () => {
 });
 
 test('the desktop app starts the tool in its own mode, since its binary is not a general Node', () => {
-  const host = { execPath: '/Apps/acp', execArgv: [], entry: '/acp/main.js', env: {} };
+  const host = { execPath: '/Apps/acp', execArgv: [], entry: '/acp/main.js', env: {}, platform: 'darwin' as NodeJS.Platform };
   const of = { dataDir: '/data', sessionId: 's-1', turn: 2, launch: '0123456789abcdef' };
   assert.deepEqual(askLaunch(of, { ...host, electron: false }), { command: '/Apps/acp', args: ['/acp/main.js', 'sessions:ask', '/data', 's-1', '2', '0123456789abcdef'] });
   assert.deepEqual(askLaunch(of, { ...host, electron: true }), { command: '/Apps/acp', args: ['--acp-session-ask', '/data', 's-1', '2', '0123456789abcdef'] });
-  assert.deepEqual(askLaunch(of, { ...host, electron: true, env: { ACP_DESKTOP_APP: '/repo/desktop' } }).args[0], '/repo/desktop');
+  assert.deepEqual(askLaunch(of, { ...host, electron: true, env: { ACP_DESKTOP_APP: '/repo/desktop' } })!.args[0], '/repo/desktop');
+  // The app's binary passes nothing over standard input and output there, so the tool would never answer.
+  assert.equal(askLaunch(of, { ...host, electron: true, platform: 'win32' }), undefined);
+  assert.ok(askLaunch(of, { ...host, electron: false, platform: 'win32' }), 'Node itself does');
+});
+
+test('on Linux the desktop app is given the display it cannot start without, by every agent', () => {
+  const host = { execPath: '/opt/acp', execArgv: [], entry: '/acp/main.js', env: { DISPLAY: ':0', XDG_RUNTIME_DIR: '/run/user/1', WAYLAND_DISPLAY: '', SECRET: 'x' }, platform: 'linux' as NodeJS.Platform };
+  const of = { dataDir: '/data', sessionId: 's-1', turn: 2, launch: '0123456789abcdef' };
+  const env = { DISPLAY: ':0', XDG_RUNTIME_DIR: '/run/user/1' };
+  const tool = askLaunch(of, { ...host, electron: true })!;
+  assert.deepEqual(tool.env, env);
+  assert.equal(askLaunch(of, { ...host, electron: false })!.env, undefined);
+
+  const at = { configFile: '/data/ask.json', platform: 'linux' as const, env: {} };
+  assert.deepEqual(JSON.parse(askSetup('claude', tool, at)!.config!).mcpServers.acp_session.env, env);
+  assert.ok(askSetup('codex', tool, at)!.args.includes("mcp_servers.acp_session.env={DISPLAY=':0',XDG_RUNTIME_DIR='/run/user/1'}"));
+  assert.deepEqual(JSON.parse(askSetup('opencode', tool, at)!.env!.OPENCODE_CONFIG_CONTENT).mcp.acp_session.environment, env);
+  assert.equal(askSetup('codex', { ...tool, env: { DISPLAY: "it's" } }, at), undefined);
+});
+
+test('an agent that is not given the tool is not told to use it', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await runTurn(p.where, id, { run: p.run, askTool: () => undefined });
+  assert.ok(!p.calls[0].some(arg => arg.includes('acp_session')));
+  assert.doesNotMatch(p.inputs[0], /ask_user/);
+  assert.equal(p.get(id).status, 'done');
 });
 
 test('the worker gives the agent a tool that works, and leaves no config behind', async () => {
@@ -309,7 +352,7 @@ test('the worker gives the agent a tool that works, and leaves no config behind'
   const main = fileURLToPath(new URL('../src/cli/main.js', import.meta.url));
   const reply = await new Promise<string>((resolve, reject) => {
     const turn = p.get(id);
-    const { command, args } = askLaunch({ dataDir: p.where.dataDir, sessionId: id, turn: turn.turns, launch: turn.launch! }, { execPath: process.execPath, execArgv: [], entry: main, env: {}, electron: false });
+    const { command, args } = askLaunch({ dataDir: p.where.dataDir, sessionId: id, turn: turn.turns, launch: turn.launch! }, { execPath: process.execPath, execArgv: [], entry: main, env: {}, electron: false, platform: process.platform })!;
     const child = spawn(command, args, { cwd: p.root, stdio: ['pipe', 'pipe', 'inherit'] });
     let out = '';
     child.stdout.on('data', chunk => { out += chunk; });

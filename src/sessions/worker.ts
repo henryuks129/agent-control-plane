@@ -147,7 +147,7 @@ export interface TurnDeps {
   /** How long `settle` may take before the log says what is being waited for, in ms. */
   settleNoteMs?: number;
   /** How to start the tool the agent asks the person with. Without it, the agent has none. */
-  askTool?: (sessionId: string, turn: number, launch: string) => AskTool;
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool | undefined;
 }
 
 const SETTLE_TRIES = 3;
@@ -220,7 +220,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const firstTurn = !session.agentSessionId;
   const chosenId = firstTurn ? newAgentSessionId(session.agent) : session.agentSessionId;
   const configFile = path.resolve(dataDir, 'sessions', session.id, 'ask-tool.json');
-  const ask = deps.askTool && session.launch ? askSetup(session.agent, deps.askTool(session.id, n, session.launch), { configFile, platform: process.platform, env: process.env }) : undefined;
+  const tool = session.launch ? deps.askTool?.(session.id, n, session.launch) : undefined;
+  const ask = tool ? askSetup(session.agent, tool, { configFile, platform: process.platform, env: process.env }) : undefined;
   const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier, ask !== undefined) : request;
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 

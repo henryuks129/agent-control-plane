@@ -22,7 +22,7 @@ const SERVER = 'acp_session';
 export interface AskedBy { dataDir: string; sessionId: string; turn: number; launch: string }
 
 /** How to start the tool's process. */
-export interface AskTool { command: string; args: string[] }
+export interface AskTool { command: string; args: string[]; env?: Record<string, string> }
 
 // Escape codes could rewrite what a terminal shows, and direction marks what a page shows.
 // Whole codes go first: letters left of one would join the next word and hide a key from the secret scan.
@@ -103,26 +103,28 @@ const UNSAFE_ON_WINDOWS = /["%!^\r\n]/;
  * without it: a missing question is better than a turn that does not start.
  */
 export function askSetup(agent: AgentId, tool: AskTool, at: { configFile: string; platform: NodeJS.Platform; env: NodeJS.ProcessEnv }): AskSetup | undefined {
-  const { command, args } = tool;
+  const { command, args, env } = tool;
   const passes = (...values: string[]) => at.platform !== 'win32' || !values.some(value => UNSAFE_ON_WINDOWS.test(value));
 
   if (agent === 'claude') {
     if (!passes(at.configFile)) return undefined;
     // In a file, because JSON is full of the quotes Windows cannot pass. Its
     // own question tool has nobody to ask here, so it would only be tried in vain.
-    return { args: ['--mcp-config', at.configFile, '--allowedTools', `mcp__${SERVER}__ask_user`, '--disallowedTools', 'AskUserQuestion'], config: JSON.stringify({ mcpServers: { [SERVER]: { command, args } } }) };
+    return { args: ['--mcp-config', at.configFile, '--allowedTools', `mcp__${SERVER}__ask_user`, '--disallowedTools', 'AskUserQuestion'], config: JSON.stringify({ mcpServers: { [SERVER]: { command, args, env } } }) };
   }
   if (agent === 'codex') {
     // TOML's single quotes take everything literally, Windows paths included, but cannot hold one themselves.
-    if ([command, ...args].some(value => value.includes("'")) || !passes(command, ...args)) return undefined;
+    const values = [command, ...args, ...Object.values(env ?? {})];
+    if (values.some(value => value.includes("'")) || !passes(...values)) return undefined;
     // Without the approval mode a run that nobody can approve refuses the call.
-    const settings = [`command='${command}'`, `args=[${args.map(value => `'${value}'`).join(',')}]`, "tools.ask_user.approval_mode='approve'"];
+    const settings = [`command='${command}'`, `args=[${args.map(value => `'${value}'`).join(',')}]`, "tools.ask_user.approval_mode='approve'",
+      ...(env ? [`env={${Object.entries(env).map(([key, value]) => `${key}='${value}'`).join(',')}}`] : [])];
     return { args: settings.flatMap(setting => ['-c', `mcp_servers.${SERVER}.${setting}`]) };
   }
   if (agent === 'opencode') {
     let config: Record<string, unknown> = {};
     try { config = at.env.OPENCODE_CONFIG_CONTENT ? JSON.parse(at.env.OPENCODE_CONFIG_CONTENT) : {}; } catch { return undefined; }
-    const mcp = { ...(config.mcp as object | undefined), [SERVER]: { type: 'local', command: [command, ...args] } };
+    const mcp = { ...(config.mcp as object | undefined), [SERVER]: { type: 'local', command: [command, ...args], environment: env } };
     return { args: [], env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp }) } };
   }
   return undefined;

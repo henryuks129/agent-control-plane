@@ -16,7 +16,7 @@ function entryPoint(): string {
 }
 
 type Env = Record<string, string | undefined>;
-interface Host { execPath: string; execArgv: string[]; entry: string; env: Env; electron: boolean }
+interface Host { execPath: string; execArgv: string[]; entry: string; env: Env; electron: boolean; platform: NodeJS.Platform }
 
 /**
  * How to start the worker for `sessionId`. Inside the desktop app
@@ -27,7 +27,7 @@ interface Host { execPath: string; execArgv: string[]; entry: string; env: Env; 
  * app's folder, which the desktop app passes as ACP_DESKTOP_APP, and the
  * app's own binary as ACP_DESKTOP_EXEC.
  */
-export function workerLaunch(sessionId: string, host: Host): { file: string; args: string[]; env: Env } {
+export function workerLaunch(sessionId: string, host: Omit<Host, 'platform'>): { file: string; args: string[]; env: Env } {
   const env = { ...host.env };
   // Discovery is decided once by the launcher, before project configuration is loaded.
   for (const key of Object.keys(env)) if (['ACP_DESKTOP_DISCOVERY', 'ACP_DESKTOP_APP', 'ACP_DESKTOP_EXEC'].includes(key.toUpperCase())) delete env[key];
@@ -40,12 +40,26 @@ export function workerLaunch(sessionId: string, host: Host): { file: string; arg
   return { file: app, args: [...(appFolder ? [appFolder] : []), '--acp-session-worker', sessionId], env };
 }
 
-/** How an agent starts the tool that asks the person. In the desktop app this too is a mode of the app's own binary. */
-export function askLaunch(by: AskedBy, host: Host): AskTool {
+// Codex starts a tool with only a few variables of its own, and Electron on Linux cannot start without a display.
+const DISPLAY_VARIABLES = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR'];
+
+/**
+ * How an agent starts the tool that asks the person. In the desktop app this
+ * too is a mode of the app's own binary. On Windows that binary passes nothing
+ * over standard input and output, so there is no tool to give: the agent would
+ * be told to use one that never answers.
+ */
+export function askLaunch(by: AskedBy, host: Host): AskTool | undefined {
   const turn = [by.dataDir, by.sessionId, String(by.turn), by.launch];
   if (!host.electron) return { command: host.execPath, args: [...host.execArgv, host.entry, 'sessions:ask', ...turn] };
+  if (host.platform === 'win32') return undefined;
   const appFolder = host.env.ACP_DESKTOP_APP;
-  return { command: host.env.ACP_DESKTOP_EXEC || host.execPath, args: [...(appFolder ? [appFolder] : []), '--acp-session-ask', ...turn] };
+  const display = host.platform === 'linux' ? DISPLAY_VARIABLES.flatMap(key => (host.env[key] ? [[key, host.env[key]]] : [])) : [];
+  return {
+    command: host.env.ACP_DESKTOP_EXEC || host.execPath,
+    args: [...(appFolder ? [appFolder] : []), '--acp-session-ask', ...turn],
+    ...(display.length ? { env: Object.fromEntries(display) } : {}),
+  };
 }
 
 /** `spawnWorker` stands in for spawn in tests. */
@@ -60,7 +74,7 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
     settle: agent => holdUntilSettled(() => settleOwnGroup({ agent, list }), settleWaitMs),
     // The agent starts it in the session's worktree, so the data folder is given in full.
     askTool: (sessionId, turn, launch) => askLaunch({ dataDir: path.resolve(where.dataDir), sessionId, turn, launch },
-      { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: process.env, electron: Boolean(process.versions.electron) }),
+      { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: process.env, electron: Boolean(process.versions.electron), platform: process.platform }),
     startWorker(sessionId, turn, launchId) {
       // The worker's own errors (not the agent's output) go to a file beside
       // the session's log, so a worker that fails can be diagnosed.

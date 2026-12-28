@@ -280,7 +280,9 @@ An agent that outlives its turn can no longer ask.
 **What the tool may do.** Only ask. It is started for one turn, and secrets
 and control characters are removed from its text, which is shown as plain
 text. It is added to the turn's own settings and never to the person's. Where
-it cannot be passed safely (some paths on Windows), the agent runs without it.
+it cannot be passed safely (some paths on Windows), the agent runs without it,
+and is not told about it. So it does in the desktop app on Windows, whose
+binary passes nothing over standard input and output.
 
 **In the terminal.** `acp sessions <session>` shows the questions and
 `acp answer <session> "<answer>"...` answers them, in order. The number of a
