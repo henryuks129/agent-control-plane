@@ -9,11 +9,12 @@ import { openAcp } from '../src/cli/open.js';
 
 const token = 'synthetic-acp-open-token';
 
-async function running(work: (base: string) => Promise<void>, env: NodeJS.ProcessEnv = {}) {
+async function running(work: (base: string) => Promise<void>, env: NodeJS.ProcessEnv = {}, at = {host:'127.0.0.1', port:0}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-open-'));
-  const server = startUi({dataDir:dir, worktreeDir:path.join(dir,'worktrees')}, 0, '127.0.0.1', {ACP_API_TOKEN:token, ...env});
+  const server = startUi({dataDir:dir, worktreeDir:path.join(dir,'worktrees')}, at.port, at.host, {ACP_API_TOKEN:token, ...env});
   await new Promise<void>(resolve => server.once('listening', resolve));
-  try { await work(`http://127.0.0.1:${(server.address() as {port:number}).port}`); }
+  const name = at.host.includes(':') ? `[${at.host}]` : at.host;
+  try { await work(`http://${name}:${(server.address() as {port:number}).port}`); }
   finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); fs.rmSync(dir,{recursive:true,force:true}); }
 }
 
@@ -125,14 +126,14 @@ test('a code is given only for a fresh proof of the secret, each proof once', as
   const challenge = await fetch(base+'/api/access/challenge',{method:'POST',headers:{'content-type':'application/json','x-acp-challenge':mine},body:'{}'});
   assert.equal(challenge.status, 200);
   const {nonce, proof} = await challenge.json() as {nonce: string; proof: string};
-  const port = new URL(base).port;
-  assert.equal(proof, createHmac('sha256', token).update(`acp-server\n${port}\n${mine}`).digest('base64url'), 'the server proves it holds the secret, for this port');
-  const answer = createHmac('sha256', token).update(`acp-client\n${port}\n${nonce}`).digest('base64url');
+  const place = `127.0.0.1 ${new URL(base).port}`;
+  assert.equal(proof, createHmac('sha256', token).update(`acp-server\n${place}\n${mine}`).digest('base64url'), 'the server proves it holds the secret, for this address and port');
+  const answer = createHmac('sha256', token).update(`acp-client\n${place}\n${nonce}`).digest('base64url');
   const ask = (headers: Record<string,string>) => fetch(base+'/api/access/code',{method:'POST',headers:{'content-type':'application/json',...headers},body:'{}'});
   assert.equal((await ask({'x-acp-nonce':nonce,'x-acp-proof':'x'.repeat(answer.length)})).status, 401, 'a wrong proof');
   assert.equal((await ask({'x-acp-nonce':nonce,'x-acp-proof':answer})).status, 401, 'the nonce was spent by the wrong try');
   const again = await (await fetch(base+'/api/access/challenge',{method:'POST',headers:{'content-type':'application/json','x-acp-challenge':mine},body:'{}'})).json() as {nonce: string};
-  const right = createHmac('sha256', token).update(`acp-client\n${port}\n${again.nonce}`).digest('base64url');
+  const right = createHmac('sha256', token).update(`acp-client\n${place}\n${again.nonce}`).digest('base64url');
   assert.equal((await ask({'x-acp-nonce':again.nonce,'x-acp-proof':right})).status, 200);
   assert.equal((await ask({'x-acp-nonce':again.nonce,'x-acp-proof':right})).status, 401, 'used once');
 }));
@@ -153,7 +154,7 @@ test('acp start prints a link only where it is needed and can work', async () =>
 });
 
 /** A program on another port that hands everything on to the real acp, or sends acp open there. */
-async function standIn(real: string, mode: 'relay' | 'redirect') {
+async function standIn(real: string, mode: 'relay' | 'redirect', port = 0) {
   const server = http.createServer((request, response) => {
     let body = '';
     request.on('data', chunk => { body += chunk; });
@@ -165,7 +166,7 @@ async function standIn(real: string, mode: 'relay' | 'redirect') {
       response.end(await answer.text());
     });
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   return {base:`http://127.0.0.1:${(server.address() as {port:number}).port}`, close:() => { server.closeAllConnections(); server.close(); }};
 }
 
@@ -181,6 +182,26 @@ test('a program on another port cannot pass acp open on to the real acp, by rela
     assert.match(printed.join('\n'), /not your ACP/, mode);
   }
 }));
+
+test('a program on the same port at another address cannot pass acp open on to the real acp', async t => {
+  // As with acp on 0.0.0.0, where another program may take 127.0.0.1 at the
+  // same port and relay through the LAN address. Here the real acp is on ::1.
+  const probe = http.createServer();
+  const ipv6 = await new Promise<boolean>(resolve => { probe.once('error', () => resolve(false)); probe.listen(0, '::1', () => resolve(true)); });
+  const port = ipv6 ? (probe.address() as {port:number}).port : 0;
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  if (!ipv6) { t.skip('no IPv6 loopback here'); return; }
+  await running(async real => {
+    const fake = await standIn(real, 'relay', port);
+    const printed: string[] = [];
+    let launched = false;
+    try {
+      assert.equal(await openAcp(fake.base, token, {say:line => printed.push(line), launch:async () => { launched = true; }, linger:0}), 1);
+    } finally { fake.close(); }
+    assert.equal(launched, false);
+    assert.match(printed.join('\n'), /not your ACP/);
+  }, {}, {host:'::1', port});
+});
 
 test('acp open says why when acp listens only on a LAN address', async () => {
   const printed: string[] = [];
