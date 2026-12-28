@@ -15,7 +15,7 @@ import { placeOf, proofOf } from '../app/access.js';
 
 export type Launch = (file: string) => Promise<void>;
 
-export async function openAcp(base: string, token: string, deps: {say: (line: string) => void; launch?: Launch; linger?: number}): Promise<number> {
+export async function openAcp(base: string, token: string, deps: {say: (line: string) => void; launch?: Launch; linger?: number; lookup?: (host: string) => Promise<{address: string; family: number}>}): Promise<number> {
   // The secret is never sent. Another account can listen on this port while
   // acp is not running; it would then learn nothing, and get no proof back.
   const target = new URL(base);
@@ -28,7 +28,13 @@ export async function openAcp(base: string, token: string, deps: {say: (line: st
   // The proof names the address asked, so "localhost" is resolved here once
   // and that address is used throughout: the answer must come from it.
   if (target.hostname === 'localhost') {
-    const {address, family} = await lookup('localhost').catch(() => ({address:'127.0.0.1', family:4}));
+    const {address, family} = await (deps.lookup ?? lookup)('localhost').catch(() => ({address:'127.0.0.1', family:4}));
+    // The browser gate takes only these two (src/app/access.ts): a code sent
+    // anywhere else would be refused after both proofs passed.
+    if (address !== '127.0.0.1' && address !== '::1') {
+      deps.say(`localhost is ${address} here, where browsers cannot open the workspace. Set ACP_UI_HOST to 127.0.0.1, start acp again, then run \`acp open\`.`);
+      return 1;
+    }
     target.hostname = family === 6 ? `[${address}]` : address;
     base = target.origin;
   }

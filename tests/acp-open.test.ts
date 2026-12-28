@@ -208,3 +208,13 @@ test('acp open says why when acp listens only on a LAN address', async () => {
   assert.equal(await openAcp('http://192.0.2.10:4317', token, {say:line => printed.push(line), launch:async () => {}, linger:0}), 1);
   assert.match(printed.join('\n'), /only at 127\.0\.0\.1 or localhost/);
 });
+
+test('acp open stops when localhost is another loopback address, which the browser gate refuses', async () => {
+  const printed: string[] = [];
+  let launched = false;
+  // Some systems map localhost to 127.0.1.1. Proofs could pass there, but the browser's code would be refused.
+  const code = await openAcp('http://localhost:4317', token, {say:line => printed.push(line), launch:async () => { launched = true; }, linger:0, lookup:async () => ({address:'127.0.1.1', family:4})});
+  assert.equal(code, 1);
+  assert.equal(launched, false);
+  assert.match(printed.join('\n'), /localhost is 127\.0\.1\.1 here.*ACP_UI_HOST to 127\.0\.0\.1/s);
+});
