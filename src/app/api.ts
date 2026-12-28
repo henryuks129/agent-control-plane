@@ -22,7 +22,9 @@
 //   POST /threads                      start one: NewThreadRequest
 //   GET  /threads/:id                  one thread with its turns and checkpoint
 //   GET  /threads/:id/events           server-sent events: RunEvent, then thread changes
-//   POST /threads/:id/messages         a follow-up: FollowUpRequest (may move to another agent or model)
+//   POST /threads/:id/messages         a follow-up: FollowUpRequest (may move to another agent or model; `queue` lets it wait)
+//   POST /threads/:id/queue/resume     start a paused queue again
+//   POST /threads/:id/queue/:message/edit | move | remove   change a message that still waits
 //   POST /threads/:id/stop             stop the agent
 //   GET  /threads/:id/changes          what the thread changed, from Git
 //   GET  /threads/:id/diff?revision=…  the whole diff of that revision, when the page's copy was cut
@@ -50,24 +52,27 @@ import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
 import { SESSION_AGENTS } from '../sessions/adapters.js';
-import { listSessions, projectOf, SERVER_BUSY_MS, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
+import { listSessions, projectOf, SERVER_BUSY_MS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
-import { readEvents, type SessionEvent } from '../sessions/worker.js';
+import { eventsFile, readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
 import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
-import { loadMcp, loadRecord } from '../skills/import.js';
+import { loadAllMcp, loadRecord } from '../skills/import.js';
 import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
-  type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
+  type SentMessage, type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
 } from './contracts.js';
-import { markApplying, withDecisions } from './decisions.js';
+import { markApplying, settleWriter, withDecisions } from './decisions.js';
+import { withProjectLock } from './project-lock.js';
 import { findChats, forgetChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
 
 export { markApplying };
@@ -91,13 +96,14 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
 }
 
 async function readBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
+  if (Number(request.headers['content-length']) > MAX_BODY_BYTES) { request.resume(); throw new HttpError(413, 'Attachments can be up to 10 MB'); }
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({destroyOnReturn: false})) {
     const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += piece.length;
     // An attachment's limit, base64 encoded, with room for the rest of the body.
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, 'Attachments can be up to 10 MB');
+    if (size > MAX_BODY_BYTES) { request.resume(); throw new HttpError(413, 'Attachments can be up to 10 MB'); }
     chunks.push(piece);
   }
   const text = Buffer.concat(chunks).toString('utf8');
@@ -112,6 +118,39 @@ const optionalString = (value: unknown, field: string) => {
   if (typeof value !== 'string') throw new HttpError(400, `${field} must be a string`);
   return value;
 };
+
+/** Each stream reads new complete event lines; an idle poll only stats the log. */
+export function createEventReader(file: string) {
+  let offset=0;
+  let identity='';
+  const read = async (afterSeq: number): Promise<SessionEvent[]> => {
+    let handle: Awaited<ReturnType<typeof fs.promises.open>>;
+    try { handle=await fs.promises.open(file,'r'); } catch { return []; }
+    try {
+      const stat=await handle.stat();
+      const current=stat.dev+':'+stat.ino;
+      if (current!==identity || stat.size<offset) {offset=0;identity=current;}
+      if (stat.size<=offset) return [];
+      const bytes=Buffer.alloc(stat.size-offset);
+      const {bytesRead}=await handle.read(bytes,0,bytes.length,offset);
+      const complete=bytes.subarray(0,bytesRead).lastIndexOf(10)+1;
+      if (!complete) return [];
+      offset+=complete;
+      const events: SessionEvent[]=[];
+      for (const line of bytes.subarray(0,complete).toString('utf8').split('\n')) {
+        try {const event=JSON.parse(line) as SessionEvent;if(event.seq>afterSeq)events.push(event);}catch{/* incomplete or corrupt records are never events */}
+      }
+      return events;
+    // The batch is read and the offset moved past it: a failed close must not lose it.
+    } finally {await handle.close().catch(() => undefined);}
+  };
+  let pending: Promise<unknown> = Promise.resolve();
+  return (afterSeq: number): Promise<SessionEvent[]> => {
+    const result = pending.then(() => read(afterSeq));
+    pending = result.then(() => undefined, () => undefined);
+    return result;
+  };
+}
 
 // ---- Adapters from core types to the wire contract ----
 
@@ -197,8 +236,8 @@ const AGENTS_FRESH_MS = 60_000;
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
 interface Shared {
   chats: ChatDeps;
-  statuses(refresh: boolean): Promise<AgentStatus[]>;
-  checkedAt(): number;
+  /** One check: its time and its result travel together, so overlapping refreshes keep their own. */
+  statuses(refresh: boolean): { at: number; statuses: Promise<AgentStatus[]> };
   trusted: Set<string>;
 }
 
@@ -210,9 +249,10 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   let approvals: Promise<unknown> = Promise.resolve();
 
   async function agents(refresh: boolean): Promise<AgentsResponse> {
-    const [list, report] = [await statuses(refresh), usageReport({ dataDir: where.dataDir })];
+    const check = statuses(refresh);
+    const [list, report] = [await check.statuses, usageReport({ dataDir: where.dataDir })];
     const usage = new Map(report.agents.map(agent => [agent.id, agent]));
-    return { checkedAt: new Date(shared.checkedAt()).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
+    return { checkedAt: new Date(check.at).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
   }
 
   async function overview(): Promise<Overview> {
@@ -256,6 +296,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         worktree: checkpoint.worktree, changed: checkpoint.changed, commits: checkpoint.commits, lastMessage: checkpoint.lastMessage, next: checkpoint.next, at: checkpoint.at,
       } : null,
       decision,
+      queue: readQueue(where, session.id),
     };
   }
 
@@ -264,7 +305,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
    * writing the files and recording the decision (see decisions.ts).
    * Returns why approval must wait, when the project cannot tell.
    */
-  async function settleInterrupted(sessionId: string, project: string, full: FullChange): Promise<string | null> {
+  async function settleInterrupted(sessionId: string, project: string, load: () => Promise<FullChange>): Promise<string | null> {
     const pending = withDecisions(where.dataDir, store => store.pending(sessionId));
     if (!pending) return null;
     const generation = withDecisions(where.dataDir, store => store.pendingKey(sessionId));
@@ -277,7 +318,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       // Finished only when the project holds exactly the reviewed result; dropped only when it is exactly as it was before.
       if (await holdsResult(project, recovery.result)) { return settle('finish'); }
       if (await holdsResult(project, recovery.before)) { return settle('drop'); }
-    } else if (pending.revision === full.changes.revision && full.patch.length) {
+    } else {
+      const full=await load();
+      if (pending.revision !== full.changes.revision || !full.patch.length) return 'An earlier approval needs its original worktree revision to settle';
       // A record made before approvals kept their before and after: judged from the worktree's change.
       if (await holdsResult(project, full.result)) { return settle('finish'); }
       if (!(await checkApplies(project, full.patch))) { return settle('drop'); }
@@ -287,13 +330,15 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
 
   async function review(ref: string): Promise<Review & { patch: Buffer; fullDiff: string; result: FullChange['result'] }> {
     const { session } = await showSession(where, ref, deps);
-    const full = await readChanges(session.worktree, session.base, session.branch);
-    const { changes, patch, gitlinks } = full;
-    const interrupted = await settleInterrupted(session.id, session.project, full);
+    let full: FullChange | undefined;
+    const load = async () => full ??= await readChanges(session.worktree, session.base, session.branch);
+    const interrupted = await settleInterrupted(session.id, session.project, load);
+    const snapshot = await load();
+    const { changes, patch, gitlinks } = snapshot;
     const decision = withDecisions(where.dataDir, store => store.get(session.id));
     const overlap = await projectEditsIn(session.project, touchedPaths(changes.files));
     const secrets = patch.length ? findSecrets(addedLines(patch.toString('utf8'))) : [];
-    const applies = patch.length && !decision ? await checkApplies(session.project, patch) : null;
+    const applies = patch.length && !decision ? await checkApplies(session.project, patch, snapshot.before) : null;
 
     const checks: Evidence['checks'] = [];
     checks.push(session.status === 'done' ? { name: 'Agent finished', state: 'passed', detail: `Turn ${session.turns} ended normally` }
@@ -322,7 +367,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       : overlap.length ? `You have your own edits in ${overlap.join(', ')}. Commit or put them aside first`
       : applies ? `It does not apply to your project: ${applies}`
       : null);
-    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, patch, fullDiff: full.fullDiff, result: full.result };
+    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, queued: readQueue(where, session.id).messages.length, patch, fullDiff: snapshot.fullDiff, result: snapshot.result };
   }
 
   const publicReview = ({ patch: _patch, fullDiff: _fullDiff, result: _result, ...rest }: Awaited<ReturnType<typeof review>>): Review => rest;
@@ -344,35 +389,55 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         if (current.evidence.blockedBy) throw new HttpError(409, current.evidence.blockedBy);
         const applied = current.changes.files.map(file => file.path);
         const release = markApplying(where.dataDir, id);
+        let generation: string | undefined;
         try {
           const project = (await showSession(where, ref, deps)).session.project;
-          // Recorded before the files are written, with each path's state before and after, so a stop in between is settled later from this record alone.
-          const before = await stateOf(project, current.result.map(item => item.path));
-          withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result: current.result, before }));
-          // From here follow-ups are refused; one that started before must not be running.
-          const { session } = await showSession(where, ref, deps);
-          if (session.status === 'working') {
-            withDecisions(where.dataDir, store => store.drop(id));
-            throw new HttpError(409, 'The agent started working again. Review its new changes when it finishes');
-          }
-          let failure: unknown;
-          try { await applyToProject(session.project, current.patch); } catch (error) { failure = error; }
-          if (await holdsResult(session.project, current.result)) {
-            decision = withDecisions(where.dataDir, store => store.finish(id));
-          } else if (await holdsResult(session.project, before)) {
-            // Nothing was written: the approval did not happen.
-            withDecisions(where.dataDir, store => store.drop(id));
-            throw new HttpError(409, `It could not be written to your project: ${failure instanceof Error ? failure.message.split('\n')[0] : 'the files did not match the review'}`);
-          } else {
-            // Part of it may be written. The record stays, so the next look can settle it.
-            throw new HttpError(409, `Writing it stopped part way. Check ${applied.join(', ')}; the review will settle it once the files are either back as they were or fully changed`);
-          }
+          // One approval writes into this project at a time, whichever server writes it (project-lock.ts).
+          await withProjectLock(project, async lock => {
+            // Recorded before the files are written, with each path's state before and after, so a stop in between is settled later from this record alone.
+            const paths = current.result.map(item => item.path);
+            const before = await stateOf(project, paths);
+            const result = current.result;
+            generation = withDecisions(where.dataDir, store => store.begin(id, { revision, note, applied, result, before }));
+            // From here follow-ups are refused; one that started before must not be running.
+            const { session } = await showSession(where, ref, deps);
+            const latest=await readChanges(session.worktree,session.base,session.branch);
+            const preimageProblem=await checkApplies(project,current.patch,latest.before);
+            // A queued turn can also have run whole since the changes were read:
+            // the thread would close with its work left out.
+            if (session.status === 'working' || session.turns !== current.thread.turns) {
+              withDecisions(where.dataDir, store => store.drop(id));
+              throw new HttpError(409, 'The agent has worked again since you reviewed this. Review its new changes when it finishes');
+            }
+            if (latest.changes.revision !== revision || preimageProblem) {
+              withDecisions(where.dataDir, store => store.drop(id));
+              throw new HttpError(409, latest.changes.revision !== revision || !preimageProblem ? 'The turn or reviewed input changed during approval. Review the latest changes again' : preimageProblem);
+            }
+            let failure: unknown;
+            // Git is recorded before it can write, so a server killed meanwhile leaves the record to Git until it exits.
+            const writing = generation;
+            try { await applyToProject(session.project, current.patch, { onStarted: pid => { lock.setWriter(pid); withDecisions(where.dataDir, store => store.recordWriter(id, writing, pid)); } }); } catch (error) { failure = error; }
+            if (await holdsResult(session.project, result)) {
+              decision = withDecisions(where.dataDir, store => store.finish(id));
+            } else if (await holdsResult(session.project, before)) {
+              // Nothing was written: the approval did not happen.
+              withDecisions(where.dataDir, store => store.drop(id));
+              throw new HttpError(409, `It could not be written to your project: ${failure instanceof Error ? failure.message.split('\n')[0] : 'the files did not match the review'}`);
+            } else {
+              // Part of it may be written. The record stays, so the next look can settle it.
+              throw new HttpError(409, `Writing it stopped part way. Check ${applied.join(', ')}; the review will settle it once the files are either back as they were or fully changed`);
+            }
+          }).catch(error => { throw error instanceof HttpError || (error as { status?: number }).status !== 409 ? error : new HttpError(409, (error as Error).message); });
         } finally {
-          release();
+          // A row still applying here is a partial write: other servers may now settle it.
+          // Only once this request recorded the approval, and only that record.
+          const mine = generation;
+          settleWriter(() => { if (mine) withDecisions(where.dataDir, store => store.writerDone(id, mine)); }, release);
         }
       } else {
         decision = { verdict, revision, note, applied: [], at: new Date().toISOString() };
-        withDecisions(where.dataDir, store => store.save(id, decision));
+        // The same rule as approval: a follow-up admitted since the review wins, and the reject is refused.
+        if (!withDecisions(where.dataDir, store => store.rejectIfIdle(id, decision, current.thread.turns))) throw new HttpError(409, 'The agent has worked again since you reviewed this. Review its new changes when it finishes');
       }
       const rest = publicReview(current);
       return { ...rest, thread: { ...rest.thread, decided: verdict }, decision, evidence: { ...rest.evidence, blockedBy: `Already ${verdict}` } } satisfies Review;
@@ -432,7 +497,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         summary: skill.summary,
         source: skill.repository !== 'this project' ? 'built in' : record.skills[skill.name]?.from ?? 'this project',
       })),
-      mcp: Object.entries(loadMcp(root)).map(([name, server]) => ({ name, from: server.from, transport: server.transport })),
+      mcp: Object.entries(loadAllMcp(root)).map(([name, server]) => ({ name, from: server.from, transport: server.transport })),
     };
   }
 
@@ -449,8 +514,12 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   }
 
   function stream(request: http.IncomingMessage, response: http.ServerResponse, ref: string, after: number, first: ThreadSummary) {
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    // No connection header of its own: under the desktop app the server's Connection: close must stand (src/cli/ui.ts).
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
     let seq = after;
+    const readNewEvents=createEventReader(eventsFile(where.dataDir,first.id));
+    let waiting: SessionEvent[]=[];
+    let next = 0;
     let last = '';
     let closed = false;
     // A slow reader: nothing more is written until it has taken what it was sent.
@@ -475,33 +544,39 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const send = (message: StreamMessage, id?: number) => write(`${id !== undefined ? `id: ${id}\n` : ''}data: ${JSON.stringify(message)}\n\n`);
     const tick = async () => {
       if (closed || full) return;
-      for (const event of readEvents(where.dataDir, first.id, seq)) {
+      if (next >= waiting.length) { waiting = await readNewEvents(seq); next = 0; }
+      // An index, not shift(): shifting moves the rest of a long replay after every event.
+      while (next < waiting.length) {
+        const event=waiting[next];
         // Unsent events wait for the next tick; a reconnect resumes from the last id with Last-Event-ID.
         if (!send({ type: 'event', event: toEvent(event) }, event.seq)) return;
         seq = event.seq;
+        next++;
       }
       try {
         const session = (await showSession(where, ref, deps)).session;
         const thread = toSummary(session, withDecisions(where.dataDir, store => store.get(session.id)));
-        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}`;
-        if (key !== last && send({ type: 'thread', thread })) last = key;
+        const queue = readQueue(where, session.id);
+        const key = `${thread.status}|${thread.updatedAt}|${thread.turns}|${thread.decided}|${thread.agent}|${JSON.stringify(queue)}`;
+        if (key !== last && send({ type: 'thread', thread, queue })) last = key;
       } catch { /* read again next time */ }
     };
     let busy = false;
-    timers.push(setInterval(() => {
+    const poll = () => {
       if (busy) return;
       busy = true;
-      tick().finally(() => { busy = false; });
-    }, 400));
+      void tick().catch(() => { /* Retry a transient log-read failure on the next poll. */ }).finally(() => { busy = false; });
+    };
+    timers.push(setInterval(poll, 400));
     // Proxies close a quiet connection; a comment line keeps it open.
     timers.push(setInterval(() => { write(': keep-alive\n\n'); }, 15_000));
-    void tick();
+    poll();
   }
 
   return async (request: http.IncomingMessage, response: http.ServerResponse, url: URL): Promise<boolean> => {
     if (!url.pathname.startsWith(`${API_PREFIX}/`)) return false;
     const parts = url.pathname.slice(API_PREFIX.length + 1).split('/').filter(Boolean).map(decodeURIComponent);
-    const [area, ref, action] = parts;
+    const [area, ref, action, item, verb] = parts;
     try {
       if (request.method === 'GET') {
         if (area === 'overview' && !ref) return json(response, 200, await overview()), true;
@@ -591,22 +666,28 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           // A decided thread is closed: more work there could never be approved.
           // Taken in turn with approvals, so a follow-up and an approval are never both let in.
           // sendFollowUp refuses a closed thread whichever API it comes through.
-          const followUp = async () => {
-            const text = optionalString(input.text, 'text') ?? '';
-            const context = resolveContext(await projectRoot(), where.dataDir, input.context);
-            return sendFollowUp(where, ref, context && text.trim() ? `${text.trim()}${contextBlock(context)}` : text, deps, {
-              agent: optionalString(input.agent, 'agent'),
-              model: optionalString(input.model, 'model'),
-              // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
-              // Without context, sendFollowUp itself withdraws an earlier turn's chosen skills.
-              prepare: context ? async (session, stopped) => {
-                await prepareTurnContext(session.worktree, where.dataDir, session.id, session.turns, context, text.trim(), { agent: session.agent, stopped });
-              } : undefined,
-            });
-          };
-          const queued = approvals.then(followUp, followUp);
-          approvals = queued.catch(() => {});
-          return json(response, 200, toSummary(await queued)), true;
+          const message = { text: optionalString(input.text, 'text') ?? '', agent: optionalString(input.agent, 'agent'), model: optionalString(input.model, 'model'), context: input.context };
+          const followUp = async () => input.queue === true
+            ? sendOrQueue(where, ref, message, deps)
+            : { session: await sendMessage(where, ref, message, deps), queued: false };
+          const turn = approvals.then(followUp, followUp);
+          approvals = turn.catch(() => {});
+          const { session, queued } = await turn;
+          return json(response, 200, { ...toSummary(session), queued, queue: readQueue(where, session.id) } satisfies SentMessage), true;
+        }
+        if (area === 'threads' && ref && action === 'queue' && item) {
+          if (item === 'resume' && !verb) return json(response, 200, await resumeQueue(where, ref, deps)), true;
+          if (verb === 'remove') return json(response, 200, await removeQueued(where, ref, item)), true;
+          if (verb === 'move') {
+            const { direction } = input;
+            if (direction !== 'up' && direction !== 'down') throw new HttpError(400, 'direction must be "up" or "down"');
+            return json(response, 200, await moveQueued(where, ref, item, direction)), true;
+          }
+          if (verb === 'edit') {
+            if (!Number.isInteger(input.revision)) throw new HttpError(400, 'Name the revision you edited');
+            return json(response, 200, await editQueued(where, ref, item, { text: optionalString(input.text, 'text') ?? '', revision: input.revision as number })), true;
+          }
+          return false;
         }
         if (area === 'threads' && ref && action === 'stop') return json(response, 200, toSummary(await stopSession(where, ref, deps))), true;
         if (area === 'threads' && ref && action === 'decision') return json(response, 200, await decide(ref, input)), true;
@@ -615,7 +696,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       return false;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : statusFor(message), { error: message });
+      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : error instanceof NotNow ? 409 : statusFor(message), { error: message });
       return true;
     }
   };
@@ -636,13 +717,13 @@ export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<st
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
-        const statuses = listAgents(deps.run);
-        agentsCache = { at: Date.now(), statuses };
-        statuses.catch(() => { agentsCache = undefined; });
+        const entry = { at: Date.now(), statuses: listAgents(deps.run) };
+        agentsCache = entry;
+        // A failed check clears only itself, never a newer one.
+        entry.statuses.catch(() => { if (agentsCache === entry) agentsCache = undefined; });
       }
-      return agentsCache.statuses;
+      return agentsCache;
     },
-    checkedAt: () => agentsCache?.at ?? Date.now(),
   };
   const handlers = new Map<string, ReturnType<typeof projectApi>>();
   const handlerFor = (root: string) => {
