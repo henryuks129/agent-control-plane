@@ -271,7 +271,8 @@ test('the key script writes the private key only to its file, readable by its ow
   const script = path.join(process.cwd(), 'desktop', 'scripts', 'update-key.mjs');
   const out = execFileSync(process.execPath, [script, file], { encoding: 'utf8' });
   assert.doesNotMatch(out, /PRIVATE KEY/);
-  const printed = /\b([A-Za-z0-9+/]{43}=)/.exec(out)?.[1];
+  // Not \b: a key can start with + or /, where no word boundary is.
+  const printed = /(?:^|\s)([A-Za-z0-9+/]{43}=)/m.exec(out)?.[1];
   assert.ok(printed, out);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   const bytes = manifest({ key: 'k1' });
