@@ -103,25 +103,34 @@ const toml = (value: string) => JSON.stringify(value);
  * The arguments that attach acp's server to this run, or none. An ask turn
  * gets the server read-only: it then offers no tool that writes.
  */
-export function attachArgs(agent: string, to: AttachTo, host: McpHost = realHost(), name = `acp_${randomBytes(4).toString('hex')}`): string[] {
-  if (agent !== 'claude' && agent !== 'codex') return [];
-  // A new name each run, which no project file can know: a server the
-  // project defines is never replaced, merged with or approved as acp's.
+/** acp's server as data, for an agent that takes MCP servers when a conversation opens. */
+export interface AcpServer { name: string; command: string; args: string[]; env: Record<string, string> }
+
+/** A new name each run, which no project file can know: a server the project defines is never replaced, merged with or approved as acp's. */
+export const serverName = () => `acp_${randomBytes(4).toString('hex')}`;
+
+export function acpServer(to: AttachTo, host: McpHost = realHost(), name = serverName()): AcpServer {
   if (!/^acp_[0-9a-f]{8}$/.test(name)) throw new Error('Not a name acp gives its server.');
-  const { command, args } = launch(to.mode !== 'edit', host);
+  // Paths alone: this goes on a command line, which other accounts can read.
+  return { name, ...launch(to.mode !== 'edit', host), env: { ACP_DATA_DIR: to.dataDir } };
+}
+
+export function attachArgs(agent: string, to: AttachTo, host: McpHost = realHost(), name = serverName()): string[] {
+  if (agent !== 'claude' && agent !== 'codex') return [];
+  const server = acpServer(to, host, name);
   if (agent === 'claude') {
     if (claudeHasAcp(to, host)) return [];
-    const config = { mcpServers: { [name]: { type: 'stdio', command, args, env: { ACP_DATA_DIR: to.dataDir } } } };
+    const config = { mcpServers: { [server.name]: { type: 'stdio', command: server.command, args: server.args, env: server.env } } };
     // The `=` forms: both options take several values, and a value of its own never becomes one.
     // Allowed by name, as a run with no one to approve could not call them otherwise.
-    return [`--mcp-config=${JSON.stringify(config)}`, `--allowedTools=mcp__${name}`];
+    return [`--mcp-config=${JSON.stringify(config)}`, `--allowedTools=mcp__${server.name}`];
   }
   if (codexHasAcp(host)) return [];
-  const key = `mcp_servers.${name}`;
+  const key = `mcp_servers.${server.name}`;
   return [
-    '-c', `${key}.command=${toml(command)}`,
-    '-c', `${key}.args=[${args.map(toml).join(',')}]`,
-    '-c', `${key}.env={ACP_DATA_DIR=${toml(to.dataDir)}}`,
+    '-c', `${key}.command=${toml(server.command)}`,
+    '-c', `${key}.args=[${server.args.map(toml).join(',')}]`,
+    '-c', `${key}.env={${Object.entries(server.env).map(([k, v]) => `${k}=${toml(v)}`).join(',')}}`,
     // A server that never answers holds the turn no longer than these.
     '-c', `${key}.startup_timeout_sec=${startupSeconds}`,
     '-c', `${key}.tool_timeout_sec=${toolSeconds}`,
