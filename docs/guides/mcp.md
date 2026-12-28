@@ -26,6 +26,10 @@ Nothing is written to your agent's own settings: Claude Code gets it through
 - If acp's server fails to start, the thread runs without it. Codex waits
   for it at most 10 seconds, and for any one tool call at most 30. Claude
   Code uses its own limits for this.
+- In the Windows desktop app acp attaches nothing yet: the app cannot pass
+  a server's input and output there. Add the server yourself, as below
+  (with Node and `npm link`). acp started from a terminal on Windows does
+  attach it.
 - Other agents, such as OpenCode, get nothing yet: acp has not found a way
   to give them a server for one run without changing their settings files.
   Add the server yourself, as below.
@@ -76,7 +80,8 @@ Proposals and checkpoints live in `.acp/local/`, which Git ignores.
 
 ## Not built yet
 
-- Attaching the server to other agents' threads, and to `acp run`.
+- Attaching the server to other agents' threads, to `acp run`, and in the
+  Windows desktop app.
 - Handing a task to another agent, project activity, and the design library
   as tools.
 - OpenCode setup has not been tried; it reads MCP servers from its own

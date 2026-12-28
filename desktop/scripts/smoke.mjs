@@ -101,16 +101,21 @@ async function checkMcp() {
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   ].map(line => JSON.stringify(line) + '\n').join('');
   const problems = [];
-  const read = await runApp(['--acp-mcp', '--read-only'], lines);
-  if (read.code === 'hung') problems.push('it did not end within 30 seconds of its input closing');
-  else if (read.code !== 0) problems.push(`it exited with ${read.code}: ${read.err.trim().split('\n').slice(-3).join(' | ')}`);
-  const answers = [];
-  for (const line of read.out.split('\n').filter(text => text.trim())) {
-    try { answers.push(JSON.parse(line)); } catch { problems.push(`standard output held a line that is not JSON: ${line.slice(0, 120)}`); }
+  // acp attaches nothing in the Windows app (src/mcp/attach.ts): its binary
+  // passes no standard input and output there, so the answers are not checked.
+  if (process.platform === 'win32') console.log('Windows: the MCP answers are not checked, as acp does not attach the server in this app');
+  else {
+    const read = await runApp(['--acp-mcp', '--read-only'], lines);
+    if (read.code === 'hung') problems.push('it did not end within 30 seconds of its input closing');
+    else if (read.code !== 0) problems.push(`it exited with ${read.code}: ${read.err.trim().split('\n').slice(-3).join(' | ')}`);
+    const answers = [];
+    for (const line of read.out.split('\n').filter(text => text.trim())) {
+      try { answers.push(JSON.parse(line)); } catch { problems.push(`standard output held a line that is not JSON: ${line.slice(0, 120)}`); }
+    }
+    if (JSON.stringify(answers.map(answer => answer.id)) !== '[1,2]') problems.push(`it answered ids ${JSON.stringify(answers.map(answer => answer.id))}, not [1,2]`);
+    const tools = answers.find(answer => answer.id === 2)?.result?.tools?.map(tool => tool.name);
+    if (JSON.stringify(tools) !== JSON.stringify(['memory_get', 'memory_search', 'checkpoint_read'])) problems.push(`read-only, it offered ${JSON.stringify(tools)}`);
   }
-  if (JSON.stringify(answers.map(answer => answer.id)) !== '[1,2]') problems.push(`it answered ids ${JSON.stringify(answers.map(answer => answer.id))}, not [1,2]`);
-  const tools = answers.find(answer => answer.id === 2)?.result?.tools?.map(tool => tool.name);
-  if (JSON.stringify(tools) !== JSON.stringify(['memory_get', 'memory_search', 'checkpoint_read'])) problems.push(`read-only, it offered ${JSON.stringify(tools)}`);
   // It takes no file or folder: anything else is refused before acp runs.
   const odd = await runApp(['--acp-mcp', path.join(os.tmpdir(), 'other.js')], '');
   if (odd.code !== 2) problems.push(`a malformed request ended with ${odd.code}, not 2`);
@@ -119,6 +124,6 @@ async function checkMcp() {
   const worker = await runApp(['--acp-session-worker', 's-smoke0000'], '');
   if (worker.code !== 0) problems.push(`the session worker exited with ${worker.code}, not 0: ${worker.err.trim().split('\n').slice(-3).join(' | ')}`);
   if (worker.out.trim()) problems.push(`the session worker wrote to standard output: ${worker.out.trim().slice(0, 120)}`);
-  if (!problems.length) console.log(`The app's MCP mode answered initialize and tools/list and ended when its input closed; its worker mode exited 0`);
+  if (!problems.length) console.log(`The app's MCP mode${process.platform === 'win32' ? ' refused a malformed request' : ' answered initialize and tools/list and ended when its input closed'}; its worker mode exited 0`);
   return problems;
 }

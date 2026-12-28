@@ -14,7 +14,7 @@ function place() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-attach-root-'));
   const cwd = path.join(root, 'worktrees', 't-1');
   fs.mkdirSync(cwd, { recursive: true });
-  const host = (more: Partial<McpHost> = {}): McpHost => ({ execPath: '/usr/local/bin/node', execArgv: [], entry: '/opt/acp/dist/src/cli/main.js', env: {}, electron: false, home, ...more });
+  const host = (more: Partial<McpHost> = {}): McpHost => ({ execPath: '/usr/local/bin/node', execArgv: [], entry: '/opt/acp/dist/src/cli/main.js', env: {}, electron: false, platform: 'darwin', home, ...more });
   return { home, root, cwd, dataDir: path.join(root, '.data'), host };
 }
 
@@ -93,6 +93,15 @@ test('inside the desktop app acp is started by the app itself, which has no acp 
   assert.deepEqual(parseMcpArgs(['/x/acp', '--acp-mcp', '--read-only']), { readOnly: true });
   assert.equal(parseMcpArgs(['/x/acp', '--acp-mcp', '/tmp/other.js']), 'invalid');
   assert.equal(parseMcpArgs(['/x/acp']), undefined);
+});
+
+test('the Windows desktop app attaches nothing, as its binary gives an agent no standard output', () => {
+  const p = place();
+  for (const agent of ['claude', 'codex']) {
+    assert.deepEqual(attachArgs(agent, { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host({ electron: true, platform: 'win32', execPath: 'C:\\acp\\acp.exe' })), [], agent);
+    // acp from a terminal on Windows runs on Node, which has both.
+    assert.ok(attachArgs(agent, { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host({ platform: 'win32' })).length > 0, agent);
+  }
 });
 
 test('acp is not attached a second time where the person added it by hand', () => {

@@ -24,6 +24,7 @@ export interface McpHost {
   env: Env;
   /** Inside the desktop app: its binary is no general Node (the RunAsNode fuse is off). */
   electron: boolean;
+  platform: NodeJS.Platform;
   home: string;
 }
 
@@ -42,7 +43,7 @@ function entryPoint(): string {
 }
 
 export function realHost(): McpHost {
-  return { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: process.env, electron: Boolean(process.versions.electron), home: os.homedir() };
+  return { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: process.env, electron: Boolean(process.versions.electron), platform: process.platform, home: os.homedir() };
 }
 
 /** How the agent starts acp's server. In the desktop app, the app's own MCP mode (desktop/src/core/worker.ts). */
@@ -117,6 +118,10 @@ export function acpServer(to: AttachTo, host: McpHost = realHost(), name = serve
 
 export function attachArgs(agent: string, to: AttachTo, host: McpHost = realHost(), name = serverName()): string[] {
   if (agent !== 'claude' && agent !== 'codex') return [];
+  // On Windows the desktop app's binary passes nothing an agent sends or
+  // reads over standard input and output (its smoke test answered nothing),
+  // so a server started through it would only fail.
+  if (host.electron && host.platform === 'win32') return [];
   const server = acpServer(to, host, name);
   if (agent === 'claude') {
     if (claudeHasAcp(to, host)) return [];
