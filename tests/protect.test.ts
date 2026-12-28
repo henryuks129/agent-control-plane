@@ -64,13 +64,38 @@ test('lines already in the exclude file are kept, and no line is added twice', a
 test('two acp processes starting at once both leave their folders excluded', async () => {
   const root = repo();
   const module = new URL('../src/cli/protect.js', import.meta.url).href;
-  const start = (data: string) => new Promise<number | null>(resolve => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { protectAcpFolders } from ${JSON.stringify(module)}; await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`], { stdio: 'ignore' });
-    child.on('close', resolve);
+  const start = (data: string) => new Promise<string>(resolve => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { protectAcpFolders } from ${JSON.stringify(module)}; await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let said = '';
+    child.stderr.setEncoding('utf8').on('data', text => { said += text; });
+    // What it said, not only that it failed: this has failed on Windows alone, where no one was watching.
+    child.on('close', code => resolve(code === 0 ? 'started' : `exit ${code}: ${said}`));
   });
-  assert.deepEqual(await Promise.all([start('one'), start('two')]), [0, 0]);
+  assert.deepEqual(await Promise.all([start('one'), start('two')]), ['started', 'started']);
   const lines = fs.readFileSync(exclude(root), 'utf8').split('\n');
   for (const line of ['/one/', '/two/', '/worktrees/']) assert.equal(lines.filter(candidate => candidate === line).length, 1, line);
+});
+
+// Temporary: collects what Windows says when the race above is lost. Removed with the fix.
+test('diagnosis: two acp processes starting at once, many times over', async () => {
+  const module = new URL('../src/cli/protect.js', import.meta.url).href;
+  const said = new Map<string, number>();
+  for (let round = 0; round < 40; round++) {
+    const root = repo();
+    const at = Date.now() + 700;
+    await Promise.all(['one', 'two'].map(data => new Promise<void>(resolve => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', `import { protectAcpFolders } from ${JSON.stringify(module)}; while (Date.now() < ${at}); await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let text = '';
+      child.stderr.setEncoding('utf8').on('data', chunk => { text += chunk; });
+      child.on('close', code => {
+        const line = code === 0 ? 'started' : text.split('\n').filter(part => /Error:|^\s+at /.test(part)).slice(0, 4).join(' | ').replaceAll(root, '<root>').replaceAll(root.replaceAll('\\', '/'), '<root>').replace(/\d+\.[0-9a-f]{32}/g, '<id>');
+        said.set(line, (said.get(line) ?? 0) + 1);
+        resolve();
+      });
+    })));
+  }
+  console.log('DIAGNOSIS', JSON.stringify([...said], null, 1));
+  assert.deepEqual([...said.keys()], ['started']);
 });
 
 test('a project opened from a linked worktree is protected in that worktree', async () => {
