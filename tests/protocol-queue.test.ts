@@ -60,7 +60,9 @@ async function thread(first: string) {
     go: () => fs.writeFileSync(`${stateFile}.go`, ''),
     prompts: () => log().filter(entry => entry.prompt).map(entry => entry.prompt as string),
     events: () => readEvents(where.dataDir, id, 0),
-    settled: (turns: number) => until(`${turns} turns over`, async () => { const now = await show(); return now.turns.length === turns && now.session.status !== 'working'; }),
+    // The session's own count, read together with its status. The list of turns is read just after,
+    // so it can already hold a queued turn that this status is too old for.
+    settled: (turns: number) => until(`${turns} turns over`, async () => { const { session } = await show(); return session.turns === turns && session.status !== 'working'; }),
   };
 }
 
