@@ -123,8 +123,27 @@ export interface ThreadSummary {
   changedFiles: number;
   /** The person's verdict on its change, or null while undecided. */
   decided: 'approved' | 'rejected' | null;
+  /** What the agent waits for the person to answer, or null. */
+  question: ThreadQuestion | null;
+  /** The person asked for a plan first. `ready`: it waits for their go-ahead, or for what to change. Until then the agent only reads. */
+  plan: 'writing' | 'ready' | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** The agent's own words, with secrets removed. Always shown as plain text. */
+export interface ThreadQuestion {
+  id: string;
+  /** Each with up to four choices; the person can always answer in their own words. */
+  questions: Array<{ question: string; choices: string[] }>;
+  askedAt: string;
+}
+
+export interface AnswerRequest {
+  /** The question's id, so an answer never goes to a newer question. */
+  question: string;
+  /** One for each question, in order. */
+  answers: string[];
 }
 
 export interface ThreadCheckpoint {
@@ -181,8 +200,9 @@ export interface QueuedMessage {
 
 /**
  * Why nothing in the queue starts until the person resumes it. `failed`: the
- * last turn needs them; `stopped`: they stopped it; `restarted`: acp or the
- * computer restarted; `not-started`: the next message could not be started.
+ * last turn needs them; `stopped`: they stopped it; `restarted`: it was
+ * queued before acp's server or the computer last started; `not-started`: the
+ * next message could not be started.
  */
 export interface QueuePause {
   why: 'failed' | 'stopped' | 'restarted' | 'not-started';
@@ -227,6 +247,8 @@ export interface NewThreadRequest {
   agent: string;
   request: string;
   mode?: ThreadMode;
+  /** Write a plan, and edit only after the person's go-ahead. `mode` is then not used. */
+  planFirst?: boolean;
   model?: string;
   name?: string;
   context?: MessageContext;
@@ -250,6 +272,13 @@ export interface FollowUpRequest {
   model?: string;
   /** Wait in the thread's queue when the agent is working. Without it, a busy thread refuses the message. */
   queue?: boolean;
+  /** Write a plan, and edit only after the person's go-ahead. Such a message never waits: a busy thread refuses it. */
+  planFirst?: boolean;
+}
+
+export interface GoAheadRequest {
+  /** The turn whose plan the person read, so a go-ahead is never taken for a newer one. */
+  turn: number;
 }
 
 /** A file uploaded for a message. Kept in acp's data folder until a message uses it. */

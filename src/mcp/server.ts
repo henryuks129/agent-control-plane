@@ -32,7 +32,7 @@ export interface McpContext {
 // it knows that version and otherwise offers its newest.
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
-interface Tool {
+export interface Tool {
   name: string;
   description: string;
   inputSchema: { type: 'object'; properties: Record<string, unknown>; required?: string[] };
@@ -159,8 +159,8 @@ export const TOOLS: Tool[] = [
 
 interface Message { jsonrpc?: string; id?: number | string | null; method?: string; params?: Record<string, unknown> }
 
-/** Answers one message. Returns nothing for a notification, which expects no reply. */
-export function handleMessage(message: Message, ctx: McpContext): object | undefined {
+/** Answers one message. Returns nothing for a notification, which expects no reply. `tools`: what this server offers, when not the shared memory. */
+export function handleMessage(message: Message, ctx: McpContext, tools: Tool[] = TOOLS): object | undefined {
   // A message without an id is a notification. Replying to one is a protocol error.
   if (message.id === undefined || message.id === null) return undefined;
   const reply = (result: object) => ({ jsonrpc: '2.0', id: message.id, result });
@@ -172,17 +172,17 @@ export function handleMessage(message: Message, ctx: McpContext): object | undef
         protocolVersion: typeof asked === 'string' && PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
         serverInfo: { name: 'acp', title: 'Agent Control Plane', version: '0.3.1' },
-        instructions: 'Shared memory for this project. Call memory_get before changing files. Write a checkpoint when you finish a step or stop.',
+        ...(tools === TOOLS ? { instructions: 'Shared memory for this project. Call memory_get before changing files. Write a checkpoint when you finish a step or stop.' } : {}),
       });
     }
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      return reply({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case 'tools/call': {
-      const tool = TOOLS.find(candidate => candidate.name === message.params?.name);
+      const tool = tools.find(candidate => candidate.name === message.params?.name);
       try {
-        if (!tool) throw new Error(`Unknown tool "${String(message.params?.name)}". Tools: ${TOOLS.map(candidate => candidate.name).join(', ')}`);
+        if (!tool) throw new Error(`Unknown tool "${String(message.params?.name)}". Tools: ${tools.map(candidate => candidate.name).join(', ')}`);
         const text = tool.run((message.params?.arguments ?? {}) as Record<string, unknown>, ctx);
         return reply({ content: [{ type: 'text', text }] });
       } catch (error) {
@@ -197,12 +197,12 @@ export function handleMessage(message: Message, ctx: McpContext): object | undef
 }
 
 /** Runs the server until the input closes. */
-export async function serve(input: Readable, output: Writable, ctx: McpContext): Promise<void> {
+export async function serve(input: Readable, output: Writable, ctx: McpContext, tools: Tool[] = TOOLS): Promise<void> {
   for await (const line of readline.createInterface({ input, crlfDelay: Infinity })) {
     if (!line.trim()) continue;
     let response: object | undefined;
     try {
-      response = handleMessage(JSON.parse(line) as Message, ctx);
+      response = handleMessage(JSON.parse(line) as Message, ctx, tools);
     } catch {
       response = { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: each line must be one JSON message.' } };
     }

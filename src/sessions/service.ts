@@ -14,6 +14,7 @@ import { AGENTS, agentById, checkModelName, signInCommand, type AgentId, type Ru
 export const SESSION_AGENTS: AgentId[] = ['claude', 'codex', 'opencode'];
 import { forgetTurnContext } from '../app/context.js';
 import { isApplying, withDecisions } from '../app/decisions.js';
+import type { AskTool } from './ask.js';
 import { NotNow, type QueuedRef } from './queue-store.js';
 import { SessionStore, type Session, type Turn } from './store.js';
 import { outputFile } from './worker.js';
@@ -32,6 +33,8 @@ export interface SessionDeps {
   isRunning?(pid: number): boolean;
   /** Used by the worker: true once its agent (`agent`, when known) and whatever that started have exited. */
   settle?: (agent?: number) => Promise<boolean>;
+  /** Used by the worker: how to start the tool its agent asks the person with. */
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool;
   /** How often to check on a worker, in ms. */
   pollMs?: number;
   /** How long a worker gets to end after each request to stop, in ms. */
@@ -72,6 +75,8 @@ export interface NewSessionInput {
   model?: string;
   files?: string[];
   timeoutMinutes?: number;
+  /** The agent writes a plan and may edit only after the person's go-ahead, whatever `mode` says. */
+  planFirst?: boolean;
   /** Runs once the worktree exists and before the agent starts, to put files there. Its failure cancels the start. */
   prepare?: (worktree: string, sessionId: string) => Promise<void>;
 }
@@ -89,6 +94,12 @@ export interface FollowUpOptions {
   prepare?: (session: Session, stopped: () => boolean) => Promise<void>;
   /** The waiting message this turn is for. If the turn cannot start, the message goes back to the queue. */
   queued?: QueuedRef;
+  /** The open question this turn answers. If the turn cannot start, the question is open again. */
+  answering?: string;
+  /** This turn writes a plan, and the thread may edit only after the person's go-ahead. */
+  planFirst?: boolean;
+  /** The person's go-ahead for the plan this turn, by number, wrote. */
+  goAhead?: number;
   /** True once whatever sent this has stopped (a server shutting down): no turn is admitted, and one admitted is taken back before its worker starts. */
   halted?: () => boolean;
 }
@@ -272,8 +283,14 @@ export function checkOpen(dataDir: string, session: Session) {
   if (decided) throw new NotNow(`This thread's change was ${decided.verdict}, so the thread is closed. Start a new thread to carry on`);
 }
 
+/** A plan is only worth reading before anything changes if the agent cannot change anything. */
+function checkCanPlan(agent: ReturnType<typeof sessionAgent>) {
+  if (!agent.readOnly) throw new Error(`${agent.name} has no read-only mode, so it cannot plan first. Pick another agent, or send this without a plan`);
+}
+
 export async function startSession(where: Where, input: NewSessionInput, deps: SessionDeps): Promise<Session> {
   const agent = sessionAgent(input.agent);
+  if (input.planFirst) checkCanPlan(agent);
   const request = input.request.trim();
   if (!request) throw new Error('A session needs a request.');
   if (input.name !== undefined && !NAME.test(input.name)) throw new Error('A session name uses letters, digits and dashes, up to 40 characters.');
@@ -302,7 +319,7 @@ export async function startSession(where: Where, input: NewSessionInput, deps: S
     await input.prepare?.(worktree, id);
     session = withStore(where, store => {
       const name = input.name ?? nameFrom(request, agent.id, candidate => store.nameTaken(project, candidate));
-      return store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.mode, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
+      return store.create({ id, name, project, agent: agent.id, model: input.model, mode: input.planFirst ? 'ask' : input.mode, plan: input.planFirst ? 'writing' : undefined, files: input.files ?? [], timeoutMinutes: input.timeoutMinutes, worktree, branch, base }, request, limit);
     });
   } catch (error) {
     // Refused before the session was recorded: another session took the
@@ -331,6 +348,7 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
   const current = withStore(where, store => { reconcile(store, deps); return find(store, project, ref); });
   checkOpen(where.dataDir, current);
   const moving = switchTo && switchTo.id !== current.agent ? switchTo : undefined;
+  if (options.planFirst || (current.plan && options.goAhead === undefined)) checkCanPlan(moving ?? sessionAgent(current.agent));
   if (moving) await checkReady(moving, deps.run);
 
   if (options.halted?.()) throw new NotNow('acp is shutting down; the message waits for the next start');
@@ -340,12 +358,13 @@ export async function sendFollowUp(where: Where, ref: string, text: string, deps
     checkOpen(where.dataDir, session);
     const owner = store.workerPid(session.id);
     if (owner !== undefined && deps.isAlive(owner)) throw new NotNow(`The previous worker for ${session.name} is still working and running; its worktree cannot start another turn yet.`);
-    return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), { agent: moving?.id, model: options.model }, process.pid, options.queued) };
+    return { before: session, opened: store.openTurn(session.id, message, where.limit ?? sessionLimit(), { agent: moving?.id, model: options.model, planFirst: options.planFirst, goAhead: options.goAhead }, process.pid, options.queued, options.answering) };
   });
   // Every turn sets the skills chosen for it, so one chosen for an earlier
   // turn never stays, whichever way (app, `acp send`, the sessions route) the
   // follow-up came in.
-  const prepare = options.prepare ?? (async (session: Session) => { await attachSkills(session.worktree, [], undefined, { scope: CHOSEN_SCOPE }); });
+  // Words about a plan and the go-ahead belong to the request its skills were chosen for, so those stay.
+  const prepare = options.prepare ?? (async (session: Session) => { if (!before.plan) await attachSkills(session.worktree, [], undefined, { scope: CHOSEN_SCOPE }); });
   try {
     forgetTurnContext(where.dataDir, opened.id, opened.turns);
     // A stop asked for while the turn is prepared (waiting for a lock, say) is
@@ -423,15 +442,18 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps, 
     // or already the open turn, which is then the one stopped.
     const waiting = store.queue.next(id) !== undefined;
     // With nothing to stop, a queue that is paused already keeps its reason:
-    // it can be the only thing that says a message may have run before.
-    if (waiting || current.status === 'working') store.queue.pause(id, 'stopped');
+    // it can be the only thing that says a message may have run before. So
+    // does one whose stop is not confirmed yet: the turn's end records that.
+    if (waiting || current.status === 'working') store.queue.pause(id, 'stopped', null, { keep: true });
+    // An agent that asked has ended its turn: cancelling the question is the whole stop.
+    const cancelled = store.cancelQuestion(id);
     const found = store.get(id)!;
     // Another acp may have started a turn between the two reads: still only the turn named.
     if (options.turn !== undefined && found.status === 'working' && options.turn !== found.turns) {
       throw new Error(`${found.name} is now working on turn ${found.turns}, not turn ${options.turn}, so nothing was stopped. Its queue is held; resume it when you are ready.`);
     }
     if (found.status !== 'working') {
-      if (waiting) return found;
+      if (waiting || cancelled) return found;
       throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);
     }
     // Recorded before the wait: a check that finds the worker gone meanwhile,
@@ -439,7 +461,7 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps, 
     store.requestStop(found.id, found.turns);
     return found;
   });
-  // Between two turns: holding the queue was the whole stop.
+  // Between two turns: holding the queue, or cancelling the question, was the whole stop.
   if (session.status !== 'working') return { ...session, stop: { turn: session.turns, outcome: 'stopped' } };
   if (session.pid === undefined) {
     // Its worker is being started and not yet recorded, so there is nothing
@@ -529,7 +551,9 @@ export async function followSession(where: Where, ref: string, write: (text: str
         // The queue is read first: a message leaves it only as its turn opens,
         // so one that starts in between shows as a working session.
         const more = store.queue.next(id) !== undefined && !store.closed(id);
-        return { session: store.get(id)!, more };
+        const session = store.get(id)!;
+        // What waits behind a question or a plan starts only once the person has replied.
+        return { session, more: more && !session.question && session.plan !== 'ready' };
       });
       // What a start of its own still changes belongs in the answer too.
       if (session.status !== 'working' && !more && !starting) {

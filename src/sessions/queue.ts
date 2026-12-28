@@ -22,6 +22,8 @@ export interface Message {
   agent?: string;
   model?: string;
   context?: unknown;
+  /** Write a plan and wait for the person's go-ahead before editing. */
+  planFirst?: boolean;
 }
 
 /** Sends a message now, with what + added to it. */
@@ -31,6 +33,7 @@ export async function sendMessage(where: Where, ref: string, message: Message, d
   return sendFollowUp(where, ref, context && words ? `${words}${contextBlock(context)}` : words, deps, {
     agent: message.agent,
     model: message.model,
+    planFirst: message.planFirst,
     queued,
     halted,
     // Only once the turn is admitted: a refused follow-up leaves the worktree as it was.
@@ -45,6 +48,8 @@ export async function sendMessage(where: Where, ref: string, message: Message, d
 export async function sendOrQueue(where: Where, ref: string, message: Message, deps: SessionDeps): Promise<{ session: Session; queued: boolean }> {
   const text = message.text.trim();
   if (!text) throw new Error('A follow-up needs a message.');
+  // The queue keeps no such wish, and losing it would let the agent edit unasked: refused instead while the agent is busy.
+  if (message.planFirst) return { session: await sendMessage(where, ref, message, deps), queued: false };
   if (message.model) checkModelName(message.model);
   const project = await projectOf(where.root);
   // What is wrong already is said now, while the person is looking; it is
@@ -75,6 +80,27 @@ export async function sendOrQueue(where: Where, ref: string, message: Message, d
     }
   }
 }
+
+/**
+ * Sends the person's answers, one for each question in order, as the next turn
+ * of the same conversation. Each is repeated under its question: the agent may
+ * have asked several, and the thread shows what was answered.
+ */
+export async function answerQuestion(where: Where, ref: string, answer: { question: string; answers: string[] }, deps: SessionDeps): Promise<Session> {
+  const project = await projectOf(where.root);
+  const { question } = withStore(where, store => { reconcile(store, deps); return find(store, project, ref); });
+  if (question?.id !== answer.question) throw new NotNow('That question is no longer open: it was answered or cancelled');
+  const answers = answer.answers.map(text => text.trim());
+  if (answers.length !== question.questions.length || answers.some(text => !text)) throw new Error('Answer every question before you send');
+  const session = await sendFollowUp(where, ref, question.questions.map((asked, i) => `${asked.question}\n\n${answers[i]}`).join('\n\n---\n\n'), deps, { answering: question.id });
+  // Its worker did not start, so the turn was taken back.
+  if (session.question?.id === question.id) throw new Error('ACP could not start its background worker, so your answer was not sent. Try again');
+  return session;
+}
+
+/** The person's go-ahead for the plan that turn `turn` wrote: the agent carries it out and may edit from now on. */
+export const goAhead = (where: Where, ref: string, turn: number, deps: SessionDeps, halted?: () => boolean): Promise<Session> =>
+  sendFollowUp(where, ref, 'Go ahead with the plan.', deps, { goAhead: turn, halted });
 
 export function readQueue(where: Pick<Where, 'dataDir' | 'busyMs'>, sessionId: string): ThreadQueue {
   return withStore(where, store => ({
@@ -135,15 +161,16 @@ const isLocked = (error: unknown) => (error as { errcode?: number }).errcode ===
  * Starts the next message of every thread that may go on, in any project,
  * until the limit is reached. Each thread starts at most one: its next one
  * waits for that turn. Safe to call at any time and from several processes.
+ * `only`: just these sessions.
  */
-export async function startQueued(where: Where, deps: SessionDeps, stopping: () => boolean = () => false): Promise<void> {
+export async function startQueued(where: Where, deps: SessionDeps, stopping: () => boolean = () => false, only?: readonly string[]): Promise<void> {
   const tries = new Map<string, number>();
   for (;;) {
     // A server that is stopping starts nothing more; what waits is paused at the next start (reconcile).
     if (stopping()) return;
     const next = withStore(where, store => {
       reconcile(store, deps);
-      const session = store.startable().find(candidate => (tries.get(candidate.id) ?? 0) < MAX_TRIES);
+      const session = store.startable().find(candidate => (!only || only.includes(candidate.id)) && (tries.get(candidate.id) ?? 0) < MAX_TRIES);
       const message = session && store.queue.next(session.id);
       return message && { session, message };
     });

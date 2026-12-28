@@ -20,6 +20,8 @@ export interface TurnArgs {
   /** The agent's own conversation ID. Needed on every turn after the first. */
   agentSessionId?: string;
   firstTurn: boolean;
+  /** Options for this turn alone, such as the question tool (ask.ts). */
+  extra?: string[];
 }
 
 /**
@@ -39,23 +41,24 @@ export function sessionTurnArgs(agent: AgentId, turn: TurnArgs): string[] {
   // another session's conversation.
   if (!turn.firstTurn && !turn.agentSessionId) throw new Error(`${definition.name} did not report its conversation ID on the first turn, so a follow-up cannot reach the same conversation.`);
   const base = definition.runArgs(turn.mode, turn.cwd, turn.model);
+  const extra = turn.extra ?? [];
 
   if (agent === 'claude') {
     // Plain text arrives only when the whole turn is over; streamed JSON
     // shows each message and tool call as it happens (--verbose is required
     // with stream-json in print mode).
-    return [...base, '--output-format', 'stream-json', '--verbose', turn.firstTurn ? '--session-id' : '--resume', turn.agentSessionId!];
+    return [...base, ...extra, '--output-format', 'stream-json', '--verbose', turn.firstTurn ? '--session-id' : '--resume', turn.agentSessionId!];
   }
   if (agent === 'codex') {
-    if (turn.firstTurn) return [base[0], '--json', ...base.slice(1)];
+    if (turn.firstTurn) return [base[0], '--json', ...extra, ...base.slice(1)];
     // `codex exec resume` takes no --sandbox and no -C. The sandbox is set
     // through the matching configuration key, and the turn is started inside
     // the worktree, which then is the folder Codex may write in.
     const sandbox = turn.mode === 'edit' ? 'workspace-write' : 'read-only';
-    return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
+    return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...extra, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
   }
   // OpenCode
-  return [...base, '--print-logs', '--log-level', 'ERROR', '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];
+  return [...base, ...extra, '--print-logs', '--log-level', 'ERROR', '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];
 }
 
 export interface AgentLine {

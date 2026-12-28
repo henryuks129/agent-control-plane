@@ -81,7 +81,8 @@ messages, the commands it ran) to the output log instead of raw events.
 
 ACP does not try to guess whether an agent's last message is a question: that
 would be model judgment presented as fact (AGENTS.md rule 12). A clean finish
-is `done`; the person reads the answer and decides.
+is `done`; the person reads the answer and decides. An agent that has to ask
+uses the tool in §10, which is a recorded fact and not a guess.
 
 ### 4. Running in the background, following and stopping
 
@@ -186,7 +187,12 @@ and leaves the queue paused.
 when they added it, or pressed Resume. A queue holding a message agreed to
 before the restart is paused by the first command, request or worker that
 looks at the sessions, before it can start anything. Only that time counts: a
-turn run since, or an edit, is not a Resume.
+turn run since, or an edit, is not a Resume. Opening the app counts as a
+restart even if only the terminal was used before, so the message shown says
+that the work was queued before acp or the computer last started.
+
+A pause keeps its reason until a turn is stopped: a stop that finds nothing
+running, or cannot be confirmed, does not replace what the person was told.
 
 **Stop.** Stop cancels the turn that is open. If that turn came from the queue
 and its worker had not yet taken it, the message is cancelled with it: it
@@ -208,7 +214,11 @@ again.
 **Who starts the next message.** The worker, after its own turn, so a queue
 moves on with the app closed, as a turn does. The server also looks every two
 seconds, for a slot freed by a stop or a lost worker, and so does
-`acp follow` while the session it follows is idle with messages waiting. When
+`acp follow` while the session it follows is idle with messages waiting. With
+the app closed, the worker stays until its agent is confirmed gone; if it is
+lost before that, `acp follow` and `acp sessions` start what waits. `acp
+sessions` starts only what it lists, or the one session it is asked about: a
+look at one project starts no agent in another. When
 several sessions wait for a slot, the one idle longest goes first.
 
 **Approval.** A turn is opened only if the session has no decision, checked
@@ -233,9 +243,84 @@ it starts.
 **Going back to an older version.** An ACP from before the queue neither shows
 nor starts queued messages; they are there again after the next upgrade. If it
 ended a turn that was opened for a queued message, the message comes back
-paused, with a note to check whether it ran. A turn it finished or stopped is
+paused, with a note to check whether it ran. That note is kept with the
+message: it stays beside any newer reason for the pause until the person
+resumes the queue or removes the message. The pause's reason repeats it, for an
+ACP that has the queue but does not know of notes kept with messages. A turn it finished or stopped is
 not sent again. If it stopped a turn, or ended one that needed the person,
 what waited behind that turn stays paused until Resume.
+
+### 10. Questions for the person
+
+An agent sometimes needs a decision only the person can give. These agents run
+without a terminal, so their own question tools have nobody to ask: one
+reports success and shows the question to nobody.
+
+ACP gives each turn one MCP tool instead, `ask_user`. It takes up to eight
+questions, each with up to four choices, records them, and tells the agent to
+end its turn. The session then shows `needs you`, with the questions above the
+message box. The person picks a choice or writes their own words, and the
+answers start the next turn of the same conversation.
+
+**Why the turn ends.** An agent that waited for the answer would hold a
+session slot and its memory for hours, and a restart would lose the question.
+An ended turn survives both.
+
+**The first request says so.** The tool's description was not enough in
+practice: the agent asked in its reply, which ends the turn as `done`. A short
+note goes with the request that starts a conversation, and only when the agent
+was given the tool.
+
+**While a question is open** the queue behind it waits, without a pause of its
+own, and any other message waits in the queue. Stop cancels the question. One
+transaction takes the question and opens the answer's turn, so an answer is
+used once; a turn that never reached the agent leaves the question open again.
+An agent that outlives its turn can no longer ask.
+
+**What the tool may do.** Only ask. It is started for one turn, and secrets
+and control characters are removed from its text, which is shown as plain
+text. It is added to the turn's own settings and never to the person's. Where
+it cannot be passed safely (some paths on Windows), the agent runs without it.
+
+**In the terminal.** `acp sessions <session>` shows the questions and
+`acp answer <session> "<answer>"...` answers them, in order. The number of a
+choice stands for that choice.
+
+**Storage.** `session_questions`: session, turn, questions, state, and the
+session as it was, to go back to when the answer's turn does not start.
+
+### 11. Plan first
+
+The person can ask for a plan before anything changes. The agent works that
+turn in the read-only mode it already has (§2) and replies with the plan. The
+session then shows `needs you`, and the person either goes ahead or says what
+to change, which gives a new plan. Only the go-ahead lets the agent edit, in
+the session's own worktree as always; the result still needs approval.
+
+**Held by the mode, not by the prompt.** While a plan is wanted the session's
+stored mode is `ask`, so each agent's own read-only mode applies: Codex's
+sandbox, and the plan modes of Claude Code and OpenCode. The go-ahead sets it
+to `edit` in the transaction that opens its turn. An older ACP that opens such
+a session therefore also only reads. An agent without a read-only mode is
+refused.
+
+**A go-ahead is for the plan that was read.** It names the turn that wrote the
+plan and is refused when a newer turn exists. A turn that failed or was stopped
+leaves nothing to go ahead with; the next message carries on planning.
+
+**The queue** waits while a plan is ready, and goes on after the go-ahead has
+had its turn. Words about the plan do not wait behind it: what is queued was
+written for after the work. A message that itself asks for a plan is never
+queued, because the queue would lose that wish and let the agent edit; a busy
+session refuses it.
+
+**Skills** chosen for the request stay until its plan has been carried out.
+
+**In the terminal.** `acp new <agent> --plan "<request>"` starts with a plan
+and `acp go <session>` goes ahead. `acp send` says what to change.
+
+**Storage.** One column, `sessions.plan`: `writing` or `ready`. The plan is
+the agent's message in the session's output, not a second copy.
 
 ## Consequences
 

@@ -19,7 +19,7 @@ export function SettingsPage() {
       <div className="section-title">Work</div>
       <div className="list">
         {row('Changes need your approval', 'Always on. Approval writes files into your project; acp never commits, pushes or merges.', <span className="muted"><Icon name="lock" /></span>)}
-        {row('Planner and plan first', 'Not built into the app yet.', <span className="soon">soon</span>)}
+        {row('Planner', 'Not built into the app yet.', <span className="soon">soon</span>)}
       </div>
       <div className="section-title">This workspace</div>
       <div className="list">

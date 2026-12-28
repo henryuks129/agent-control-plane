@@ -34,6 +34,8 @@ export type CommandRunner = (
     onStdout?: (chunk: string) => void;
     /** Called with the started program's process ID, so a caller can find what it leaves running. */
     onSpawn?: (pid: number) => void;
+    /** Added to the environment the program is started with. */
+    env?: Record<string, string>;
   },
 ) => Promise<CommandResult>;
 
@@ -99,7 +101,7 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...workingFolder(options.cwd) }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...workingFolder(options.cwd), ...options.env }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     if (child.pid !== undefined) options.onSpawn?.(child.pid);
 
     let stdout = '';

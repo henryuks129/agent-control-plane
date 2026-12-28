@@ -9,7 +9,7 @@ import { AgentMark, ContextChips } from './ui';
 const PAUSED = {
   failed: 'Paused: the last turn needs you.',
   stopped: 'Paused because you stopped the agent.',
-  restarted: 'Paused because acp or this computer restarted.',
+  restarted: 'Paused: this was queued before acp or this computer last started.',
   'not-started': 'Paused: the next message could not start.',
 };
 
@@ -48,6 +48,7 @@ export function Queue({ thread, onQueue }: { thread: ThreadDetail; onQueue: (que
 
   const state = thread.decided ? 'Not sent: this thread is closed. Copy what you still need.'
     : paused ? PAUSED[paused.why]
+    : thread.question ? 'The next one starts after your answer has had its turn.'
     : thread.status === 'working' ? 'The next one starts when the agent finishes.'
     : 'The next one starts when another thread finishes.';
 

@@ -15,6 +15,7 @@ export function NewThreadPage() {
   const ready = agents?.agents.filter(agent => agent.canStartThreads) ?? [];
   const [agent, setAgent] = useState<string | null>(() => localStorage.getItem('acp-agent'));
   const [mode, setMode] = useState<ThreadMode>(() => (localStorage.getItem('acp-mode') === 'edit' ? 'edit' : 'ask'));
+  const [planFirst, setPlanFirst] = useState(() => localStorage.getItem('acp-plan-first') === 'yes');
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 1000);
@@ -29,11 +30,13 @@ export function NewThreadPage() {
   const chooseAgent = (id: string) => { setAgent(id); localStorage.setItem('acp-agent', id); };
   const chooseMode = (next: ThreadMode) => { setMode(next); localStorage.setItem('acp-mode', next); };
 
+  const choosePlanFirst = (next: boolean) => { setPlanFirst(next); localStorage.setItem('acp-plan-first', next ? 'yes' : 'no'); };
+
   const send = async (request: string, context?: MessageContext) => {
     if (!agent) return false;
     setError(null);
     try {
-      const thread = await api.start({ agent, request, mode, context });
+      const thread = await api.start({ agent, request, mode, planFirst, context });
       await reloadThreads();
       navigate(`/threads/${thread.id}`);
       return true;
@@ -64,7 +67,7 @@ export function NewThreadPage() {
               <div className="row" style={{ flexWrap: 'wrap' }}>{STARTERS.map(text => <button key={text} onClick={() => setDraft(text)}>{text}</button>)}</div>
             </div></div>
           </div>
-          <Composer agents={agents?.agents ?? []} agent={agent} onAgent={chooseAgent} mode={mode} onMode={chooseMode} onSend={send} blocked={blocked} initial={draft} />
+          <Composer agents={agents?.agents ?? []} agent={agent} onAgent={chooseAgent} mode={mode} onMode={chooseMode} planFirst={planFirst} onPlanFirst={choosePlanFirst} onSend={send} blocked={blocked} initial={draft} />
         </section>
         {panelOpen && (
           <aside className="panel open" aria-label="Agents">

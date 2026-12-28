@@ -347,4 +347,15 @@ dialog.modal::backdrop{background:#0007}
 .queued-actions .icon{width:15px;height:15px}
 .queue-note{padding:8px 12px;margin:0;border-top:1px solid var(--line);overflow-y:auto}
 .flip{transform:rotate(180deg)}
+/* A finished plan */
+.plan{margin-bottom:10px}
+.plan .queue-head button{color:var(--on-accent)}
+
+/* What the agent asked */
+.ask{max-height:min(440px,55dvh);margin-bottom:10px}
+.ask-body{overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:16px}
+.ask-body p{margin:0 0 8px;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.ask-choices{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.ask-choices button{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.ask-body textarea{width:100%;resize:vertical}
 @media (max-width:650px){.queue{width:calc(100% - 20px)}.queued-actions .icon-btn{min-width:30px;padding:6px 4px}}

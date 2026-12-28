@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type FullDiff, type Review } from '../api';
 import { Page, Top } from '../components/Shell';
-import { AgentMark, Banner, Empty, Skeleton, STATUS_LABEL, timeAgo } from '../components/ui';
+import { AgentMark, Banner, Empty, Skeleton, statusLabel, timeAgo } from '../components/ui';
 import { Icon } from '../icons';
 import { Link } from '../router';
 import { useApp } from '../state';
@@ -35,7 +35,7 @@ export function ReviewQueuePage({ tab }: { tab: string }) {
               {thread.decided ? <span className={`pill ${thread.decided === 'approved' ? 'ok' : ''}`}>{thread.decided === 'approved' ? 'Applied' : 'Rejected'}</span>
                 : thread.status === 'working' ? <span className="pill">Working</span>
                 : thread.status === 'done' ? <span className="pill ok">Ready</span>
-                : <span className="pill warn">{STATUS_LABEL[thread.status]}</span>}
+                : <span className="pill warn">{statusLabel(thread)}</span>}
               <Icon name="chev" className="muted" />
             </Link>
           ))}

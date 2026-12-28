@@ -637,6 +637,34 @@ test('when the agent cannot be confirmed gone, the worker leaves the session wor
   assert.equal(store.turns(session.id)[0].endedAt, undefined);
 });
 
+test('a worker stays until its agent is confirmed gone, so there is someone to end the turn and start what waits', { skip: process.platform === 'win32' }, async () => {
+  const project = tempProject();
+  let looks = 0;
+  // The listing cannot be read more often than one round of checks asks.
+  const list = () => (++looks > 5 ? [] : undefined);
+  assert.equal(await realSessionDeps(project, list, undefined, 1).settle!(), true);
+  assert.equal(looks, 6);
+});
+
+test('while the worker waits for what its agent left running, the log says so', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const settle = () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 100));
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, settle, settleNoteMs: 1 });
+  assert.match(readOutput(project.dataDir, session.id, 0).text, /to exit; ACP keeps checking[\s\S]*· done/);
+});
+
+test('the log says what the worker waits for after an error in ACP itself, too', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const settle = () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 100));
+  await runTurn({ dataDir: project.dataDir }, session.id, { run: async () => { throw new Error('database is locked'); }, settle, settleNoteMs: 1 });
+  assert.match(readOutput(project.dataDir, session.id, 0).text, /to exit; ACP keeps checking[\s\S]*· needs you: database is locked/);
+});
+
 test('a worker counts as running while anything it started is still running', { skip: process.platform === 'win32' }, async () => {
   const project = tempProject();
   const real = realSessionDeps({ root: project.root, dataDir: project.dataDir });
