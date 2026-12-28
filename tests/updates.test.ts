@@ -16,7 +16,7 @@ import { debInstallScript, installKind, installPlan, othersCanWrite, placeAppIma
 import { fetchSmall, tellPerson, verifyInstaller } from '../desktop/src/core/update/updater.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
 import { UPDATE_KEYS } from '../desktop/src/core/update/keys.js';
-import { busyWords, groupAlive, installGate, listWorkers, parseWorkers, stopWorkerGroup } from '../desktop/src/core/update/agents.js';
+import { busyWords, groupAlive, installGate, listWorkers, parseWorkers, stopForUpdate, stopWorkerGroup, withWorkingThreads } from '../desktop/src/core/update/agents.js';
 
 const made: string[] = [];
 const scratch = (name: string) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), `acp-update-${name}-`)); made.push(dir); return dir; };
@@ -575,10 +575,10 @@ test('agent workers are read from the process list, in every project, by the app
     `  102 ${exe} --acp-session-worker s-abc1`,
     `  103 /Applications/acp.app/Contents/Frameworks/acp Helper.app/Contents/MacOS/acp Helper --type=renderer`,
     `  104 /usr/local/bin/node /x/acp --acp-session-worker s-other`,
-    `  105 ${exe} /opt/app --acp-session-worker s-def2`,
+    `  105 ${exe} /opt/app --acp-session-worker s-def2 3 0123456789abcdef`,
     'garbage line',
   ].join('\n');
-  assert.deepEqual(parseWorkers(listing, exe), [{ pid: 102, sessionId: 's-abc1' }, { pid: 105, sessionId: 's-def2' }]);
+  assert.deepEqual(parseWorkers(listing, exe), [{ pid: 102, sessionId: 's-abc1' }, { pid: 105, sessionId: 's-def2', turn: 3 }], 'the turn, when the command line carries it');
   // Windows: the CIM listing gives the command line as the process was started.
   const win = 'C:\\Users\\a\\AppData\\Local\\Programs\\acp\\acp.exe';
   assert.deepEqual(parseWorkers(`7 "${win}" --acp-session-worker s-w1\r\n8 "${win}" --type=gpu-process\r\n`, win), [{ pid: 7, sessionId: 's-w1' }]);
@@ -642,4 +642,32 @@ test('stopping an agent ends its worker’s whole process group, and waits until
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(await stopWorkerGroup(pid, { graceMs: 3_000 }), true);
   assert.equal(groupAlive(pid), false, 'nothing of the group is left');
+});
+
+test('this project’s threads that acp counts as working count too, even with no worker left; unreadable threads are not idle', () => {
+  const workers = [{ pid: 9, sessionId: 's-a', turn: 2 }];
+  assert.deepEqual(withWorkingThreads(workers, [{ id: 's-a', status: 'working', turns: 2 }, { id: 's-b', status: 'working', turns: 4 }, { id: 's-c', status: 'done', turns: 1 }]),
+    [{ pid: 9, sessionId: 's-a', turn: 2 }, { pid: 0, sessionId: 's-b', turn: 4 }]);
+  assert.equal(withWorkingThreads(workers, null), null);
+  assert.equal(withWorkingThreads(null, []), null);
+  assert.deepEqual(withWorkingThreads(workers, undefined), workers, 'no server: workers alone');
+});
+
+test('stopping for an update holds first, looks again, stops only what was shown, as acp’s own stop with its turn', async () => {
+  const calls: string[] = [];
+  const shown = [{ pid: 11, sessionId: 's-a', turn: 2 }, { pid: 12, sessionId: 's-b', turn: 1 }, { pid: 13, sessionId: 's-gone', turn: 1 }, { pid: 0, sessionId: 's-orphan', turn: 5 }];
+  const stopped = await stopForUpdate(shown, new Set(['s-a', 's-orphan']), {
+    hold: async on => { calls.push(on ? 'hold' : 'release'); },
+    // s-b's pid now belongs to another worker; s-gone has ended.
+    list: async () => { calls.push('list'); return [{ pid: 11, sessionId: 's-a', turn: 2 }, { pid: 12, sessionId: 's-other', turn: 1 }, { pid: 0, sessionId: 's-orphan', turn: 5 }]; },
+    stopThread: async (id, turn) => { calls.push(`stop ${id} ${turn}`); if (id === 's-orphan') throw new Error('409'); },
+    stopGroup: async pid => { calls.push(`group ${pid}`); return true; },
+    groupAlive: () => false,
+    log: line => calls.push(`log ${line}`),
+  });
+  assert.deepEqual(calls, ['hold', 'list', 'stop s-a 2', 'group 11', 'stop s-orphan 5', 'log acp refused to stop s-orphan: 409']);
+  assert.equal(stopped, 1);
+  // If the second look fails, nothing is stopped.
+  const none = await stopForUpdate(shown, new Set(), { hold: async () => {}, list: async () => null, stopThread: async () => {}, stopGroup: async () => { throw new Error('must not'); }, groupAlive: () => false, log: () => {} });
+  assert.equal(none, 0);
 });

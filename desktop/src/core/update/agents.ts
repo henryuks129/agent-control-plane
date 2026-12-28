@@ -7,10 +7,11 @@
 
 import { WORKER_FLAG } from '../worker.js';
 
-export interface Worker { pid: number; sessionId: string }
+/** A worker (pid 0: a thread acp counts as working with no worker found) and, when known, the turn it runs. */
+export interface Worker { pid: number; sessionId: string; turn?: number }
 
 const LINE = /^\s*(\d+)\s+(.*)$/;
-const SESSION = new RegExp(`${WORKER_FLAG.replace(/-/g, '\\-')}\\s+(s-[a-z0-9]{1,40})(?:\\s|$)`);
+const SESSION = new RegExp(`${WORKER_FLAG.replace(/-/g, '\\-')}\\s+(s-[a-z0-9]{1,40})(?:\\s+([1-9][0-9]{0,8}))?(?:\\s|$)`);
 
 const escape = (text: string) => text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
 
@@ -33,7 +34,7 @@ export function parseWorkers(listing: string, exe: string, options: { appImageMo
     const at = binary.exec(command);
     if (!at) continue;
     const session = SESSION.exec(command.slice(at[0].length));
-    if (session) out.push({ pid: Number(match[1]), sessionId: session[1] });
+    if (session) out.push({ pid: Number(match[1]), sessionId: session[1], ...(session[2] ? { turn: Number(session[2]) } : {}) });
   }
   return out;
 }
@@ -111,4 +112,55 @@ export async function stopWorkerGroup(pid: number, options: { graceMs?: number; 
   if (await until(grace)) return true;
   try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
   return until(2_000);
+}
+
+/**
+ * The workers, plus this project's threads that acp counts as working but
+ * whose worker is gone (it crashed, and its agent may still run). Threads
+ * that could not be read (null) make the whole answer unknown; undefined
+ * means there is no server, so the workers alone.
+ */
+export function withWorkingThreads(workers: Worker[] | null, threads: Array<{ id: string; status: string; turns: number }> | null | undefined): Worker[] | null {
+  if (!workers || threads === null) return null;
+  if (!threads) return workers;
+  const extra = threads.filter(thread => thread.status === 'working' && !workers.some(worker => worker.sessionId === thread.id)).map(thread => ({ pid: 0, sessionId: thread.id, turn: thread.turns }));
+  return [...workers, ...extra];
+}
+
+export interface StopDeps {
+  hold(on: boolean): Promise<void>;
+  list(): Promise<Worker[] | null>;
+  /** acp's own stop, for this project's threads: it records the stop. */
+  stopThread(sessionId: string, turn: number): Promise<void>;
+  stopGroup(pid: number): Promise<boolean>;
+  groupAlive(pid: number): boolean;
+  log(line: string): void;
+  /** How long acp's own stop gets before the group is ended, in ms. */
+  graceMs?: number;
+}
+
+/**
+ * Stops the agents the person was shown, after they said so. The server is
+ * held first, so no queued message takes a freed place, and the list is
+ * read again: only a worker with the same pid and session is stopped, so a
+ * pid reused meanwhile is never signalled. This project's threads stop
+ * through acp with the turn that was shown; then anything left of the
+ * worker's group is ended. Returns how many were stopped.
+ */
+export async function stopForUpdate(shown: Worker[], ours: ReadonlySet<string>, deps: StopDeps): Promise<number> {
+  try { await deps.hold(true); } catch (error) { deps.log(`could not hold the server to stop agents: ${String(error)}`); return 0; }
+  const now = await deps.list().catch(() => null);
+  if (!now) { deps.log('could not read which agents run; none was stopped'); return 0; }
+  const still = shown.filter(worker => now.some(current => current.pid === worker.pid && current.sessionId === worker.sessionId));
+  let stopped = 0;
+  for (const worker of still) {
+    let asked = false;
+    if (ours.has(worker.sessionId) && worker.turn) {
+      try { await deps.stopThread(worker.sessionId, worker.turn); asked = true; } catch (error) { deps.log(`acp refused to stop ${worker.sessionId}: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    if (!worker.pid) { if (asked) stopped++; continue; }
+    if (asked) for (let waited = 0; deps.groupAlive(worker.pid) && waited < (deps.graceMs ?? 15_000); waited += 200) await new Promise(resolve => setTimeout(resolve, 200));
+    if (await deps.stopGroup(worker.pid)) stopped++;
+  }
+  return stopped;
 }
