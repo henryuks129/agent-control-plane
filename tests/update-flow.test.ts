@@ -22,6 +22,15 @@ async function until(what: string, check: () => boolean | Promise<boolean>, ms =
   throw new Error(`timed out waiting for: ${what}`);
 }
 
+/** The wait between looks, which fails the test rather than looping past it when the update never goes ahead. */
+function lookAgainUpTo(looks: number) {
+  let count = 0;
+  return async () => {
+    if (++count > looks) throw new Error(`the update was still waiting after ${looks} looks`);
+    await sleep(200);
+  };
+}
+
 /** A project, a stand-in `codex` on PATH that works until it is stopped, and acp's server on it. */
 async function realServer() {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-flow-')));
@@ -103,7 +112,7 @@ test('an update waits for a working agent; Stop Them and Install Now stops it as
       },
       waiting: () => { waited++; },
       reask: () => false,
-      pause: async () => { await sleep(200); },
+      pause: lookAgainUpTo(100),
       stopGroup: pid => stopWorkerGroup(pid, { taskkill }),
       groupAlive,
       log: line => log.push(line),
@@ -153,7 +162,7 @@ test('an agent whose worker died holds the update only until acp records its tur
       install: async () => { installs++; assert.notEqual((await s.thread(second.id)).status, 'working'); },
       waiting: () => {},
       reask: () => false,
-      pause: async () => { await sleep(200); },
+      pause: lookAgainUpTo(100),
       stopGroup: pid => stopWorkerGroup(pid, { taskkill }),
       groupAlive,
       log: () => {},
