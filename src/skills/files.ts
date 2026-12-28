@@ -45,12 +45,34 @@ export function approvedLink(root: string, name: string): boolean {
   }
 }
 
+/** Pauses between tries, about 0.6 seconds in all: far longer than a write or a read of a small file takes. */
+const RENAME_PAUSES_MS = [10, 20, 40, 80, 160, 320];
+/** What Windows answers when another program has the file open. */
+const inUse = (error: unknown) => ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '');
+
+/**
+ * Renames over a file, trying again for a moment while the system refuses:
+ * Windows does so while another program, such as Git or a second acp, has it
+ * open. Stops at once when `changed` says the new text is out of date.
+ */
+function renameOver(from: string, to: string, changed: () => boolean) {
+  for (let attempt = 0; ; attempt++) {
+    try { return fs.renameSync(from, to); } catch (error) {
+      if (!inUse(error) || attempt === RENAME_PAUSES_MS.length) throw error;
+      // Callers are synchronous, so the pause is too.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_PAUSES_MS[attempt]);
+      if (changed()) throw error;
+    }
+  }
+}
+
 /**
  * Replaces a file as one step: the new text goes to a file beside it, which
  * is then renamed over it, so a failed write (a full disk, say) never leaves
- * it cut short. The file keeps its permission bits.
+ * it cut short. The file keeps its permission bits. `changed` tells a write
+ * that has to wait whether the file is no longer what `text` was made from.
  */
-export function replaceFile(file: string, text: string | Uint8Array) {
+export function replaceFile(file: string, text: string | Uint8Array, changed = () => false) {
   // A file that is a link (an ignore list shared with other repositories,
   // say) is never changed: ACP's locks and claims cover one repository, so it
   // cannot know who else depends on the file it points to.
@@ -66,7 +88,7 @@ export function replaceFile(file: string, text: string | Uint8Array) {
   try {
     fs.writeFileSync(staged, text, { flag: 'wx', mode: mode ?? 0o644 });
     if (mode !== undefined) fs.chmodSync(staged, mode);
-    fs.renameSync(staged, file);
+    renameOver(staged, file, changed);
   } finally {
     fs.rmSync(staged, { force: true });
   }
@@ -88,8 +110,15 @@ export function addIgnoreLine(file: string, line: string): boolean {
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = readLines(file);
     if (existing.split(/\r?\n/).includes(line)) return added;
-    replaceFile(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
-    added = true;
+    const changed = () => readLines(file) !== existing;
+    try {
+      replaceFile(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`, changed);
+      added = true;
+    } catch (error) {
+      // Refused while another process wrote the list: read again, since it may
+      // hold this line now, and its other lines must not be lost.
+      if (!inUse(error) || !changed()) throw error;
+    }
   }
   if (!readLines(file).split(/\r?\n/).includes(line)) throw new Error(`could not add ${line} to ${file}`);
   return added;

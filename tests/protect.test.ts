@@ -76,27 +76,112 @@ test('two acp processes starting at once both leave their folders excluded', asy
   for (const line of ['/one/', '/two/', '/worktrees/']) assert.equal(lines.filter(candidate => candidate === line).length, 1, line);
 });
 
-// Temporary: collects what Windows says when the race above is lost. Removed with the fix.
-test('diagnosis: two acp processes starting at once, many times over', async () => {
-  const module = new URL('../src/cli/protect.js', import.meta.url).href;
-  const said = new Map<string, number>();
-  for (let round = 0; round < 40; round++) {
+/**
+ * Windows refuses to rename over a file another program has open. Forced here,
+ * so every system tests it: `refuse` says which error a rename gets, if any.
+ */
+function refuseRenames(t: { mock: { method: Function } }, refuse: (to: string) => string | undefined) {
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    const code = refuse(String(to));
+    if (code) throw Object.assign(new Error(`${code}: refused, rename`), { code });
+    rename(from, to);
+  });
+}
+
+const leftovers = (root: string) => (fs.readdirSync(root, { recursive: true }) as string[]).filter(name => name.endsWith('.tmp'));
+const inside = (root: string) => ({ dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') });
+
+for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+  test(`a list another program has open for a moment is written once it is free (${code})`, async t => {
     const root = repo();
-    const at = Date.now() + 700;
-    await Promise.all(['one', 'two'].map(data => new Promise<void>(resolve => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', `import { protectAcpFolders } from ${JSON.stringify(module)}; while (Date.now() < ${at}); await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`], { stdio: ['ignore', 'ignore', 'pipe'] });
-      let text = '';
-      child.stderr.setEncoding('utf8').on('data', chunk => { text += chunk; });
-      child.on('close', code => {
-        const line = code === 0 ? 'started' : text.split('\n').filter(part => /Error:|^\s+at /.test(part)).slice(0, 4).join(' | ').replaceAll(root, '<root>').replaceAll(root.replaceAll('\\', '/'), '<root>').replace(/\d+\.[0-9a-f]{32}/g, '<id>');
-        said.set(line, (said.get(line) ?? 0) + 1);
-        resolve();
-      });
-    })));
-  }
-  console.log('DIAGNOSIS', JSON.stringify([...said], null, 1));
-  assert.deepEqual([...said.keys()], ['started']);
+    const tries = new Map<string, number>();
+    refuseRenames(t, to => { tries.set(to, (tries.get(to) ?? 0) + 1); return tries.get(to)! <= 2 ? code : undefined; });
+    await protectAcpFolders(root, inside(root));
+    assert.ok(excluded(root).split('\n').includes('/worktrees/'));
+    assert.equal(fs.readFileSync(path.join(root, 'worktrees', '.gitignore'), 'utf8'), '*\n');
+    assert.deepEqual(leftovers(root), []);
+  });
+}
+
+test('a list that stays refused stops acp soon, with the way out and no temporary file', async t => {
+  const root = repo();
+  const before = excluded(root);
+  refuseRenames(t, () => 'EPERM');
+  const started = Date.now();
+  await assert.rejects(protectAcpFolders(root, inside(root)), /could not add its folders to Git's ignore list[\s\S]*Make that file writable/);
+  assert.ok(Date.now() - started < 5000, `it took ${Date.now() - started} ms`);
+  assert.equal(excluded(root), before);
+  assert.deepEqual(leftovers(root), []);
 });
+
+test('a refused write is fine when the other process wrote the same line', async t => {
+  const root = repo();
+  refuseRenames(t, to => {
+    if (path.basename(to) !== '.gitignore') return undefined;
+    fs.writeFileSync(to, '*\n');
+    return 'EPERM';
+  });
+  await protectAcpFolders(root, inside(root));
+  assert.equal(fs.readFileSync(path.join(root, 'worktrees', '.gitignore'), 'utf8'), '*\n');
+  assert.deepEqual(leftovers(root), []);
+});
+
+test('a line another process adds while a write is refused is kept', async t => {
+  const root = repo();
+  let refused = false;
+  refuseRenames(t, to => {
+    if (refused || path.basename(to) !== 'exclude') return undefined;
+    refused = true;
+    fs.appendFileSync(to, '/theirs/\n');
+    return 'EPERM';
+  });
+  await protectAcpFolders(root, inside(root));
+  const lines = excluded(root).split('\n');
+  for (const line of ['/theirs/', '/.data/', '/worktrees/']) assert.equal(lines.filter(candidate => candidate === line).length, 1, line);
+});
+
+test('a write that fails for another reason, such as a full disk, is not tried again', async t => {
+  const root = repo();
+  let tries = 0;
+  refuseRenames(t, () => { tries++; return 'ENOSPC'; });
+  await assert.rejects(protectAcpFolders(root, inside(root)), /ENOSPC/);
+  assert.equal(tries, 1);
+});
+
+// Temporary: compares the code before and after the fix on Windows. Removed before review.
+const tally = (said: Map<string, number>, line: string) => said.set(line, (said.get(line) ?? 0) + 1);
+const child = (code: string) => new Promise<string>(resolve => {
+  const run = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let text = '';
+  for (const stream of [run.stdout, run.stderr]) stream.setEncoding('utf8').on('data', chunk => { text += chunk; });
+  run.on('close', exit => resolve(`${exit}\n${text}`));
+});
+for (const version of ['-old', '']) {
+  test(`diagnosis${version}: two starts, a little apart`, async () => {
+    const module = new URL(`../src/cli/protect${version}.js`, import.meta.url).href;
+    const said = new Map<string, number>();
+    for (let round = 0; round < 40; round++) {
+      const root = repo();
+      const at = Date.now() + 600;
+      const results = await Promise.all(['one', 'two'].map((data, index) => child(`import { protectAcpFolders } from ${JSON.stringify(module)}; while (Date.now() < ${at + index * round * 4}); await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`)));
+      for (const result of results) tally(said, result.startsWith('0\n') ? 'ok' : result.split('\n').filter(line => /Error:|^\s+at /.test(line)).slice(0, 5).join(' | ').replaceAll(root, '<root>').replace(/\d+\.[0-9a-f]{32}/g, '<id>'));
+    }
+    console.log(`DIAGNOSIS${version} starts`, JSON.stringify([...said]));
+  });
+  test(`diagnosis${version}: two processes adding one line to one file`, async () => {
+    const module = new URL(`../src/skills/files${version}.js`, import.meta.url).href;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-contest-'));
+    const at = Date.now() + 1500;
+    const code = `import fs from 'node:fs'; import path from 'node:path'; import { addIgnoreLine } from ${JSON.stringify(module)};
+      for (let i = 0; i < 600; i++) { while (Date.now() < ${at} + i * 25); const file = path.join(${JSON.stringify(dir)}, String(i), '.gitignore');
+        try { fs.mkdirSync(path.dirname(file), { recursive: true }); addIgnoreLine(file, '*'); console.log('ok'); } catch (error) { console.log(error.code + ' ' + error.syscall); } }`;
+    const said = new Map<string, number>();
+    for (const result of await Promise.all([child(code), child(code)])) for (const line of result.trim().split('\n').slice(1)) tally(said, line);
+    const wrong = fs.readdirSync(dir).filter(name => { const files = fs.readdirSync(path.join(dir, name)); return files.length !== 1 || fs.readFileSync(path.join(dir, name, '.gitignore'), 'utf8') !== '*\n'; });
+    console.log(`DIAGNOSIS${version} contest`, JSON.stringify([...said]), 'wrong files:', wrong.length);
+  });
+}
 
 test('a project opened from a linked worktree is protected in that worktree', async () => {
   const main = repo();
