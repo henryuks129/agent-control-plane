@@ -13,6 +13,9 @@ so this works in the desktop app too, where there is no `acp` command.
 Nothing is written to your agent's own settings: Claude Code gets it through
 `--mcp-config`, Codex through `-c` settings for that run.
 
+- The server works on the project, not on the thread's worktree: rules it
+  proposes appear in `acp proposals`, and checkpoints are there for other
+  threads. It sets up nothing in the worktree.
 - A thread that only asks gets the server read-only: it can read memory and
   checkpoints, but is offered no tool that proposes a rule or writes a
   checkpoint.
@@ -22,7 +25,13 @@ Nothing is written to your agent's own settings: Claude Code gets it through
   `config.toml`): a project's `.mcp.json` or `.codex/config.toml` comes with
   the repository, so it neither stops acp's server nor is approved as it.
   acp's server gets a new name each run, such as `acp_1f2e3d4c`, for that
-  reason.
+  reason. A name kept per thread would let an agent learn it and switch the
+  server off in the worktree's own settings, so it changes even though an
+  agent may then reuse less of its prompt cache on a follow-up.
+- A project can still turn MCP servers off for Claude Code in its own
+  `.claude/settings.json` (for example `permissions.deny` with `mcp__*`, or
+  an empty `allowedMcpServers`). acp's server is then off too; that is the
+  project's choice, and acp does not override it.
 - If acp's server fails to start, the thread runs without it. Codex waits
   for it at most 10 seconds, and for any one tool call at most 30. Claude
   Code uses its own limits for this.

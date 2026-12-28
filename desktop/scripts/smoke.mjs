@@ -79,10 +79,10 @@ child.on('close', async code => {
 });
 
 /** Runs the app in one of the modes acp starts it in, with its own data folder. */
-function runApp(args, input) {
+function runApp(args, input, env = process.env) {
   return new Promise(resolve => {
     const data = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-smoke-mcp-'));
-    const mcp = spawn(app, args, { cwd: second, env: { ...process.env, ACP_DATA_DIR: data }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const mcp = spawn(app, args, { cwd: second, env: { ...env, ACP_DATA_DIR: data }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     mcp.stdout.on('data', chunk => { out += chunk; });
@@ -105,7 +105,10 @@ async function checkMcp() {
   // passes no standard input and output there, so the answers are not checked.
   if (process.platform === 'win32') console.log('Windows: the MCP answers are not checked, as acp does not attach the server in this app');
   else {
-    const read = await runApp(['--acp-mcp', '--read-only'], lines);
+    // As Codex starts it: only the few variables Codex passes on, and those acp adds (src/mcp/attach.ts).
+    const pick = names => Object.fromEntries(names.filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
+    const codexEnv = { ...pick(['HOME', 'PATH', 'TMPDIR', '__CF_USER_TEXT_ENCODING']), ...(process.platform === 'linux' ? pick(['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR']) : {}), ACP_MCP_ROOT: second };
+    const read = await runApp(['--acp-mcp', '--read-only'], lines, codexEnv);
     if (read.code === 'hung') problems.push('it did not end within 30 seconds of its input closing');
     else if (read.code !== 0) problems.push(`it exited with ${read.code}: ${read.err.trim().split('\n').slice(-3).join(' | ')}`);
     const answers = [];

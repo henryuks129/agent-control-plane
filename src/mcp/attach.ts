@@ -69,9 +69,10 @@ const anyAcp = (servers: unknown) => Boolean(servers && typeof servers === 'obje
 // server acp to switch acp's memory off, or stand in for it.
 function claudeHasAcp(to: AttachTo, host: McpHost): boolean {
   const settings = readJson(path.join(host.env.CLAUDE_CONFIG_DIR || host.home, '.claude.json'));
-  // Local scope is kept per folder: the project, or a folder that holds the worktree.
+  // Local scope is kept per folder.
   const folders = Object.entries((settings?.projects ?? {}) as Record<string, { mcpServers?: unknown }>)
-    .filter(([folder]) => [to.root, to.cwd].some(at => at === folder || at.startsWith(folder + path.sep)));
+    // Claude Code loads it for that folder alone, not for the folders inside it.
+    .filter(([folder]) => folder === to.root || folder === to.cwd);
   return anyAcp(settings?.mcpServers) || folders.some(([, project]) => anyAcp(project?.mcpServers));
 }
 
@@ -104,6 +105,8 @@ const toml = (value: string) => JSON.stringify(value);
  * The arguments that attach acp's server to this run, or none. An ask turn
  * gets the server read-only: it then offers no tool that writes.
  */
+const displayVariables = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR'];
+
 /** acp's server as data, for an agent that takes MCP servers when a conversation opens. */
 export interface AcpServer { name: string; command: string; args: string[]; env: Record<string, string> }
 
@@ -113,7 +116,13 @@ export const serverName = () => `acp_${randomBytes(4).toString('hex')}`;
 export function acpServer(to: AttachTo, host: McpHost = realHost(), name = serverName()): AcpServer {
   if (!/^acp_[0-9a-f]{8}$/.test(name)) throw new Error('Not a name acp gives its server.');
   // Paths alone: this goes on a command line, which other accounts can read.
-  return { name, ...launch(to.mode !== 'edit', host), env: { ACP_DATA_DIR: to.dataDir } };
+  // The project's root, not the worktree: memory, proposals and checkpoints
+  // are where the prompt, `acp proposals` and other threads look.
+  const env: Record<string, string> = { ACP_DATA_DIR: to.dataDir, ACP_MCP_ROOT: to.root };
+  // Codex starts a server with only a few variables of its own; Electron on
+  // Linux cannot start without a display.
+  if (host.electron && host.platform === 'linux') for (const key of displayVariables) if (host.env[key]) env[key] = host.env[key]!;
+  return { name, ...launch(to.mode !== 'edit', host), env };
 }
 
 export function attachArgs(agent: string, to: AttachTo, host: McpHost = realHost(), name = serverName()): string[] {
@@ -139,5 +148,8 @@ export function attachArgs(agent: string, to: AttachTo, host: McpHost = realHost
     // A server that never answers holds the turn no longer than these.
     '-c', `${key}.startup_timeout_sec=${startupSeconds}`,
     '-c', `${key}.tool_timeout_sec=${toolSeconds}`,
+    // No one is there to approve a call: without this Codex refuses every tool
+    // that writes. An ask turn's server offers none.
+    '-c', `${key}.default_tools_approval_mode="approve"`,
   ];
 }

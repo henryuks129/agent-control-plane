@@ -34,6 +34,7 @@ test('Claude Code gets acp for the run only, started from the file acp runs from
   assert.equal(server.command, '/usr/local/bin/node');
   assert.deepEqual(server.args, ['/opt/acp/dist/src/cli/main.js', 'mcp']);
   assert.equal(server.env.ACP_DATA_DIR, p.dataDir);
+  assert.equal(server.env.ACP_MCP_ROOT, p.root, 'memory and proposals are the project\'s, not the worktree\'s');
   assert.ok(args.includes(`--allowedTools=mcp__${config.name}`), 'only this server is allowed');
   assert.notEqual(configOf(attachArgs('claude', { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host())).name, config.name);
   // Nothing written into the person's own settings.
@@ -67,16 +68,18 @@ test('Codex gets acp through per-run settings, written as TOML, on the first tur
   assert.deepEqual(extra, [
     '-c', 'mcp_servers.acp_0123abcd.command="C:\\\\Program Files\\\\node.exe"',
     '-c', 'mcp_servers.acp_0123abcd.args=["/opt/acp/dist/src/cli/main.js","mcp"]',
-    '-c', 'mcp_servers.acp_0123abcd.env={ACP_DATA_DIR="C:\\\\Users\\\\a \\"b\\"\\\\acp"}',
+    '-c', `mcp_servers.acp_0123abcd.env={ACP_DATA_DIR="C:\\\\Users\\\\a \\"b\\"\\\\acp",ACP_MCP_ROOT=${JSON.stringify(p.root)}}`,
     '-c', 'mcp_servers.acp_0123abcd.startup_timeout_sec=10',
     '-c', 'mcp_servers.acp_0123abcd.tool_timeout_sec=30',
+    // Codex runs with no one to approve: without this every tool that writes is refused.
+    '-c', 'mcp_servers.acp_0123abcd.default_tools_approval_mode="approve"',
   ]);
   assert.throws(() => attachArgs('codex', { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host(), 'acp"]\nx'), /Not a name/);
   const first = sessionTurnArgs('codex', { mode: 'edit', cwd: p.cwd, firstTurn: true, mcp: extra });
-  assert.deepEqual(first.slice(-11), [...extra, '-']);
+  assert.deepEqual(first.slice(-(extra.length + 1)), [...extra, '-']);
   const resumed = sessionTurnArgs('codex', { mode: 'edit', cwd: p.cwd, firstTurn: false, agentSessionId: 'th-1', mcp: extra });
   assert.deepEqual(resumed.slice(0, 2), ['exec', 'resume']);
-  assert.deepEqual(resumed.slice(-12), [...extra, 'th-1', '-']);
+  assert.deepEqual(resumed.slice(-(extra.length + 2)), [...extra, 'th-1', '-']);
   const claude = sessionTurnArgs('claude', { mode: 'edit', cwd: p.cwd, firstTurn: true, agentSessionId: 'c-1', mcp: ['--mcp-config={}'] });
   assert.ok(claude.includes('--mcp-config={}'));
   assert.ok(claude.indexOf('--mcp-config={}') < claude.indexOf('--output-format'), 'before the next flag, so no option takes it as its value');
@@ -114,6 +117,10 @@ test('acp is not attached a second time where the person added it by hand', () =
   fs.writeFileSync(path.join(p.home, '.claude.json'), JSON.stringify({ projects: { [p.root]: { mcpServers: { memory: { command: '/usr/local/bin/acp', args: ['mcp'] } } } } }));
   assert.deepEqual(run('claude', p), [], 'another name, the same command');
   p = place();
+  // Claude Code loads local scope for that folder alone, not for folders inside it.
+  fs.writeFileSync(path.join(p.home, '.claude.json'), JSON.stringify({ projects: { [path.dirname(p.root)]: { mcpServers: { acp: { command: 'acp', args: ['mcp'] } } } } }));
+  assert.ok(run('claude', p).length > 0, 'added for a parent folder only: not loaded here');
+  p = place();
   fs.mkdirSync(path.join(p.home, 'elsewhere'));
   fs.writeFileSync(path.join(p.home, 'elsewhere', '.claude.json'), JSON.stringify({ mcpServers: { acp: { command: 'acp', args: ['mcp'] } } }));
   assert.deepEqual(run('claude', p, { CLAUDE_CONFIG_DIR: path.join(p.home, 'elsewhere') }), []);
@@ -133,6 +140,15 @@ test('acp is not attached a second time where the person added it by hand', () =
   fs.writeFileSync(path.join(p.home, '.codex', 'config.toml'), '[mcp_servers.docs]\ncommand = "npx"\nargs = ["docs-mcp"]\n');
   assert.ok(run('claude', p).length > 0);
   assert.ok(run('codex', p).length > 0);
+});
+
+test('on Linux the desktop app\'s server gets the display it needs, which Codex would not pass on', () => {
+  const p = place();
+  const env = { DISPLAY: ':99', XAUTHORITY: '/tmp/xvfb/Xauthority', WAYLAND_DISPLAY: 'wayland-0', XDG_RUNTIME_DIR: '/run/user/1000', SECRET_THING: 'x' };
+  const linux = configOf(attachArgs('claude', { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host({ electron: true, platform: 'linux', execPath: '/opt/acp/acp', env }))).mcpServers.acp;
+  assert.deepEqual(Object.keys(linux.env).sort(), ['ACP_DATA_DIR', 'ACP_MCP_ROOT', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR']);
+  const node = configOf(attachArgs('claude', { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host({ platform: 'linux', env }))).mcpServers.acp;
+  assert.deepEqual(Object.keys(node.env).sort(), ['ACP_DATA_DIR', 'ACP_MCP_ROOT'], 'Node needs no display');
 });
 
 test('a project cannot switch acp off, or stand in for it, through its own MCP settings', () => {
@@ -187,7 +203,7 @@ test('a session turn hands the agent acp for that run', async () => {
   assert.equal(calls.length, 1);
   const args = calls[0];
   assert.ok(args.some(arg => /^mcp_servers\.acp_[0-9a-f]{8}\.args=/.test(arg) && arg.includes('"--read-only"')), 'an ask turn gets acp read-only');
-  assert.ok(args.some(arg => arg.endsWith(`.env={ACP_DATA_DIR=${JSON.stringify(where.dataDir)}}`)));
+  assert.ok(args.some(arg => arg.endsWith(`.env={ACP_DATA_DIR=${JSON.stringify(where.dataDir)},ACP_MCP_ROOT=${JSON.stringify(root)}}`)), 'the project, not the worktree');
   assert.equal(args.at(-1), '-');
 });
 
@@ -215,6 +231,31 @@ test('a turn still runs when acp\'s server exits at once, cannot start, or never
     assert.match(out, expected, what);
     assert.ok(Date.now() - started < 20_000, `${what}: held the turn at most the startup limit acp set`);
   }
+});
+
+test('attached to a thread, acp\'s server uses the project\'s memory, and sets up nothing in the worktree', () => {
+  const p = place();
+  fs.mkdirSync(path.join(p.root, '.acp'), { recursive: true });
+  fs.writeFileSync(path.join(p.root, '.acp', 'knowledge.md'), '# Project knowledge\n\n- Money is stored in cents.\n');
+  execFileSync('git', ['init', '-q'], { cwd: p.cwd });
+  // A worktree with a worktrees/ folder of its own, and acp's worktrees elsewhere: the server must still start.
+  fs.mkdirSync(path.join(p.cwd, 'worktrees', 'x'), { recursive: true });
+  const before = fs.readdirSync(p.cwd).sort();
+  const lines = [
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_search', arguments: { query: 'cents' } } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_propose_rule', arguments: { name: 'cents', paths: ['src/**'], body: 'Store money in cents.' } } },
+  ].map(line => JSON.stringify(line) + '\n').join('');
+  const out = execFileSync(process.execPath, [path.resolve('dist/src/cli/main.js'), 'mcp'], {
+    cwd: p.cwd, input: lines, encoding: 'utf8', timeout: 20_000,
+    env: { ...process.env, ACP_DATA_DIR: p.dataDir, ACP_MCP_ROOT: p.root, ACP_WORKTREE_DIR: path.join(p.home, 'elsewhere') },
+  });
+  const answers = out.trim().split('\n').map(line => JSON.parse(line));
+  assert.match(answers[0].result.content[0].text, /cents/, 'the project\'s memory');
+  assert.equal(answers[1].result.isError, undefined, answers[1].result.content[0].text);
+  assert.ok(fs.existsSync(path.join(p.root, '.acp', 'local', 'proposals', 'cents.md')), 'the proposal is where acp proposals and the app look');
+  assert.deepEqual(fs.readdirSync(p.cwd).sort(), before, 'nothing made in the worktree');
+  assert.equal(fs.existsSync(path.join(p.cwd, 'worktrees', '.gitignore')), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(p.cwd, '.git', 'info', 'exclude'), 'utf8'), /worktrees|\.data/);
 });
 
 test('acp\'s server answers even when memory cannot be read, and ends when its input closes', () => {
