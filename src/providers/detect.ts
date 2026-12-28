@@ -1,6 +1,7 @@
 // Finds which agents are on this computer and whether each is signed in.
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import path from 'node:path';
 import { launchFor } from '../process/launch.js';
 import { AGENTS, type AgentDefinition, type AgentId, type Model } from './registry.js';
 
@@ -100,7 +101,7 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...options.env }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...workingFolder(options.cwd), ...options.env }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     if (child.pid !== undefined) options.onSpawn?.(child.pid);
 
     let stdout = '';
@@ -127,6 +128,13 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
   });
 
 export const runCommand: CommandRunner = commandRunner();
+
+/**
+ * A shell sets PWD when it changes folder; `spawn` does not, and would pass on
+ * the folder ACP was started from. OpenCode works in the folder PWD names, so
+ * it edited the project itself instead of its worktree.
+ */
+const workingFolder = (cwd: string | undefined): { PWD?: string } => (cwd === undefined ? {} : { PWD: path.resolve(cwd) });
 
 /** The real interactive runner: the tool shares ACP's terminal until it exits. Never rejects. */
 export const interactiveRunner = (plan: typeof launchFor = launchFor): InteractiveRunner => (binary, args) =>

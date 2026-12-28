@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { agentById, type AgentId, type RunMode } from '../providers/registry.js';
 import { nextStep, type SessionCheckpoint } from './checkpoint.js';
 import { SessionQuestions, type OpenQuestion, type Question } from './question-store.js';
-import { NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
+import { keepWarnings, NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -34,6 +34,8 @@ export interface Session {
   base: string;
   /** The agent's own conversation ID. */
   agentSessionId?: string;
+  /** A recorded conversation that is not resumed (see toSession). Kept so that taking a turn back loses nothing. */
+  withheldSessionId?: string;
   status: SessionStatus;
   /** Why the session needs the person. */
   reason?: string;
@@ -138,10 +140,12 @@ export class SessionStore {
     if (!sessionColumns.includes('stopping')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN stopping INTEGER'));
     if (!sessionColumns.includes('launcher')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN launcher INTEGER'));
     if (!sessionColumns.includes('launch')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN launch TEXT'));
+    // The OpenCode conversation known to work in the session's worktree (see toSession).
+    if (!sessionColumns.includes('placed_session_id')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN placed_session_id TEXT'));
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
     // Made by SessionQueue, which a file without the table has not met yet.
-    if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => this.db.exec('ALTER TABLE session_queue ADD COLUMN may_have_run TEXT'));
+    if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => keepWarnings(this.db));
     // Ownership is kept apart from status: an older worker can clear the old
     // PID column before its descendants have released the worktree. Workers
     // recorded before the table existed are copied in once, when it is made.
@@ -358,7 +362,7 @@ export class SessionStore {
     this.db.prepare('DELETE FROM session_turns WHERE session_id=? AND n=?').run(before.id, n);
     this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(before.id);
     this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,agent_session_id=?,updated_at=? WHERE id=?')
-      .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? null, before.updatedAt, before.id);
+      .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? before.withheldSessionId ?? null, before.updatedAt, before.id);
     this.questions.reopen(before.id, n);
     if (this.queue.starting(before.id, n)) {
       this.queue.putBack(before.id, n);
@@ -470,7 +474,7 @@ export class SessionStore {
   }
 
   setAgentSessionId(id: string, agentSessionId: string) {
-    this.db.prepare('UPDATE sessions SET agent_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, new Date().toISOString(), id);
+    this.db.prepare('UPDATE sessions SET agent_session_id=?,placed_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, agentSessionId, new Date().toISOString(), id);
   }
 
   /** Records that turn `n` is being stopped, so whoever ends it ends it as stopped. */
@@ -594,6 +598,10 @@ export class SessionStore {
 const newLaunch = () => randomBytes(8).toString('hex');
 
 function toSession(row: any): Session {
+  // OpenCode keeps the folder a conversation began in, whatever later turns
+  // are given. An older ACP began them in the project itself, so only one
+  // recorded as begun in the worktree is resumed; the rest start again.
+  const withheld = row.agent === 'opencode' && row.placed_session_id !== row.agent_session_id;
   return {
     id: row.id,
     name: row.name,
@@ -606,7 +614,8 @@ function toSession(row: any): Session {
     worktree: row.worktree,
     branch: row.branch,
     base: row.base,
-    agentSessionId: row.agent_session_id ?? undefined,
+    agentSessionId: withheld ? undefined : row.agent_session_id ?? undefined,
+    withheldSessionId: withheld ? row.agent_session_id ?? undefined : undefined,
     status: row.status,
     reason: row.reason ?? undefined,
     pid: row.pid ?? undefined,

@@ -216,7 +216,9 @@ moves on with the app closed, as a turn does. The server also looks every two
 seconds, for a slot freed by a stop or a lost worker, and so does
 `acp follow` while the session it follows is idle with messages waiting. With
 the app closed, the worker stays until its agent is confirmed gone; if it is
-lost before that, `acp follow` and `acp sessions` start what waits. When
+lost before that, `acp follow` and `acp sessions` start what waits. `acp
+sessions` starts only what it lists, or the one session it is asked about: a
+look at one project starts no agent in another. When
 several sessions wait for a slot, the one idle longest goes first.
 
 **Approval.** A turn is opened only if the session has no decision, checked
@@ -243,7 +245,8 @@ nor starts queued messages; they are there again after the next upgrade. If it
 ended a turn that was opened for a queued message, the message comes back
 paused, with a note to check whether it ran. That note is kept with the
 message: it stays beside any newer reason for the pause until the person
-resumes the queue or removes the message. A turn it finished or stopped is
+resumes the queue or removes the message. The pause's reason repeats it, for an
+ACP that has the queue but does not know of notes kept with messages. A turn it finished or stopped is
 not sent again. If it stopped a turn, or ended one that needed the person,
 what waited behind that turn stays paused until Resume.
 
