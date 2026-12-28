@@ -149,40 +149,6 @@ test('a write that fails for another reason, such as a full disk, is not tried a
   assert.equal(tries, 1);
 });
 
-// Temporary: compares the code before and after the fix on Windows. Removed before review.
-const tally = (said: Map<string, number>, line: string) => said.set(line, (said.get(line) ?? 0) + 1);
-const child = (code: string) => new Promise<string>(resolve => {
-  const run = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
-  let text = '';
-  for (const stream of [run.stdout, run.stderr]) stream.setEncoding('utf8').on('data', chunk => { text += chunk; });
-  run.on('close', exit => resolve(`${exit}\n${text}`));
-});
-for (const version of ['-old', '']) {
-  test(`diagnosis${version}: two starts, a little apart`, async () => {
-    const module = new URL(`../src/cli/protect${version}.js`, import.meta.url).href;
-    const said = new Map<string, number>();
-    for (let round = 0; round < 40; round++) {
-      const root = repo();
-      const at = Date.now() + 600;
-      const results = await Promise.all(['one', 'two'].map((data, index) => child(`import { protectAcpFolders } from ${JSON.stringify(module)}; while (Date.now() < ${at + index * round * 4}); await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`)));
-      for (const result of results) tally(said, result.startsWith('0\n') ? 'ok' : result.split('\n').filter(line => /Error:|^\s+at /.test(line)).slice(0, 5).join(' | ').replaceAll(root, '<root>').replace(/\d+\.[0-9a-f]{32}/g, '<id>'));
-    }
-    console.log(`DIAGNOSIS${version} starts`, JSON.stringify([...said]));
-  });
-  test(`diagnosis${version}: two processes adding one line to one file`, async () => {
-    const module = new URL(`../src/skills/files${version}.js`, import.meta.url).href;
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-contest-'));
-    const at = Date.now() + 1500;
-    const code = `import fs from 'node:fs'; import path from 'node:path'; import { addIgnoreLine } from ${JSON.stringify(module)};
-      for (let i = 0; i < 600; i++) { while (Date.now() < ${at} + i * 25); const file = path.join(${JSON.stringify(dir)}, String(i), '.gitignore');
-        try { fs.mkdirSync(path.dirname(file), { recursive: true }); addIgnoreLine(file, '*'); console.log('ok'); } catch (error) { console.log(error.code + ' ' + error.syscall); } }`;
-    const said = new Map<string, number>();
-    for (const result of await Promise.all([child(code), child(code)])) for (const line of result.trim().split('\n').slice(1)) tally(said, line);
-    const wrong = fs.readdirSync(dir).filter(name => { const files = fs.readdirSync(path.join(dir, name)); return files.length !== 1 || fs.readFileSync(path.join(dir, name, '.gitignore'), 'utf8') !== '*\n'; });
-    console.log(`DIAGNOSIS${version} contest`, JSON.stringify([...said]), 'wrong files:', wrong.length);
-  });
-}
-
 test('a project opened from a linked worktree is protected in that worktree', async () => {
   const main = repo();
   const linked = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-linked-'))), 'checkout');

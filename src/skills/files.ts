@@ -130,7 +130,7 @@ export function removeIgnoreLines(file: string, lines: string[]) {
   const existing = readLines(file);
   if (!existing) return;
   const kept = existing.split('\n').filter(line => !lines.includes(line.replace(/\r$/, '')));
-  if (kept.length !== existing.split('\n').length) replaceFile(file, kept.join('\n'));
+  if (kept.length !== existing.split('\n').length) replaceFile(file, kept.join('\n'), () => readLines(file) !== existing);
 }
 
 function isLink(file: string) { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } }
