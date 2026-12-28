@@ -42,7 +42,8 @@ export interface FlowDeps {
   /** Runs `task` alone, as the project-switch queue does, so the hold and the install see one server. */
   exclusive<T>(task: () => Promise<T>): Promise<T>;
   /** Tells the person the update waits; 'stop' only once they chose and confirmed stopping `words`. */
-  ask(gate: Gate, words: string): Promise<'wait' | 'stop'>;
+  /** `outside`: how many of them belong to other projects, which only their group's end can stop. */
+  ask(gate: Gate, words: string, outside: number): Promise<'wait' | 'stop'>;
   /** The install, run while held; it lets go itself if it fails before the new version is in place. */
   install(): Promise<void>;
   /** The update is ready and waiting (the menu says so). */
@@ -79,7 +80,8 @@ export async function installWhenAgentsFinish(deps: FlowDeps): Promise<void> {
       const threads = await deps.client.threads().catch(() => null);
       const names = new Map((threads ?? []).map(thread => [thread.id, thread.name]));
       const words = gate.state === 'busy' ? busyWords(gate.workers, names) : '';
-      if (await deps.ask(gate, words) === 'stop' && gate.state === 'busy') {
+      const outside = gate.state === 'busy' ? gate.workers.filter(worker => !names.has(worker.sessionId)).length : 0;
+      if (await deps.ask(gate, words, outside) === 'stop' && gate.state === 'busy') {
         const stopped = await stopForUpdate(gate.workers, new Set(names.keys()), { hold: on => deps.client.hold(on), list, stopThread: deps.client.stopThread, stopGroup: deps.stopGroup, groupAlive: deps.groupAlive, log: deps.log, graceMs: deps.graceMs });
         deps.log(`stopped ${stopped} of ${gate.workers.length} agent(s) to install the update`);
         continue;

@@ -387,7 +387,7 @@ const taskkill = (pid: number) => { spawnSync('taskkill', ['/pid', String(pid), 
  * Says the update waits for the agents, and offers to stop them and install
  * now, naming what would stop. Nothing is stopped unless the person says so.
  */
-async function askWhileAgentsWork(version: string, gate: Gate, words: string): Promise<'wait' | 'stop'> {
+async function askWhileAgentsWork(version: string, gate: Gate, words: string, outside: number): Promise<'wait' | 'stop'> {
   const show = (options: Electron.MessageBoxOptions) => (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
   if (gate.state !== 'busy') {
     await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: 'acp cannot tell right now whether agents are working, so it waits and looks again every few seconds. The update is downloaded and ready.', buttons: ['OK'] });
@@ -395,7 +395,7 @@ async function askWhileAgentsWork(version: string, gate: Gate, words: string): P
   }
   const { response } = await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: `Working now: ${words}. The update is downloaded and ready; acp installs it and starts again as soon as they finish.`, buttons: ['Install When They Finish', 'Stop Them and Install Now'], defaultId: 0, cancelId: 0 });
   if (response !== 1) return 'wait';
-  const sure = await show({ type: 'warning', message: `Stop ${words}?`, detail: 'Each agent stops where it is, as if you pressed Stop. What it has changed so far stays in its worktree. Then acp installs the update and starts again.', buttons: ['Stop and Install', 'Cancel'], defaultId: 1, cancelId: 1 });
+  const sure = await show({ type: 'warning', message: `Stop ${words}?`, detail: `${outside === 0 ? 'Each agent stops where it is, as if you pressed Stop.' : outside === gate.workers.length ? 'They work in other projects, so acp ends them from here and those threads will show that they need you.' : `This project’s agents stop as if you pressed Stop; ${outside === 1 ? 'the one' : `the ${outside}`} in other projects ${outside === 1 ? 'is' : 'are'} ended from here and will show that ${outside === 1 ? 'it needs' : 'they need'} you.`} What each has changed so far stays in its worktree. Then acp installs the update and starts again.`, buttons: ['Stop and Install', 'Cancel'], defaultId: 1, cancelId: 1 });
   return sure.response === 0 ? 'stop' : 'wait';
 }
 
@@ -455,7 +455,7 @@ async function installUpdate(found: Found) {
       client,
       listWorkers: () => listWorkers(process.platform, process.execPath, runText, { appImageMounts: process.env.APPDIR ? path.dirname(process.env.APPDIR) : undefined }),
       exclusive: queued,
-      ask: (gate, words) => askWhileAgentsWork(version, gate, words),
+      ask: (gate, words, outside) => askWhileAgentsWork(version, gate, words, outside),
       install: async () => {
         try {
           // Saved before anything is installed: if it cannot be saved, nothing changes.

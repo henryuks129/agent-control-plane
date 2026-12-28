@@ -89,7 +89,7 @@ test('an update waits for a working agent; Stop Them and Install Now stops it as
       client: s.client,
       listWorkers: s.ours,
       exclusive: task => task(),
-      ask: async (gate, words) => { asked.push({ state: gate.state, words }); return 'stop'; },
+      ask: async (gate, words, outside) => { asked.push({ state: gate.state, words }); assert.equal(outside, 0, 'this project’s own thread is not counted as another project’s'); return 'stop'; },
       install: async () => {
         installs++;
         // By now: recorded as stopped, as acp's own Stop records it, and nothing of the turn runs.
