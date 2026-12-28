@@ -79,10 +79,12 @@ function fakeDeps(run: CommandRunner): SessionDeps {
   };
 }
 
-async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>, trusted: Set<string> = new Set()) {
+async function withApp(project: ReturnType<typeof tempProject>, deps: SessionDeps, use: (base: string) => Promise<void>, trusted: Set<string> = new Set(), closing = false) {
   const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, deps, trusted);
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    // As acp ui does for the desktop app (src/cli/ui.ts).
+    if (closing) response.setHeader('Connection', 'close');
     if (!(await api(request, response, url))) { response.writeHead(404); response.end(); }
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -240,11 +242,43 @@ test('threads start, list, show, take follow-ups and stop through the app API', 
     assert.equal(detail.decision, null);
 
     assert.equal((await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Again' })).status, 200);
-    const stopped = await (await post(base, `/api/app/threads/${thread.id}/stop`, {})).json() as ThreadSummary;
+    const stopped = await (await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 2 })).json() as ThreadSummary;
     assert.equal(stopped.status, 'stopped');
     assert.equal((await fetch(`${base}/api/app/threads/nobody`)).status, 404);
     const refused = await (await post(base, '/api/app/threads', { agent: 'claude', request: 'x' })).json() as { error: string };
     assert.match(refused.error, /not signed in/);
+  });
+});
+
+test('stop names the turn the person saw, and a different running turn is not stopped', async () => {
+  // A browser can resend a refused Stop after renewing its session. By then
+  // the turn the person meant may have ended and a new one started.
+  const project = tempProject();
+  const run = fakeAgents();
+  const deps = fakeDeps(run);
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    assert.equal((await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Again' })).status, 200);
+
+    const stale = await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 1 });
+    assert.equal(stale.status, 409);
+    assert.match((await stale.json() as { error: string }).error, /turn 2/);
+    const unnamed = await post(base, `/api/app/threads/${thread.id}/stop`, {});
+    assert.equal(unnamed.status, 400);
+    const still = await get<ThreadDetail>(base, `/api/app/threads/${thread.id}`);
+    assert.equal(still.status, 'working', 'the newer turn keeps running');
+    // A refused stop changes nothing, the queue included; the one meant holds it.
+    const queued = await (await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Later', queue: true })).json() as { queued: boolean; queue: { paused: unknown } };
+    assert.equal(queued.queued, true);
+    assert.equal((await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 1 })).status, 409);
+    const resent = await (await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Even later', queue: true })).json() as { queue: { paused: unknown } };
+    assert.equal(resent.queue.paused, null, 'a refused stop does not hold the queue');
+
+    const stopped = await (await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 2 })).json() as ThreadSummary;
+    assert.equal(stopped.status, 'stopped');
+    const held = await (await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'After the stop', queue: true })).json() as { queue: { paused: unknown } };
+    assert.notEqual(held.queue.paused, null, 'the stop the person meant holds the queue');
   });
 });
 
@@ -264,6 +298,31 @@ test('writes from the configured public address are accepted behind a proxy, oth
     assert.equal(trusted.status, 200);
     assert.equal((await post(base, '/api/app/agents/codex/connect', {}, { origin: 'https://acp.example.org:8443' })).status, 403);
   }, new Set(['https://acp.example.org']));
+});
+
+test('with no connection kept open, the event stream, a large upload and many quick requests still work', async () => {
+  const project = tempProject();
+  await withApp(project, fakeDeps(fakeAgents()), async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello' })).json() as ThreadSummary;
+    // The stream keeps the server's Connection: close, and still streams.
+    const stream = await new Promise<{ connection?: string; first: string }>((resolve, reject) => {
+      const request = http.get(`${base}/api/app/threads/${thread.id}/events`, response => {
+        response.once('data', chunk => { resolve({ connection: response.headers.connection, first: String(chunk) }); request.destroy(); });
+      });
+      request.on('error', error => { if (!request.destroyed) reject(error); });
+    });
+    assert.equal(stream.connection, 'close');
+    assert.match(stream.first, /data: /);
+    // Near the attachment limit.
+    const big = Buffer.alloc(9 * 1024 * 1024, 7).toString('base64');
+    const uploaded = await post(base, '/api/app/attachments', { name: 'big.bin', type: 'application/octet-stream', data: big });
+    assert.equal(uploaded.status, 201);
+    // A new connection each time, many at once.
+    for (let round = 0; round < 4; round++) {
+      const answers = await Promise.all(Array.from({ length: 50 }, () => fetch(`${base}/api/app/threads`).then(response => response.status)));
+      assert.deepEqual([...new Set(answers)], [200]);
+    }
+  }, new Set(), true);
 });
 
 test('the event stream sends what happened so far, then new events and thread changes as they come', async () => {
@@ -612,6 +671,44 @@ const approve = async (base: string, id: string) => {
   const { changes } = await get<Review>(base, `/api/app/threads/${id}/review`);
   return post(base, `/api/app/threads/${id}/decision`, { verdict: 'approved', revision: changes.revision });
 };
+
+test('a reject is not saved when a turn ran to its end after the thread was read', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  const { DecisionStore } = await import('../src/app/decisions.js');
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), 'b\n'), async (_base, project, id) => {
+    const store = new SessionStore(project.dataDir);
+    const read = store.get(id)!.turns;
+    // Between the read and the save, a follow-up is admitted and finishes: idle again, one turn more.
+    const opened = store.openTurn(id, 'One more thing', 10);
+    store.finishTurn(id, opened.turns, { status: 'done', exitCode: 0, checkpoint: opened.checkpoint! });
+    assert.equal(store.get(id)!.status, 'done');
+    store.close();
+    const decision = { verdict: 'rejected' as const, revision: 'r', note: null, applied: [], at: new Date().toISOString() };
+    const decisions = new DecisionStore(project.dataDir);
+    try {
+      assert.equal(decisions.rejectIfIdle(id, decision, read), false, 'refused: the thread has a turn the reader did not see');
+      assert.equal(decisions.get(id), null);
+      assert.equal(decisions.rejectIfIdle(id, decision, read + 1), true, 'saved when the count matches');
+      // A decision already there (an approval in progress, say) is a refusal, not a database error.
+      assert.equal(decisions.rejectIfIdle(id, decision, read + 1), false, 'a second verdict is refused');
+    } finally { decisions.close(); }
+  });
+});
+
+test('a reject is refused while a follow-up that another acp admitted is starting, and the thread stays open', async () => {
+  const { SessionStore } = await import('../src/sessions/store.js');
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), 'a\n'), cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), 'b\n'), async (base, project, id) => {
+    const { changes } = await get<Review>(base, `/api/app/threads/${id}/review`);
+    // Admitted by a terminal acp or another server after this review was read.
+    const store = new SessionStore(project.dataDir);
+    store.openTurn(id, 'One more thing', 10);
+    store.close();
+    const refused = await post(base, `/api/app/threads/${id}/decision`, { verdict: 'rejected', revision: changes.revision });
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json() as { error: string }).error, /worked again|working/);
+    assert.equal(withDecisions(project.dataDir, decisions => decisions.get(id)), null, 'no verdict was recorded');
+  });
+});
 
 test('approval writes the agent\'s exact bytes, even in a file that is not UTF-8', async () => {
   const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "café\n" in Latin-1

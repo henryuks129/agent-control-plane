@@ -11,5 +11,5 @@
     "isolatedModules": true,
     "types": ["vite/client"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts", "../src/app/contracts.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts", "../src/app/contracts.ts", "demo/**/*.tsx", "vite.demo.config.ts"]
 }

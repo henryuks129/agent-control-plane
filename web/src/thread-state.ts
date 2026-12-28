@@ -15,3 +15,26 @@ export function groupByTurn<E extends { turn: number; kind: string }>(events: re
   }
   return map;
 }
+
+/**
+ * Runs `run` one at a time. A call made while it runs does not start another;
+ * once it finishes, it runs once more for all such calls, so the last result
+ * reflects what was asked last. Two overlapping loads could finish out of
+ * order and let a late failure hide a success.
+ */
+export function coalesced(run: () => Promise<void>, stillNeeded: () => boolean = () => true): () => Promise<void> {
+  let current: Promise<void> | null = null;
+  let again = false;
+  const start = (): Promise<void> => {
+    current = run().finally(() => {
+      current = null;
+      // Asked again meanwhile: run once more, unless what just loaded already answers it.
+      if (again) { again = false; if (stillNeeded()) void start(); }
+    });
+    return current;
+  };
+  return () => {
+    if (current) { again = true; return current; }
+    return start();
+  };
+}

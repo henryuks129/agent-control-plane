@@ -7,7 +7,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { navigation, permissionAllowed, authorizeDesktopRequest, answeredByInstance, responseVerdict, requestAllowed } from '../desktop/src/core/policy.js';
 import { contentSecurityPolicy, inlineScriptHashes } from '../desktop/src/core/csp.js';
-import { freePort, waitForHealth } from '../desktop/src/core/server.js';
+import { freePort, waitForHealth, errorTail } from '../desktop/src/core/server.js';
 import { serverEnvironment, serverLaunch, serverBootstrap, closeLogWhenDone } from '../desktop/src/core/server.js';
 import { parseShellPath, shellPathCommand } from '../desktop/src/core/shell-path.js';
 import { menuTemplate, type MenuItem } from '../desktop/src/core/menu.js';
@@ -127,6 +127,18 @@ test('a free port is found on 127.0.0.1 and is never 4317', async () => {
   assert.ok(port > 1024 && port !== 4317);
   // It really is free: something can listen on it.
   await new Promise<void>((resolve, reject) => { const server = net.createServer().once('error', reject).listen(port, '127.0.0.1', () => server.close(() => resolve())); });
+});
+
+test('a server that exits before it is ready says why, in its own words, not only its exit code', () => {
+  const tail = errorTail(200);
+  tail.add(Buffer.from('noise\n'.repeat(100)));
+  tail.add(Buffer.from("acp could not add its folders to Git's ignore list, /p/.git/info/exclude (EACCES).\nMake that file writable\n"));
+  const message = tail.exitMessage(1);
+  assert.match(message, /^exited with code 1/);
+  assert.match(message, /could not add its folders to Git's ignore list/);
+  assert.match(message, /Make that file writable/);
+  assert.ok(message.length < 400, 'only the end of a long output');
+  assert.equal(errorTail().exitMessage(0), 'exited with code 0');
 });
 
 test('waitForHealth returns once /healthz answers', async () => {
@@ -303,7 +315,7 @@ test('while a server is replaced, nothing answering on an earlier server\'s port
   assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours' }, retired, ours), 'acp');
   assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours' }, retired, { 'x-acp-instance': ['theirs'] }), 'cancel');
   // A server that has exited is no longer acp, even with the right marker.
-  assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours', exit: 'exited with code 0' }, retired, ours), 'cancel');
+  assert.equal(responseVerdict('http://127.0.0.1:5002/', { origin: 'http://127.0.0.1:5002', instance: 'ours', gone: true }, retired, ours), 'cancel');
   // A port reused by the next server is acp's again once that server is current.
   assert.equal(responseVerdict('http://127.0.0.1:5001/', { origin: 'http://127.0.0.1:5001', instance: 'ours' }, retired, ours), 'acp');
   // Anything else (an external page opened in the browser) is not this hook's business.
@@ -322,13 +334,50 @@ test('switching projects unloads the old page before the new server is current',
   assert.deepEqual(order, ['stop', 'start']);
 });
 
+test('a switch step that never finishes ends in an error naming it, so the person can try again', async () => {
+  const { replaceServer } = await import('../desktop/src/core/switch.js');
+  const never = () => new Promise<void>(() => {});
+  const done = async () => {};
+  const limits = { stop: 50, unload: 50, start: 50, load: 50 };
+  const cases: Array<[string, RegExp]> = [['stop', /old server did not stop/], ['unload', /old page did not close/], ['start', /new server did not start/], ['load', /new page did not load/]];
+  for (const [stuck, message] of cases) {
+    const steps = { stop: done, unload: done, start: done, load: done, [stuck]: never };
+    const began = Date.now();
+    await assert.rejects(replaceServer(steps, true, limits), message, stuck);
+    assert.ok(Date.now() - began < 2000, `${stuck} was given up on in time`);
+  }
+  // Steps that finish are unaffected, and the page load comes last.
+  const order: string[] = [];
+  const step = (name: string) => async () => { order.push(name); };
+  await replaceServer({ stop: step('stop'), unload: step('unload'), start: step('start'), load: step('load') }, true, limits);
+  assert.deepEqual(order, ['stop', 'unload', 'start', 'load']);
+});
+
+test('after a switch step that never settles, the next open still runs, and the dialog names that step', async () => {
+  const { replaceServer, switchFailure, SwitchStepError } = await import('../desktop/src/core/switch.js');
+  const { oneAtATime } = await import('../desktop/src/core/queue.js');
+  const open = oneAtATime();
+  const limits = { stop: 50, unload: 50, start: 50, load: 50 };
+  const done = async () => {};
+  const stuck = open(() => replaceServer({ stop: done, unload: () => new Promise<void>(() => {}), start: done, load: done }, true, limits));
+  const failure = await stuck.then(() => null, (error: unknown) => error);
+  assert.ok(failure instanceof SwitchStepError && failure.step === 'unload');
+  const next = await Promise.race([open(async () => 'ran'), new Promise(resolve => setTimeout(() => resolve('blocked'), 1000))]);
+  assert.equal(next, 'ran', 'Open, Open Recent and Reload are not held by the stuck step');
+  assert.match(switchFailure(failure), /previous page/i);
+  assert.match(switchFailure(new SwitchStepError('load', 'x')), /could not show/i);
+  assert.match(switchFailure(new Error('boom')), /server could not start/i);
+});
+
 test('a page left from a stopped server sends nothing to its port', () => {
   const retired = new Set(['http://127.0.0.1:5001']);
   const current = { origin: 'http://127.0.0.1:5002', instance: 'ours' };
   // An upload or follow-up from the old page must not reach whatever took that port.
   assert.equal(requestAllowed('http://127.0.0.1:5001/api/app/threads', undefined, retired), false);
   assert.equal(requestAllowed('http://127.0.0.1:5001/api/app/threads', current, retired), false);
-  assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', { ...current, exit: 'exited with code 1' }, retired), false);
+  // Refused from the moment the server exits (gone), not once its exit message is ready, up to a second later while stderr drains.
+  assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', { ...current, gone: true }, retired), false);
+  assert.equal(responseVerdict('http://127.0.0.1:5002/', { ...current, gone: true }, retired, { 'x-acp-instance': ['ours'] }), 'cancel');
   // The current, running server is reached as usual, and so is anything that is not acp's.
   assert.equal(requestAllowed('http://127.0.0.1:5002/api/app/threads', current, retired), true);
   assert.equal(requestAllowed('https://example.test/', undefined, retired), true);
@@ -348,6 +397,10 @@ test('the app runs as a session worker only for a well-formed session id, with a
   assert.equal(parseWorkerArgs(['/app/acp']), undefined, 'a normal start');
   assert.deepEqual(parseWorkerArgs(['/app/acp', '--acp-session-worker', 's-mxhjj7ld62d3']), { sessionId: 's-mxhjj7ld62d3' });
   assert.deepEqual(parseWorkerArgs(['/electron', '/repo/desktop', '--no-sandbox', '--acp-session-worker', 's-abc', '3']), { sessionId: 's-abc', turn: 3 });
+  // A turn's launch token (16 hex characters) goes through to the worker, which runs only the launch it was started for.
+  assert.deepEqual(parseWorkerArgs(['/app/acp', '--acp-session-worker', 's-abc', '3', '0123456789abcdef']), { sessionId: 's-abc', turn: 3, launch: '0123456789abcdef' });
+  assert.deepEqual(workerArgv('/app/acp', '/m.js', { sessionId: 's-abc', turn: 3, launch: '0123456789abcdef' }), ['/app/acp', '/m.js', 'sessions:work', 's-abc', '3', '0123456789abcdef']);
+  for (const bad of [['s-abc', '3', 'ABCDEF0123456789'], ['s-abc', '3', '0123'], ['s-abc', '3', '0123456789abcdef', 'x']]) assert.equal(parseWorkerArgs(['/app/acp', '--acp-session-worker', ...bad]), 'invalid', JSON.stringify(bad));
   for (const bad of [[], ['../x'], ['-x'], ['s-abc;rm'], ['S-ABC'], ['s-abc', '0'], ['s-abc', '1e3'], ['s-abc', '2', '/tmp/evil.js'], ['s-' + 'a'.repeat(80)]]) {
     assert.equal(parseWorkerArgs(['/app/acp', '--acp-session-worker', ...bad]), 'invalid', JSON.stringify(bad));
   }

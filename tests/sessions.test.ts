@@ -15,7 +15,7 @@ import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { holdUntilSettled, parseWindowsTree, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
-import { followSession, listSessions, readOutput, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
+import { followSession, listSessions, readOutput, releaseOwnLaunch, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { runTurn, gitState } from '../src/sessions/worker.js';
 
@@ -1055,7 +1055,7 @@ test('on Windows the token file is made private before the token is written into
 
 test('on Windows a token file that cannot be made private is not published', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
-  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*ACP_API_TOKEN/s);
+  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*inside your own user folder/s);
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 
@@ -1345,3 +1345,116 @@ test('on Windows what is ended is named with its start time, so a reused process
   await settleOwnGroup({ platform: 'win32', agent: 501, graceMs: 10, pollMs: 1, tree: () => rows, end: found => { asked.push(found.map(({ pid, created }) => ({ pid, created }))); rows = []; } });
   assert.deepEqual(asked, [[{ pid: 502, created: '42' }]]);
 });
+
+test('a turn whose release meets a lock outlasting both waits is released once the lock clears', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  // A follow-up this process opened, whose worker was never recorded.
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(first.id, 'more', 3);
+  store.close();
+  const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  other.exec('BEGIN IMMEDIATE');
+  // The release's own wait, then its first retry, both run out while the lock is held.
+  releaseOwnLaunch({ dataDir: project.dataDir, busyMs: 20 }, first.id, 2, { retryMs: 30 });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  other.exec('ROLLBACK');
+  other.close();
+  let status = 'working';
+  for (let waited = 0; status === 'working' && waited < 3000; waited += 20) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const check = new SessionStore(project.dataDir);
+    status = check.get(first.id)!.status;
+    check.close();
+  }
+  assert.equal(status, 'needs you', 'released while this process still runs');
+});
+
+test('a follow-up that starts a new conversation says so, for any agent', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'first', name: 'fresh', mode: 'ask' }, deps);
+  // The first turn ended before ACP recorded Codex's conversation.
+  const store = new SessionStore(project.dataDir);
+  store.needsYou(session.id, 'interrupted', 1);
+  store.close();
+  const result = await runSessionsCommand('sessions:send', ['fresh', 'continue'], where(project), { ...deps, write: () => {} });
+  assert.match(result.output, /new Codex conversation/);
+  assert.match(result.output, /earlier requests/);
+});
+
+test("a server's retried release waits only the server's short time for the lock, so other requests are not held up", async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const first = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  await runTurn({ dataDir: project.dataDir }, first.id, { run });
+  const store = new SessionStore(project.dataDir);
+  store.openTurn(first.id, 'more', 3);
+  store.close();
+  const other = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  other.exec('BEGIN IMMEDIATE');
+  // How long the event loop, which answers every request, goes without a turn.
+  let longest = 0;
+  let last = Date.now();
+  const tick = setInterval(() => { const now = Date.now(); longest = Math.max(longest, now - last); last = now; }, 5);
+  try {
+    releaseOwnLaunch({ dataDir: project.dataDir, busyMs: 50 }, first.id, 2, { retryMs: 30 });
+    await new Promise(resolve => setTimeout(resolve, 400));
+  } finally {
+    clearInterval(tick);
+    other.exec('ROLLBACK');
+    other.close();
+  }
+  assert.ok(longest < 1000, `the event loop was held for ${longest} ms`);
+});
+
+test('an OpenCode conversation an older ACP began is not resumed: it would go on editing the project', async () => {
+  const project = tempProject();
+  const { run, calls } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'edit' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const id = new SessionStore(project.dataDir).get(session.id)!.agentSessionId;
+  assert.ok(id, 'one begun now is kept');
+
+  // As an older ACP records it: the conversation, and nothing about its folder.
+  const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  db.prepare('UPDATE sessions SET agent_session_id=? WHERE id=?').run('ses_older', session.id);
+  db.close();
+  assert.equal(new SessionStore(project.dataDir).get(session.id)!.agentSessionId, undefined);
+  await sendFollowUp(where(project), session.id, 'And now?', deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const last = calls.at(-1)!;
+  assert.ok(!last.args.includes('ses_older') && !last.args.includes('--session'));
+  assert.match(last.input!, /Remember PELICAN[\s\S]*And now\?|And now\?[\s\S]*Remember PELICAN/, 'the new conversation gets the earlier request');
+  // The older conversation's edits went to the project, so nothing says they are here.
+  assert.doesNotMatch(last.input!, /already in this worktree/);
+  assert.match(last.input!, /not checked that their changes are in this worktree/);
+});
+
+for (const agent of [undefined, 'codex'] as const) {
+  test(`a follow-up that never started keeps an older OpenCode conversation on record${agent ? ', also when it was to move to another agent' : ''}`, async () => {
+    const project = tempProject();
+    const { run } = fakeAgents();
+    const { deps } = fakeDeps(run);
+    const session = await startSession(where(project), { agent: 'opencode', request: 'First', mode: 'edit' }, deps);
+    await runTurn({ dataDir: project.dataDir }, session.id, { run });
+    const recorded = () => {
+      const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+      try { return (db.prepare('SELECT agent_session_id AS id FROM sessions WHERE id=?').get(session.id) as { id: string | null }).id; } finally { db.close(); }
+    };
+    const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+    db.prepare('UPDATE sessions SET agent_session_id=? WHERE id=?').run('ses_older', session.id);
+    db.close();
+    await assert.rejects(sendFollowUp(where(project), session.id, 'And now?', deps, { agent, prepare: async () => { throw new Error('no skills'); } }), /no skills/);
+    const after = new SessionStore(project.dataDir).get(session.id)!;
+    assert.equal(after.turns, 1, 'the turn was taken back');
+    assert.equal(after.agent, 'opencode');
+    assert.equal(recorded(), 'ses_older');
+    assert.equal(after.agentSessionId, undefined, 'and it is still not resumed');
+  });
+}
