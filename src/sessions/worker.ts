@@ -16,6 +16,7 @@ import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
+import { attachArgs } from '../mcp/attach.js';
 import { agentErrorDetail, newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
 import { checkpointMessage, nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
@@ -249,7 +250,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (!store.turnOpen(session.id, n)) return;
 
   let agentPid: number | undefined;
-  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
+  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn, mcp: attachArgs(session.agent, { mode: session.mode, cwd: session.worktree, root: session.project, dataDir }) }), {
     cwd: session.worktree,
     onSpawn: pid => { agentPid = pid; },
     timeoutMs: minutes * 60_000,

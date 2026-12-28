@@ -5,7 +5,25 @@ server gives any agent that speaks it the project's shared memory, whether
 ACP started the agent or you did in a terminal. The reasons are in ADR-0008
 §9e and §9n.
 
-## Start it
+## Agents that acp starts
+
+Claude Code and Codex threads that acp starts get acp's server for that run,
+with nothing to set up. acp starts the server from the files it runs from,
+so this works in the desktop app too, where there is no `acp` command.
+Nothing is written to your agent's own settings: Claude Code gets it through
+`--mcp-config`, Codex through `-c` settings for that run.
+
+- A thread that only asks gets the server read-only: it can read memory and
+  checkpoints, but is offered no tool that proposes a rule or writes a
+  checkpoint.
+- If you already added acp to that agent yourself (named `acp`, or started
+  as `acp mcp` under any name), acp leaves your setup as it is and adds no
+  second one.
+- Other agents, such as OpenCode, get nothing yet: acp has not found a way
+  to give them a server for one run without changing their settings files.
+  Add the server yourself, as below.
+
+## Add it to an agent you start yourself
 
 ```bash
 acp mcp
@@ -20,7 +38,8 @@ folder (they need the `acp` command, which `npm link` in ACP's folder sets up):
 | Claude Code | `claude mcp add acp -- acp mcp` |
 | Codex | `codex mcp add acp -- acp mcp` |
 
-The server works on the folder the agent is started in.
+The server works on the folder the agent is started in. `acp mcp
+--read-only` offers only the tools that read.
 
 ## What an agent can do
 
@@ -50,8 +69,7 @@ Proposals and checkpoints live in `.acp/local/`, which Git ignores.
 
 ## Not built yet
 
-- Attaching the server automatically to agents ACP starts. Today you add it
-  to each agent once, with the commands above.
+- Attaching the server to other agents' threads, and to `acp run`.
 - Handing a task to another agent, project activity, and the design library
   as tools.
 - OpenCode setup has not been tried; it reads MCP servers from its own

@@ -30,3 +30,16 @@ export function parseWorkerArgs(argv: readonly string[]): WorkerRequest | 'inval
 export function workerArgv(execPath: string, entry: string, request: WorkerRequest): string[] {
   return [execPath, entry, 'sessions:work', request.sessionId, ...(request.turn === undefined ? [] : [String(request.turn), ...(request.launch ? [request.launch] : [])])];
 }
+
+// The app's MCP mode: an agent acp started runs acp's MCP server through
+// the app's own binary, as there is no `acp` command (src/mcp/attach.ts). It
+// takes no file or folder, only whether the server is read-only.
+export const MCP_FLAG = '--acp-mcp';
+
+export function parseMcpArgs(argv: readonly string[]): { readOnly: boolean } | 'invalid' | undefined {
+  const at = argv.indexOf(MCP_FLAG);
+  if (at < 0) return undefined;
+  const rest = argv.slice(at + 1);
+  if (rest.length === 0) return { readOnly: false };
+  return rest.length === 1 && rest[0] === '--read-only' ? { readOnly: true } : 'invalid';
+}

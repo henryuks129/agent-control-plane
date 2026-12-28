@@ -1,0 +1,158 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { attachArgs, type McpHost } from '../src/mcp/attach.js';
+import { handleMessage } from '../src/mcp/server.js';
+import { sessionTurnArgs } from '../src/sessions/agents.js';
+import { parseMcpArgs } from '../desktop/src/core/worker.js';
+
+function place() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-attach-home-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-attach-root-'));
+  const cwd = path.join(root, 'worktrees', 't-1');
+  fs.mkdirSync(cwd, { recursive: true });
+  const host = (more: Partial<McpHost> = {}): McpHost => ({ execPath: '/usr/local/bin/node', execArgv: [], entry: '/opt/acp/dist/src/cli/main.js', env: {}, electron: false, home, ...more });
+  return { home, root, cwd, dataDir: path.join(root, '.data'), host };
+}
+
+const configOf = (args: string[]) => JSON.parse(args.find(arg => arg.startsWith('--mcp-config='))!.slice('--mcp-config='.length));
+
+test('Claude Code gets acp for the run only, started from the file acp runs from, and may call its tools', () => {
+  const p = place();
+  const args = attachArgs('claude', { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host());
+  const server = configOf(args).mcpServers.acp;
+  assert.equal(server.command, '/usr/local/bin/node');
+  assert.deepEqual(server.args, ['/opt/acp/dist/src/cli/main.js', 'mcp']);
+  assert.equal(server.env.ACP_DATA_DIR, p.dataDir);
+  assert.ok(args.includes('--allowedTools=mcp__acp'));
+  // Nothing written into the person's own settings.
+  assert.deepEqual(fs.readdirSync(p.home), []);
+});
+
+test('an ask turn gets acp read-only: the server itself offers no tool that writes', () => {
+  const p = place();
+  const args = attachArgs('claude', { mode: 'ask', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host());
+  assert.deepEqual(configOf(args).mcpServers.acp.args, ['/opt/acp/dist/src/cli/main.js', 'mcp', '--read-only']);
+  const ctx = { root: p.root, dataDir: p.dataDir, readOnly: true };
+  const listed = (handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, ctx) as any).result.tools.map((tool: { name: string }) => tool.name);
+  assert.deepEqual(listed, ['memory_get', 'memory_search', 'checkpoint_read']);
+  for (const name of ['checkpoint_write', 'memory_propose_rule']) {
+    const answer = handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: { task: 't', done: 'd', rule: 'r', paths: ['a'], why: 'w' } } }, ctx) as any;
+    assert.equal(answer.result.isError, true, name);
+  }
+  assert.equal(fs.existsSync(path.join(p.root, '.acp', 'local')), false, 'nothing was written');
+});
+
+test('acp mcp --read-only serves the read-only tools', () => {
+  const p = place();
+  const entry = path.resolve('dist/src/cli/main.js');
+  const out = execFileSync(process.execPath, [entry, 'mcp', '--read-only'], { cwd: p.root, input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', env: { ...process.env, ACP_DATA_DIR: p.dataDir }, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out.trim()).result.tools.map((tool: { name: string }) => tool.name), ['memory_get', 'memory_search', 'checkpoint_read']);
+});
+
+test('Codex gets acp through per-run settings, written as TOML, on the first turn and when resuming', () => {
+  const p = place();
+  const extra = attachArgs('codex', { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: 'C:\\Users\\a "b"\\acp' }, p.host({ execPath: 'C:\\Program Files\\node.exe' }));
+  assert.deepEqual(extra, [
+    '-c', 'mcp_servers.acp.command="C:\\\\Program Files\\\\node.exe"',
+    '-c', 'mcp_servers.acp.args=["/opt/acp/dist/src/cli/main.js","mcp"]',
+    '-c', 'mcp_servers.acp.env={ACP_DATA_DIR="C:\\\\Users\\\\a \\"b\\"\\\\acp"}',
+  ]);
+  const first = sessionTurnArgs('codex', { mode: 'edit', cwd: p.cwd, firstTurn: true, mcp: extra });
+  assert.deepEqual(first.slice(-7), [...extra, '-']);
+  const resumed = sessionTurnArgs('codex', { mode: 'edit', cwd: p.cwd, firstTurn: false, agentSessionId: 'th-1', mcp: extra });
+  assert.deepEqual(resumed.slice(0, 2), ['exec', 'resume']);
+  assert.deepEqual(resumed.slice(-8), [...extra, 'th-1', '-']);
+  const claude = sessionTurnArgs('claude', { mode: 'edit', cwd: p.cwd, firstTurn: true, agentSessionId: 'c-1', mcp: ['--mcp-config={}'] });
+  assert.ok(claude.includes('--mcp-config={}'));
+  assert.ok(claude.indexOf('--mcp-config={}') < claude.indexOf('--output-format'), 'before the next flag, so no option takes it as its value');
+});
+
+test('inside the desktop app acp is started by the app itself, which has no acp command and no general Node', () => {
+  const p = place();
+  const packaged = configOf(attachArgs('claude', { mode: 'ask', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host({ electron: true, execPath: '/Applications/acp.app/Contents/MacOS/acp' }))).mcpServers.acp;
+  assert.equal(packaged.command, '/Applications/acp.app/Contents/MacOS/acp');
+  assert.deepEqual(packaged.args, ['--acp-mcp', '--read-only']);
+  const dev = configOf(attachArgs('claude', { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host({ electron: true, execPath: '/x/electron', env: { ACP_DESKTOP_APP: '/src/desktop' } }))).mcpServers.acp;
+  assert.deepEqual(dev.args, ['/src/desktop', '--acp-mcp']);
+  assert.deepEqual(parseMcpArgs(['/x/acp', '--acp-mcp']), { readOnly: false });
+  assert.deepEqual(parseMcpArgs(['/x/acp', '--acp-mcp', '--read-only']), { readOnly: true });
+  assert.equal(parseMcpArgs(['/x/acp', '--acp-mcp', '/tmp/other.js']), 'invalid');
+  assert.equal(parseMcpArgs(['/x/acp']), undefined);
+});
+
+test('acp is not attached a second time where the person added it by hand', () => {
+  const run = (agent: 'claude' | 'codex', p: ReturnType<typeof place>, env: Record<string, string> = {}) => attachArgs(agent, { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host({ env }));
+  // Claude Code: user scope, local scope for the project, and the project's .mcp.json.
+  let p = place();
+  fs.writeFileSync(path.join(p.home, '.claude.json'), JSON.stringify({ mcpServers: { acp: { command: 'acp', args: ['mcp'] } } }));
+  assert.deepEqual(run('claude', p), []);
+  p = place();
+  fs.writeFileSync(path.join(p.home, '.claude.json'), JSON.stringify({ projects: { [p.root]: { mcpServers: { memory: { command: '/usr/local/bin/acp', args: ['mcp'] } } } } }));
+  assert.deepEqual(run('claude', p), [], 'another name, the same command');
+  p = place();
+  fs.writeFileSync(path.join(p.cwd, '.mcp.json'), JSON.stringify({ mcpServers: { acp: { command: 'acp', args: ['mcp'] } } }));
+  assert.deepEqual(run('claude', p), []);
+  p = place();
+  fs.mkdirSync(path.join(p.home, 'elsewhere'));
+  fs.writeFileSync(path.join(p.home, 'elsewhere', '.claude.json'), JSON.stringify({ mcpServers: { acp: { command: 'acp', args: ['mcp'] } } }));
+  assert.deepEqual(run('claude', p, { CLAUDE_CONFIG_DIR: path.join(p.home, 'elsewhere') }), []);
+  // Codex: its own settings, wherever CODEX_HOME puts them.
+  p = place();
+  fs.mkdirSync(path.join(p.home, '.codex'));
+  fs.writeFileSync(path.join(p.home, '.codex', 'config.toml'), 'model = "x"\n\n[mcp_servers.acp]\ncommand = "acp"\nargs = ["mcp"]\n');
+  assert.deepEqual(run('codex', p), []);
+  p = place();
+  fs.mkdirSync(path.join(p.home, 'cx'));
+  fs.writeFileSync(path.join(p.home, 'cx', 'config.toml'), '[mcp_servers."shared-memory"]\ncommand = "acp"\nargs = [ "mcp" ]\n');
+  assert.deepEqual(run('codex', p, { CODEX_HOME: path.join(p.home, 'cx') }), []);
+  // Other servers, or a config that cannot be read, do not stop it.
+  p = place();
+  fs.writeFileSync(path.join(p.home, '.claude.json'), '{ not json');
+  fs.mkdirSync(path.join(p.home, '.codex'));
+  fs.writeFileSync(path.join(p.home, '.codex', 'config.toml'), '[mcp_servers.docs]\ncommand = "npx"\nargs = ["docs-mcp"]\n');
+  assert.ok(run('claude', p).length > 0);
+  assert.ok(run('codex', p).length > 0);
+});
+
+test('agents without a safe per-run way get nothing', () => {
+  const p = place();
+  for (const agent of ['opencode', 'pi', 'gemini', 'unknown'] as const) assert.deepEqual(attachArgs(agent, { mode: 'edit', cwd: p.cwd, root: p.root, dataDir: p.dataDir }, p.host()), [], agent);
+});
+
+test('a session turn hands the agent acp for that run', async () => {
+  const { startSession } = await import('../src/sessions/service.js');
+  const { runTurn } = await import('../src/sessions/worker.js');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-attach-run-')));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@example.com'); git('config', 'user.name', 'T');
+  fs.writeFileSync(path.join(root, 'README.md'), 'hi\n'); git('add', '-A'); git('commit', '-q', '-m', 'init');
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-attach-empty-'));
+  const before = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = empty;
+  const calls: string[][] = [];
+  const ok = (stdout = '') => ({ code: 0, stdout, stderr: '', missing: false });
+  const run = async (binary: string, args: string[], opts: { onStdout?: (s: string) => void } = {}) => {
+    if (args.includes('--version')) return ok('codex-cli 0.160.0');
+    if (args.join(' ') === 'login status') return ok('Logged in using ChatGPT\n');
+    if (binary !== 'codex' || args[0] !== 'exec') return { code: null, stdout: '', stderr: '', missing: true };
+    calls.push(args);
+    const out = [JSON.stringify({ type: 'thread.started', thread_id: 'th-1' }), JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Done.' } })].join('\n') + '\n';
+    opts.onStdout?.(out);
+    return ok(out);
+  };
+  const where = { root, worktreeDir: path.join(root, 'worktrees'), dataDir: path.join(root, '.data') };
+  try {
+    const deps = { run, startWorker: () => 1, stopProcess: () => {}, isAlive: () => false, pollMs: 1, stopGraceMs: 5 } as any;
+    const { id } = await startSession(where, { agent: 'codex', request: 'Look', mode: 'ask' }, deps);
+    await runTurn(where, id, { run } as any);
+  } finally { if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before; fs.rmSync(root, { recursive: true, force: true }); }
+  assert.equal(calls.length, 1);
+  const args = calls[0];
+  assert.ok(args.some(arg => arg.startsWith('mcp_servers.acp.args=') && arg.includes('"--read-only"')), 'an ask turn gets acp read-only');
+  assert.ok(args.includes(`mcp_servers.acp.env={ACP_DATA_DIR=${JSON.stringify(where.dataDir)}}`));
+  assert.equal(args.at(-1), '-');
+});
