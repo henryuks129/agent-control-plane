@@ -46,7 +46,9 @@ if(command.startsWith('sessions:')){const config=(await prepared());const where=
 // Chats read the agents' own files and ACP's database; no model key.
 if(command==='chats:list'){const config=(await prepared());const [{runChatsCommand},{realChatDeps},{projectOf}]=await Promise.all([import('../chats/cli.js'),import('../chats/service.js'),import('../sessions/service.js')]);const root=await projectOf(process.cwd()).catch(()=>process.cwd());const result=await runChatsCommand(args,{root,dataDir:config.dataDir},realChatDeps());console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.
-if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:(await prepared()).dataDir,readOnly:process.argv.slice(3).includes('--read-only')});process.exit(0)}
+if(command==='mcp'){await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir:(await prepared()).dataDir,readOnly:process.argv.slice(3).includes('--read-only')});process.exit(0);
+ // In the desktop app's main process exit does not stop this script at once; nothing after may write to standard output.
+ await new Promise<never>(()=>{})}
 if(command==='help'){usage();process.exit(0)}
 if(command==='doctor'){const settings=loadSettings();console.log(JSON.stringify({version:VERSION,node:process.version,...settings},null,2));process.exit(0)}
 // The server opens the database only when a request needs it.
