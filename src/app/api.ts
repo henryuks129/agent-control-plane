@@ -354,7 +354,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       : { name: 'Changes', state: changes.available ? 'failed' : 'unknown', detail: changes.available ? 'Nothing changed in the worktree' : 'The worktree is gone' });
     if (patch.length) {
       checks.push(secrets.length ? { name: 'Secret scan', state: 'failed', detail: `Found in added lines: ${secrets.join(', ')}` }
-        : notChecked.length ? { name: 'Secret scan', state: 'unknown', detail: `No secrets in added text. Not checked, because they are binary: ${listed(notChecked)}` }
+        : notChecked.length ? { name: 'Secret scan', state: 'unknown', detail: `Not checked, because the scan cannot read them as text: ${notChecked.join(', ')}. No secrets in the rest.` }
         : { name: 'Secret scan', state: 'passed', detail: 'No secrets in added lines' });
       if (snapshot.ignored.length) checks.push({ name: 'Left out', state: 'unknown', detail: `Not part of this change, because .gitignore covers them: ${listed(snapshot.ignored)}` });
       if (gitlinks.length) checks.push({ name: 'Submodules', state: 'failed', detail: `Moves the submodule pointer of ${gitlinks.join(', ')}` });
@@ -375,7 +375,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       : overlap.length ? `You have your own edits in ${overlap.join(', ')}. Commit or put them aside first`
       : applies ? `It does not apply to your project: ${applies}`
       : null);
-    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, queued: readQueue(where, session.id).messages.length, patch, fullDiff: snapshot.fullDiff, result: snapshot.result };
+    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy, unscanned: notChecked }, decision, queued: readQueue(where, session.id).messages.length, patch, fullDiff: snapshot.fullDiff, result: snapshot.result };
   }
 
   const publicReview = ({ patch: _patch, fullDiff: _fullDiff, result: _result, ...rest }: Awaited<ReturnType<typeof review>>): Review => rest;

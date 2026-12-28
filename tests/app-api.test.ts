@@ -796,6 +796,30 @@ test('a truly binary file is listed as not checked by the secret scan, never as 
     assert.notEqual(scan.state, 'passed');
     assert.match(scan.detail, /not checked/i);
     assert.match(scan.detail, /logo\.png/);
+    assert.doesNotMatch(scan.detail, /^No secrets/, 'never reads as clean first');
+  });
+});
+
+test('every file the secret scan could not read is named where the person approves, however many', async () => {
+  await threadThatEdits(() => {}, cwd => { for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(cwd, `img${i}.png`), Buffer.from([0x89, 0x50, 0x00, i])); }, async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual([...review.evidence.unscanned].sort(), Array.from({ length: 12 }, (_, i) => `img${i}.png`).sort());
+    const scan = review.evidence.checks.find(check => check.name === 'Secret scan')!;
+    for (let i = 0; i < 12; i++) assert.match(scan.detail, new RegExp(`img${i}\\.png`));
+    assert.equal(review.evidence.blockedBy, null, 'a warning, not a block');
+  });
+});
+
+test('UTF-16 text with a byte order mark is decoded and scanned, not listed as unread', async () => {
+  const utf16 = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), utf16('just words\n')), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.equal(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'passed');
+    assert.deepEqual(review.evidence.unscanned, []);
+  });
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), utf16(`key ${scanToken}\n`)), async (base, _project, id) => {
+    assert.equal((await scanOf(base, id)).state, 'failed');
+    assert.notEqual((await approve(base, id)).status, 200);
   });
 });
 

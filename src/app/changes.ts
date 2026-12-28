@@ -264,6 +264,8 @@ async function blobContents(worktree: string, items: Expected[], env: NodeJS.Pro
   return out;
 }
 
+const utf16 = (bytes: Buffer) => (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+
 /** Text as it is stored. UTF-16 with a byte order mark is decoded; other bytes are read one to one, so an ASCII token shows. */
 function storedText(bytes: Buffer): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
@@ -276,7 +278,8 @@ function storedText(bytes: Buffer): string {
  * after. A rename is compared with its old path's contents. A file with a
  * NUL byte is scanned as its bytes, so a token in it is still found; since
  * not every encoding can be read that way, it is also listed as not
- * checked, never as clean.
+ * checked, never as clean. UTF-16 with a byte order mark, as Windows tools
+ * write it, is decoded and scanned as text.
  */
 function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>, renamedFrom: Map<string, string>): { text: string; notChecked: string[] } {
   const added: string[] = [];
@@ -284,7 +287,7 @@ function addedText(shape: { before: Expected[]; result: Expected[] }, contents: 
   for (const item of shape.result) {
     if (item.sha === null || item.mode === '160000') continue;
     const after = contents.get(item.sha)!;
-    if (after.includes(0)) notChecked.push(item.path);
+    if (after.includes(0) && !utf16(after)) notChecked.push(item.path);
     const from = renamedFrom.get(item.path) ?? item.path;
     const was = shape.before.find(entry => entry.path === from);
     const old = was?.sha ? contents.get(was.sha) : undefined;
