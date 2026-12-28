@@ -11,7 +11,7 @@ import { WORKER_FLAG } from '../worker.js';
 export interface Worker { pid: number; sessionId: string; turn?: number }
 
 const LINE = /^\s*(\d+)\s+(.*)$/;
-const SESSION = new RegExp(`${WORKER_FLAG.replace(/-/g, '\\-')}\\s+(s-[a-z0-9]{1,40})(?:\\s+([1-9][0-9]{0,8}))?(?:\\s|$)`);
+const sessionAfter = (flag: string) => new RegExp(`(?:^|\\s)${flag.replace(/[-:]/g, '\\$&')}\\s+(s-[a-z0-9]{1,40})(?:\\s+([1-9][0-9]{0,8}))?(?:\\s|$)`);
 
 const escape = (text: string) => text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
 
@@ -21,7 +21,9 @@ const escape = (text: string) => text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
  * folder its mounts are made in) a worker of an earlier start, running the
  * same binary name from another `.mount_` folder there, counts too.
  */
-export function parseWorkers(listing: string, exe: string, options: { appImageMounts?: string } = {}): Worker[] {
+export function parseWorkers(listing: string, exe: string, options: { appImageMounts?: string; flag?: string } = {}): Worker[] {
+  // The flag before the session id: the app's worker mode, or (acp run by Node, as in tests) its sessions:work command.
+  const SESSION = sessionAfter(options.flag ?? WORKER_FLAG);
   const name = exe.split(/[\\/]/).pop()!;
   const binary = options.appImageMounts
     ? new RegExp(`^(?:${escape(exe)}|${escape(options.appImageMounts.replace(/\/$/, ''))}/\\.mount_[^/]+/${escape(name)})(?=\\s|$)`)
@@ -42,7 +44,7 @@ export function parseWorkers(listing: string, exe: string, options: { appImageMo
 export type Run = (file: string, args: string[]) => Promise<string>;
 
 /** This app's workers, or null when the process list cannot be read: then nothing is assumed. */
-export async function listWorkers(platform: NodeJS.Platform, exe: string, run: Run, options: { appImageMounts?: string } = {}): Promise<Worker[] | null> {
+export async function listWorkers(platform: NodeJS.Platform, exe: string, run: Run, options: { appImageMounts?: string; flag?: string } = {}): Promise<Worker[] | null> {
   try {
     const listing = platform === 'win32'
       ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process -Filter "Name='${exe.split('\\').pop()!.replace(/'/g, "''")}'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`])

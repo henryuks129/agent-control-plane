@@ -26,7 +26,8 @@ import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
 import { fetchSmall, findUpdate, tellPerson, verifyInstaller, type Found } from './core/update/updater.js';
 import { download } from './core/update/download.js';
 import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
-import { busyWords, groupAlive, installGate, listWorkers, stopForUpdate, stopWorkerGroup, withWorkingThreads, type Gate, type Worker } from './core/update/agents.js';
+import { groupAlive, listWorkers, stopWorkerGroup, type Gate } from './core/update/agents.js';
+import { installWhenAgentsFinish, serverClient } from './core/update/flow.js';
 import { appBundle, bundleDigest, canWrite, expectStart, macRefusal, placeBesideApp, reportStart, stageMacUpdate, startMacSwap } from './core/update/mac.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
 
@@ -378,60 +379,24 @@ let reask = false;
 let wakeWaiting: (() => void) | undefined;
 const runText = async (file: string, args: string[]) => (await new Promise<string>((resolve, reject) => execFile(file, args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 20_000 }, (error, stdout) => (error ? reject(error) : resolve(stdout))))).toString();
 
-/** Calls this app's own server with its token, from the main process; an answer that is not 2xx throws. */
-async function serverCall<T>(route: string, body?: unknown): Promise<T> {
-  const current = server;
-  if (!current || current.gone) throw new Error('acp’s server is not running');
-  const response = await fetch(`${current.origin}${route}`, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${current.token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) throw new Error(`acp’s server answered ${response.status}`);
-  return await response.json() as T;
-}
-
-/** Holds or lets go of the server's turns. With no server, no turn of the app's can start, so there is nothing to hold. */
-async function holdServer(on: boolean): Promise<void> {
-  if (!server) return;
-  const { held } = await serverCall<{ held: boolean }>('/api/desktop/hold', { on });
-  if (held !== on) throw new Error('acp’s server did not take the hold');
-}
-
-/** Every project's workers, and this project's threads acp counts as working; null when either cannot be read. */
-async function listAgents(): Promise<Worker[] | null> {
-  const workers = await listWorkers(process.platform, process.execPath, runText, { appImageMounts: process.env.APPDIR ? path.dirname(process.env.APPDIR) : undefined });
-  const threads = server ? await serverCall<{ threads: Array<{ id: string; status: string; turns: number }> }>('/api/app/threads').then(answer => answer.threads, () => null) : undefined;
-  return withWorkingThreads(workers, threads);
-}
-
-/** This project's thread names by id; empty when they cannot be read. */
-async function threadNames(): Promise<Map<string, string>> {
-  try { return new Map((await serverCall<{ threads: Array<{ id: string; name: string }> }>('/api/app/threads')).threads.map(thread => [thread.id, thread.name])); } catch { return new Map(); }
-}
+const client = serverClient(() => (server && !server.gone ? { origin: server.origin, token: server.token } : undefined));
+const holdServer = (on: boolean) => client.hold(on);
+const taskkill = (pid: number) => { spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); };
 
 /**
  * Says the update waits for the agents, and offers to stop them and install
  * now, naming what would stop. Nothing is stopped unless the person says so.
  */
-async function askWhileAgentsWork(version: string, gate: Gate) {
+async function askWhileAgentsWork(version: string, gate: Gate, words: string): Promise<'wait' | 'stop'> {
   const show = (options: Electron.MessageBoxOptions) => (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
   if (gate.state !== 'busy') {
     await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: 'acp cannot tell right now whether agents are working, so it waits and looks again every few seconds. The update is downloaded and ready.', buttons: ['OK'] });
-    return;
+    return 'wait';
   }
-  const names = await threadNames();
-  const words = busyWords(gate.workers, names);
   const { response } = await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: `Working now: ${words}. The update is downloaded and ready; acp installs it and starts again as soon as they finish.`, buttons: ['Install When They Finish', 'Stop Them and Install Now'], defaultId: 0, cancelId: 0 });
-  if (response !== 1) return;
+  if (response !== 1) return 'wait';
   const sure = await show({ type: 'warning', message: `Stop ${words}?`, detail: 'Each agent stops where it is, as if you pressed Stop. What it has changed so far stays in its worktree. Then acp installs the update and starts again.', buttons: ['Stop and Install', 'Cancel'], defaultId: 1, cancelId: 1 });
-  if (sure.response !== 0) return;
-  const taskkill = (pid: number) => { spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); };
-  const stopped = await stopForUpdate(gate.workers, new Set(names.keys()), {
-    hold: holdServer,
-    list: listAgents,
-    stopThread: async (id, turn) => { await serverCall(`/api/app/threads/${encodeURIComponent(id)}/stop`, { turn }); },
-    stopGroup: pid => stopWorkerGroup(pid, { taskkill }),
-    groupAlive,
-    log: logUpdate,
-  });
-  logUpdate(`stopped ${stopped} of ${gate.workers.length} agent(s) to install ${version}`);
+  return sure.response === 0 ? 'stop' : 'wait';
 }
 
 /** Starts `file` once this process has gone, so the single-instance lock is free for it. */
@@ -486,10 +451,12 @@ async function installUpdate(found: Found) {
     // Installed only while no agent works (docs/decisions/ADR-0010, Updates):
     // the final check, the hold on the server and the install run as one
     // step of the project-switch queue, so they see one server.
-    for (let asked = false; ;) {
-      const gate = await queued(async () => {
-        const gate = await installGate({ hold: holdServer, list: listAgents });
-        if (gate.state !== 'go') return gate;
+    await installWhenAgentsFinish({
+      client,
+      listWorkers: () => listWorkers(process.platform, process.execPath, runText, { appImageMounts: process.env.APPDIR ? path.dirname(process.env.APPDIR) : undefined }),
+      exclusive: queued,
+      ask: (gate, words) => askWhileAgentsWork(version, gate, words),
+      install: async () => {
         try {
           // Saved before anything is installed: if it cannot be saved, nothing changes.
           await saveRestore();
@@ -516,19 +483,14 @@ async function installUpdate(found: Found) {
           if (!installed) await holdServer(false).catch(() => undefined);
           throw error;
         }
-        return gate;
-      });
-      if (gate.state === 'go') return;
-      waiting = true;
-      buildMenu(readSettings().recent);
-      if (!asked || reask) {
-        asked = true;
-        reask = false;
-        await askWhileAgentsWork(version, gate);
-      }
-      await new Promise<void>(resolve => { const timer = setTimeout(resolve, 10_000); wakeWaiting = () => { clearTimeout(timer); resolve(); }; });
-      wakeWaiting = undefined;
-    }
+      },
+      waiting: () => { if (!waiting) { waiting = true; buildMenu(readSettings().recent); } },
+      reask: () => { const again = reask; reask = false; return again; },
+      pause: () => new Promise<void>(resolve => { const timer = setTimeout(resolve, 10_000); wakeWaiting = () => { clearTimeout(timer); resolve(); }; }).finally(() => { wakeWaiting = undefined; }),
+      stopGroup: pid => stopWorkerGroup(pid, { taskkill }),
+      groupAlive,
+      log: logUpdate,
+    });
   } catch (error) {
     updating = false;
     waiting = false;
