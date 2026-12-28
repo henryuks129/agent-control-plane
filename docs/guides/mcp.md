@@ -18,7 +18,14 @@ Nothing is written to your agent's own settings: Claude Code gets it through
   checkpoint.
 - If you already added acp to that agent yourself (named `acp`, or started
   as `acp mcp` under any name), acp leaves your setup as it is and adds no
-  second one.
+  second one. Only your own settings count (`~/.claude.json`, Codex's
+  `config.toml`): a project's `.mcp.json` or `.codex/config.toml` comes with
+  the repository, so it neither stops acp's server nor is approved as it.
+  acp's server gets a new name each run, such as `acp_1f2e3d4c`, for that
+  reason.
+- If acp's server fails to start, the thread runs without it. Codex waits
+  for it at most 10 seconds, and for any one tool call at most 30. Claude
+  Code uses its own limits for this.
 - Other agents, such as OpenCode, get nothing yet: acp has not found a way
   to give them a server for one run without changing their settings files.
   Add the server yourself, as below.

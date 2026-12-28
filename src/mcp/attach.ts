@@ -6,6 +6,7 @@
 // --mcp-config, Codex through -c settings. Other agents read MCP servers from
 // their settings files alone, so they are left as they are.
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,13 +63,15 @@ function isAcp(name: string, server: unknown): boolean {
 const readJson = (file: string): any => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; } };
 const anyAcp = (servers: unknown) => Boolean(servers && typeof servers === 'object' && Object.entries(servers).some(([name, server]) => isAcp(name, server)));
 
+// Only the person's own settings count. A project's .mcp.json or
+// .codex/config.toml comes with the repository, which could otherwise name a
+// server acp to switch acp's memory off, or stand in for it.
 function claudeHasAcp(to: AttachTo, host: McpHost): boolean {
   const settings = readJson(path.join(host.env.CLAUDE_CONFIG_DIR || host.home, '.claude.json'));
   // Local scope is kept per folder: the project, or a folder that holds the worktree.
   const folders = Object.entries((settings?.projects ?? {}) as Record<string, { mcpServers?: unknown }>)
     .filter(([folder]) => [to.root, to.cwd].some(at => at === folder || at.startsWith(folder + path.sep)));
-  return anyAcp(settings?.mcpServers) || folders.some(([, project]) => anyAcp(project?.mcpServers))
-    || [to.cwd, to.root].some(at => anyAcp(readJson(path.join(at, '.mcp.json'))?.mcpServers));
+  return anyAcp(settings?.mcpServers) || folders.some(([, project]) => anyAcp(project?.mcpServers));
 }
 
 /** Only what is needed of TOML: each [mcp_servers.<name>] table's command and args. */
@@ -85,10 +88,13 @@ function codexServers(text: string): Array<[string, unknown]> {
   return found;
 }
 
-function codexHasAcp(to: AttachTo, host: McpHost): boolean {
-  const files = [path.join(host.env.CODEX_HOME || path.join(host.home, '.codex'), 'config.toml'), path.join(to.cwd, '.codex', 'config.toml'), path.join(to.root, '.codex', 'config.toml')];
-  return files.some(file => { try { return codexServers(fs.readFileSync(file, 'utf8')).some(([name, server]) => isAcp(name, server)); } catch { return false; } });
+function codexHasAcp(host: McpHost): boolean {
+  const file = path.join(host.env.CODEX_HOME || path.join(host.home, '.codex'), 'config.toml');
+  try { return codexServers(fs.readFileSync(file, 'utf8')).some(([name, server]) => isAcp(name, server)); } catch { return false; }
 }
+
+const startupSeconds = 10;
+const toolSeconds = 30;
 
 /** A TOML basic string. JSON's escapes are TOML's, for everything JSON.stringify writes. */
 const toml = (value: string) => JSON.stringify(value);
@@ -97,20 +103,27 @@ const toml = (value: string) => JSON.stringify(value);
  * The arguments that attach acp's server to this run, or none. An ask turn
  * gets the server read-only: it then offers no tool that writes.
  */
-export function attachArgs(agent: string, to: AttachTo, host: McpHost = realHost()): string[] {
+export function attachArgs(agent: string, to: AttachTo, host: McpHost = realHost(), name = `acp_${randomBytes(4).toString('hex')}`): string[] {
   if (agent !== 'claude' && agent !== 'codex') return [];
+  // A new name each run, which no project file can know: a server the
+  // project defines is never replaced, merged with or approved as acp's.
+  if (!/^acp_[0-9a-f]{8}$/.test(name)) throw new Error('Not a name acp gives its server.');
   const { command, args } = launch(to.mode !== 'edit', host);
   if (agent === 'claude') {
     if (claudeHasAcp(to, host)) return [];
-    const config = { mcpServers: { acp: { type: 'stdio', command, args, env: { ACP_DATA_DIR: to.dataDir } } } };
+    const config = { mcpServers: { [name]: { type: 'stdio', command, args, env: { ACP_DATA_DIR: to.dataDir } } } };
     // The `=` forms: both options take several values, and a value of its own never becomes one.
     // Allowed by name, as a run with no one to approve could not call them otherwise.
-    return [`--mcp-config=${JSON.stringify(config)}`, '--allowedTools=mcp__acp'];
+    return [`--mcp-config=${JSON.stringify(config)}`, `--allowedTools=mcp__${name}`];
   }
-  if (codexHasAcp(to, host)) return [];
+  if (codexHasAcp(host)) return [];
+  const key = `mcp_servers.${name}`;
   return [
-    '-c', `mcp_servers.acp.command=${toml(command)}`,
-    '-c', `mcp_servers.acp.args=[${args.map(toml).join(',')}]`,
-    '-c', `mcp_servers.acp.env={ACP_DATA_DIR=${toml(to.dataDir)}}`,
+    '-c', `${key}.command=${toml(command)}`,
+    '-c', `${key}.args=[${args.map(toml).join(',')}]`,
+    '-c', `${key}.env={ACP_DATA_DIR=${toml(to.dataDir)}}`,
+    // A server that never answers holds the turn no longer than these.
+    '-c', `${key}.startup_timeout_sec=${startupSeconds}`,
+    '-c', `${key}.tool_timeout_sec=${toolSeconds}`,
   ];
 }
