@@ -317,6 +317,20 @@ test('acp sessions starts what waits when no worker is left to', async () => {
   assert.match(output, /2\. Second {2}\(working\)/);
 });
 
+test('acp sessions starts only what it was asked about, not work of another project or thread', async () => {
+  const p = setup();
+  const id = await goneBeforeConfirming(p);
+  const elsewhere = { ...setup().where, dataDir: p.where.dataDir };
+  const acp = (where: typeof p.where, ...args: string[]) => runSessionsCommand('sessions:list', args, where, { ...p.deps, write: () => {} });
+  assert.match((await acp(elsewhere)).output, /No sessions in this project/);
+  assert.equal((await acp(elsewhere, 'no-such-thread')).exitCode, 1);
+  assert.equal((await acp(p.where, 'no-such-thread')).exitCode, 1);
+  assert.deepEqual(await p.requests(id), ['First'], 'nothing was started');
+  // Every project was asked about here.
+  await acp(elsewhere, '--all');
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
+});
+
 test('why a queue made in the terminal is paused is true when the app was only opened, too', async () => {
   const p = setup();
   const { id } = await p.start();
@@ -736,6 +750,41 @@ test('a queue made before messages could carry a warning is brought up to date',
   assert.deepEqual(readQueue(p.where, id).paused, { why: 'stopped', detail: null });
   await resumeQueue(p.where, id, p.deps);
   assert.deepEqual(await p.requests(id), ['First', 'Second']);
+});
+
+/** What the pause itself says, which is all an acp from before the warning was kept with its message reads. */
+function pauseRow(p: ReturnType<typeof setup>, id: string): string | null | undefined {
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  try { return (db.prepare('SELECT detail FROM session_queue_pauses WHERE session_id=?').get(id) as { detail: string | null } | undefined)?.detail; } finally { db.close(); }
+}
+
+test('a warning from before it was kept with its message survives the upgrade and a newer pause', async () => {
+  const { p, id } = await mayHaveRun();
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  db.exec('ALTER TABLE session_queue DROP COLUMN may_have_run');
+  db.prepare('UPDATE session_queue_pauses SET detail=? WHERE session_id=?').run('An older acp ended turn 2, which was for the first message here. Check whether it ran before you resume', id);
+  db.close();
+  assert.match(readQueue(p.where, id).paused!.detail!, CHECK);
+  await send(p, id, 'Do this instead');
+  p.agent.fail = true;
+  await p.work(id);
+  const { detail } = readQueue(p.where, id).paused!;
+  assert.match(detail!, /exited with code 1/);
+  assert.match(detail!, CHECK);
+  assert.equal(detail!.split('An older acp').length, 2, 'said once');
+});
+
+test('an acp that only reads the pause sees the warning too, until its message is removed', async () => {
+  const { p, id } = await mayHaveRun();
+  assert.match(pauseRow(p, id)!, CHECK);
+  await send(p, id, 'Do this instead');
+  p.agent.fail = true;
+  await p.work(id);
+  assert.match(pauseRow(p, id)!, /exited with code 1/);
+  assert.match(pauseRow(p, id)!, CHECK);
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  assert.match(pauseRow(p, id)!, /exited with code 1/);
+  assert.doesNotMatch(pauseRow(p, id)!, /older acp/);
 });
 
 test('a later turn that went well does not undo a stop an older acp left unsaid', async () => {
