@@ -16,6 +16,7 @@ import { createAppApi } from '../app/api.js';
 import { serveWeb } from '../app/static.js';
 import { apiToken, createSessionsApi } from '../sessions/api.js';
 import { accessGate } from '../app/access.js';
+import { localBase } from './open.js';
 
 import { realSessionDeps } from '../sessions/process.js';
 import { watchQueues } from '../sessions/queue.js';
@@ -23,6 +24,9 @@ import { computerStart, SERVER_BUSY_MS } from '../sessions/service.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
 import { allowedHostNames, hostRefusal, trustedOrigins, writeRefusal } from './guard.js';
+
+// Long enough to find the line in a log, short enough that an old log is no key.
+const startLinkSeconds = 15 * 60;
 
 /** acp's version, from its package.json, whether it runs from the sources or the build. */
 function version(): string {
@@ -37,16 +41,39 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body));
 }
 
+/** What `acp start` prints about opening a browser: a one-click link where
+ * acp cannot see whose browser it is, a warning when no browser can open
+ * the workspace at the address it listens on, or nothing. */
+export function startHint(host: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, publicAddress: boolean): 'link' | 'lan' | 'none' {
+  if (publicAddress || env.ACP_DESKTOP_INSTANCE) return 'none';
+  const loopback = ['127.0.0.1','::1','localhost'].includes(host);
+  // A browser's Host must be a loopback name; a server bound only to a LAN address has none.
+  if (!loopback && !['0.0.0.0','::',''].includes(host)) return 'lan';
+  return env.ACP_OPEN_COMMAND?.trim() || !loopback || !['linux','darwin'].includes(platform) ? 'link' : 'none';
+}
+
 export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, port: number, host = '127.0.0.1', env: NodeJS.ProcessEnv = process.env) {
   const origins=trustedOrigins(env);
   const token = apiToken(settings.dataDir, env);
-  const authorize = accessGate(token);
+  const localNames = ['127.0.0.1','::1','localhost'];
+  const remoteNames = (env.ACP_ALLOWED_HOSTS ?? '').split(',').some(name => {
+    if (!name.trim()) return false;
+    try { return !localNames.includes(new URL(`http://${name.trim()}`).hostname.replace(/^\[|\]$/g,'')); }
+    catch { return true; }
+  });
+  // A configured public endpoint is never a local onboarding channel, even
+  // when its reverse proxy rewrites Host and omits forwarding headers.
+  const publicAddress = !!env.ACP_PUBLIC_BASE_URL?.trim() || remoteNames;
+  // A container binds 0.0.0.0 and cannot see who connects; its browsers use
+  // a code from `acp open`. A public address gets neither route.
+  const openCommand = env.ACP_OPEN_COMMAND?.trim() || 'acp open';
+  const authorize = accessGate(token, {local:localNames.includes(host) && !publicAddress, codes:!publicAddress, openCommand});
   // For every way into the server, so none can start what was queued before it.
   let startedAt = 0;
   const sessionDeps = (where: Parameters<typeof realSessionDeps>[0]) => ({ ...realSessionDeps(where), restartedAt: () => Math.max(computerStart(), startedAt) });
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
-  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,sessionDeps(where),{token,trusted:origins});}return sessions(request,response,url);};
+  const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,sessionDeps(where),{token,trusted:origins,authorized:authorize.authorized});}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
   const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir,version:version()};app=createAppApi(where,sessionDeps(where),origins);}return app(request,response,url);};
 
@@ -68,7 +95,7 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       if (wrongHost) return json(response,403,{error:wrongHost});
       if (request.method==='POST') { const refusal=writeRefusal(request,origins); if (refusal) return json(response,refusal[0],{error:refusal[1]}); }
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      if (authorize(request, response, url)) return;
+      if (await authorize(request, response, url)) return;
       if (await sessionsApi(request, response, url)) return;
       if (await appApi(request, response, url)) return;
       if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
@@ -82,6 +109,16 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   });
   server.listen(port, host, () => {
     console.log(`acp: http://${host}:${port}`);
+    // Where browsers cannot be matched to this user (Windows for now, a
+    // container), print a link that opens it with one click, used once. The
+    // desktop app needs none: it adds its own token, unseen by the page.
+    const hint = startHint(host, process.platform, env, publicAddress);
+    const address = server.address();
+    if (hint === 'link' && address && typeof address === 'object') {
+      const code = authorize.link(startLinkSeconds);
+      if (code) console.log(`acp: open ACP in your browser (this link works once, for ${startLinkSeconds / 60} minutes; for a new one run ${openCommand}): ${localBase(host, address.port)}/#acp-code=${code}`);
+    }
+    if (hint === 'lan') console.log(`acp: browsers open the workspace only at 127.0.0.1 or localhost. Listening on ${host} alone, it shows the sample. Set ACP_UI_HOST to 127.0.0.1, or to 0.0.0.0 to keep ${host} too.`);
     // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
     startedAt = Date.now();
     const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };

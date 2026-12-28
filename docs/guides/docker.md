@@ -12,8 +12,21 @@ cd agent-control-plane
 docker compose up -d
 ```
 
-The first run builds the image, which takes a minute or two. Then open
-<http://127.0.0.1:4317>.
+The first run builds the image, which takes a minute or two. Then open the
+link ACP prints:
+
+```bash
+docker compose logs acp
+```
+
+Click the line that starts `acp: open ACP in your browser`. ACP in a
+container cannot see which user on your computer a browser belongs to, so
+that link opens it, once, within 15 minutes. For a new link, for example
+for another browser, run:
+
+```bash
+docker compose exec acp acp open
+```
 
 ## 2. Check it is healthy
 
@@ -68,8 +81,10 @@ above still works: Compose itself passes `.env` to the container.
   `localhost`, a numeric address or a name in `ACP_ALLOWED_HOSTS`. Changes
   require JSON and a supplied foreign `Origin` is refused. Requests without
   an `Origin` can pass these checks: they are not caller authentication.
-  Keep the listener private; newer authenticated app builds additionally
-  require the instance access token for API reads and writes.
+  Keep the listener private. Direct local installations connect a browser
+  automatically; containers ask for `docker compose exec acp acp open`, and
+  reverse-proxy requests open the read-only sample preview. Opening
+  the preview does not give access to the container's agents or files.
 - **Runs as a normal user**, not root, with every Linux capability dropped
   and no way to gain new privileges.
 - **Read-only file system.** ACP can write only to its data volume

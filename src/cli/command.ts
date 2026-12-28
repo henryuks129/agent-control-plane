@@ -43,6 +43,7 @@ export const WORDS: readonly Word[] = [
   { word: 'import', name: 'import:scan', hint: '[<name or id>...] [--link] [--yes]', about: 'Bring in skills and MCP servers from your other agents' },
   { word: 'check', name: 'design:check', hint: '<files...>', about: 'Look for design mistakes in these files' },
   { word: 'start', name: 'ui', hint: '', about: 'Start ACP and print its URL' },
+  { word: 'open', name: 'open', hint: '', about: 'Open the running ACP in your browser' },
   { word: 'mcp', name: 'mcp', hint: '', about: 'Run ACP as an MCP server for another agent' },
   { word: 'doctor', name: 'doctor', hint: '', about: 'Show ACP settings and what is configured' },
   { word: 'help', name: 'help', hint: '', about: 'List the commands' },
@@ -59,7 +60,7 @@ export function shown(name: string): string {
 
 /** The entries the app's message box lists when the user types `/`. */
 export function slashMenu(): Array<{ label: string; about: string }> {
-  return WORDS.filter(entry => entry.word !== 'mcp').map(entry => ({ label: `/${entry.word}`, about: entry.about }));
+  return WORDS.filter(entry => entry.word !== 'mcp' && entry.word !== 'open').map(entry => ({ label: `/${entry.word}`, about: entry.about }));
 }
 
 /** The list printed by `acp help`. */
