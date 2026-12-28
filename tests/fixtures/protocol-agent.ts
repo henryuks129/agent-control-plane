@@ -51,7 +51,16 @@ async function prompt(id: number, sessionId: string, text: string) {
       await permission({ toolCallId: 'f', kind: 'edit', locations: [{ path: `${cwd}/a.txt` }] }, [choices[0]]);
       await permission({ toolCallId: 'g', kind: 'edit', locations: [{ path: `${cwd}/.git/hooks/x` }] });
       await permission({ toolCallId: 'h', kind: 'edit', locations: [{ path: `${cwd}/link/x` }] });
+      say(sessionId, 'ok');
       return finish();
+    case 'by-request':
+      // Each message says what happens to it. The first one also carries acp's memory, so they are looked for inside it.
+      if (text.includes('WAIT')) { const timer = setInterval(() => { if (fs.existsSync(`${stateFile}.go`)) { clearInterval(timer); say(sessionId, 'waited'); finish(); } }, 20); return; }
+      if (text.includes('HANG')) { save(state => state.log.push({ pid: process.pid })); say(sessionId, 'thinking'); return; }
+      // As OpenCode and Kilo Code do: a refusal ends their turn, reported as a normal end.
+      if (text.includes('TESTS')) { say(sessionId, 'I will run the tests.'); await permission({ toolCallId: 'x', kind: 'execute', rawInput: { command: 'npm test' } }); return finish(); }
+      if (text.includes('CARRY ON')) { await permission({ toolCallId: 'x', kind: 'execute', rawInput: { command: 'npm test' } }); say(sessionId, 'The tests were not run.'); return finish(); }
+      say(sessionId, 'ok'); return finish();
     case 'asks-vaguely':
       update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'n', kind: 'execute', status: 'pending', rawInput: {} });
       update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'n', kind: 'execute', status: 'in_progress' });

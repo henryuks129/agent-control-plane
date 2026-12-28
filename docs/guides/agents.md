@@ -194,6 +194,10 @@ question and its answer in the thread:
 | run a command | refused, and the thread says it was not run |
 | do something it does not describe | refused |
 
+If the agent stops at a refusal, the thread needs you, and messages queued
+behind that one wait until you choose Resume. Some agents, such as OpenCode,
+stop there every time.
+
 **This limits only an agent that asks.** One that acts without asking is not
 stopped by it.
 

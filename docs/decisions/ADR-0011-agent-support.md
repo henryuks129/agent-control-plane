@@ -141,6 +141,9 @@ it were the old one.
   modes and answering in the app replace that function and nothing else.
 - Each question and answer is recorded in the thread, without a command's
   arguments. A refused command says that it was not run.
+- A turn that ends on a refusal is not done, whatever the agent reports: some
+  end their turn there. It needs the person, and messages queued behind it
+  wait. A turn that goes on after a refusal ends as it would have.
 - Once a turn is being stopped, nothing more is approved, however long the
   agent takes to stop.
 
