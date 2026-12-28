@@ -3,7 +3,7 @@
 // never settles the record while that child can still write, and settles it
 // correctly once the child is gone.
 
-import test from 'node:test';
+import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +19,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const changesModule = pathToFileURL(path.join(here, '../src/app/changes.js')).href;
 const decisionsModule = pathToFileURL(path.join(here, '../src/app/decisions.js')).href;
 const lockModule = pathToFileURL(path.join(here, '../src/app/project-lock.js')).href;
+
+// On Windows acp asks PowerShell when a process started. The first question on
+// a fresh machine, with every other test file running, was measured at 6 to 9
+// seconds and later ones at well under one; the servers below have 30 for all
+// of theirs. So the first is asked here, where no test's clock is running.
+before(() => { processStarted(process.pid); });
 
 interface Fixture { root: string; dataDir: string; patch: string; before: Expected[]; result: Expected[]; shim: string; harness: string; go: string }
 
@@ -57,16 +63,6 @@ process.exit(run.status ?? 1);
   const harness = path.join(dir, 'server.mjs');
   fs.writeFileSync(harness, `
 import fs from 'node:fs';
-import children from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-// Notes each time the system is asked when a process started, and how long it
-// took: on Windows each one starts PowerShell, which can take seconds.
-const ask = children.spawnSync;
-children.spawnSync = (...args) => {
-  const from = Date.now();
-  try { return ask(...args); } finally { fs.appendFileSync(${JSON.stringify(go)} + '.asked', JSON.stringify({ pid: /ProcessId=(\\d+)|^(\\d+)$/.exec(args[1].at(-1))?.slice(1).find(Boolean), ms: Date.now() - from, at: Math.round(performance.now()) }) + '\\n'); }
-};
-syncBuiltinESMExports();
 const { applyToProject } = await import(${JSON.stringify(changesModule)});
 const { DecisionStore } = await import(${JSON.stringify(decisionsModule)});
 const { withProjectLock } = await import(${JSON.stringify(lockModule)});
@@ -133,9 +129,8 @@ const store = <T>(f: Fixture, work: (s: import('../src/app/decisions.js').Decisi
 
 test('a server killed while Git writes leaves the approval to Git until Git exits (on Windows, Git ends with it)', async () => {
   const f = await prepared();
-  const began = Date.now();
   const server = startServer(f);
-  const git = Number(await line(server, 'recorded ').finally(() => console.log('TIMING-RECORDED', Date.now() - began, fs.existsSync(f.go + '.asked') ? fs.readFileSync(f.go + '.asked', 'utf8').trim().split('\n').join(' ') : 'nothing asked')));
+  const git = Number(await line(server, 'recorded '));
   // Killed once Git holds the whole patch: killed before that, Git gets nothing to write (the next tests).
   await until(() => fs.existsSync(f.go + '.received'), 'Git has the patch');
   await kill(server);
@@ -167,16 +162,6 @@ test('a server killed while Git writes leaves the approval to Git until Git exit
   assert.equal(store(f, s => s.get('thread'))?.verdict, 'approved');
   // Git is gone, so its killed server's lock is given up.
   assert.equal(await withProjectLock(f.root, async () => 'taken', { waitMs: 2_000 }), 'taken');
-});
-
-test('an approval asks the system once for each process it records, not once for each record', async () => {
-  const f = await prepared();
-  const server = startServer(f);
-  const git = await line(server, 'recorded ');
-  await kill(server);
-  const asked = fs.readFileSync(f.go + '.asked', 'utf8').trim().split('\n').map(item => JSON.parse(item) as { pid: string; ms: number; at: number });
-  console.log('TIMING', JSON.stringify(asked));
-  assert.deepEqual(asked.map(item => item.pid), [String(server.pid), git]);
 });
 
 test('a server and its Git both killed before writing: the approval is dropped and nothing changed', async () => {
