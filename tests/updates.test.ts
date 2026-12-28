@@ -11,9 +11,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkManifest, installerFor, newer, UpdateRefused } from '../desktop/src/core/update/manifest.js';
 import { download } from '../desktop/src/core/update/download.js';
-import { macSwapScript, macRefusal, stageMacUpdate } from '../desktop/src/core/update/mac.js';
+import { bundleDigest, macSwapScript, macRefusal, stageMacUpdate } from '../desktop/src/core/update/mac.js';
 import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from '../desktop/src/core/update/install.js';
-import { fetchSmall } from '../desktop/src/core/update/updater.js';
+import { fetchSmall, verifyInstaller } from '../desktop/src/core/update/updater.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
 import { UPDATE_KEYS } from '../desktop/src/core/update/keys.js';
 
@@ -199,6 +199,8 @@ test('after a restart the app comes back to the same project and page, drafts in
   assert.equal(readRestore(file, now + 11 * 60_000), null, 'an old file is not a restart');
   writeRestore(file, { project: '/code/app', url: '//evil.example/x', storage: { other: 'x' } }, now);
   assert.deepEqual(readRestore(file, now), { project: '/code/app', url: '/', storage: {} }, 'only a path on the app itself, and only acp’s own keys');
+  writeRestore(file, { project: '/code/app', url: '/threads/t1', storage: { 'acp-draft:t1': 'x' } }, now);
+  assert.deepEqual(readRestore(file, now + 1_000), readRestore(file, now + 2_000), 'a second read, before the page has taken it, brings back the same thing');
   assert.match(SNAPSHOT_SCRIPT, /localStorage/);
   const script = restoreScript({ 'acp-draft:t1': 'it\'s "quoted"\n</script>' }, '/threads/t1');
   // The script sets exactly the saved values, whatever they hold.
@@ -380,4 +382,45 @@ test('the Mac update is unpacked and checked in a folder only this user can chan
   const again = privateDir(path.join(dir, 'updates'));
   await assert.rejects(stageMacUpdate(zip, '/Applications/acp.app', '0.3.2', again), /not acp/);
   assert.equal(fs.existsSync(again), false, 'a refused update leaves nothing behind');
+});
+
+test('the file that is installed is checked again against the signed list just before it is installed', async () => {
+  const dir = scratch('verify');
+  const key = testKey();
+  const body = Buffer.from('the installer');
+  const entry = { name: 'acp-windows-x64.exe', size: body.length, sha256: createHash('sha256').update(body).digest('hex') };
+  const bytes = manifest({ files: [entry] });
+  const found = { manifest: checkManifest(bytes, key.signed(bytes), { k1: key.raw }, '0.3.1'), file: entry, url: 'https://x.test/acp-windows-x64.exe', signed: { bytes, signature: key.signed(bytes) } };
+  const file = path.join(dir, entry.name);
+  fs.writeFileSync(file, body);
+  await verifyInstaller(file, found, { k1: key.raw }, '0.3.1');
+  // Changed after the download was checked: refused.
+  fs.writeFileSync(file, 'the installer, changed');
+  await assert.rejects(verifyInstaller(file, found, { k1: key.raw }, '0.3.1'), UpdateRefused);
+  fs.writeFileSync(file, body);
+  // A list whose signature no longer checks (a key taken out, the bytes changed) is refused too.
+  await assert.rejects(verifyInstaller(file, found, {}, '0.3.1'), UpdateRefused);
+  await assert.rejects(verifyInstaller(file, { ...found, signed: { bytes: Buffer.concat([bytes, Buffer.from(' ')]), signature: found.signed.signature } }, { k1: key.raw }, '0.3.1'), UpdateRefused);
+});
+
+test('an unpacked Mac app has one digest for its whole contents, so a change after the check shows', { skip: process.platform === 'win32' }, async () => {
+  const dir = scratch('digest');
+  const app = path.join(dir, 'acp.app');
+  fs.mkdirSync(path.join(app, 'Contents', 'MacOS'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'Contents', 'MacOS', 'acp'), 'binary', { mode: 0o755 });
+  fs.symlinkSync('MacOS/acp', path.join(app, 'Contents', 'link'));
+  const first = await bundleDigest(app);
+  assert.equal(await bundleDigest(app), first);
+  fs.writeFileSync(path.join(app, 'Contents', 'MacOS', 'acp'), 'binary!', { mode: 0o755 });
+  assert.notEqual(await bundleDigest(app), first, 'a changed file');
+  fs.writeFileSync(path.join(app, 'Contents', 'MacOS', 'acp'), 'binary', { mode: 0o755 });
+  fs.chmodSync(path.join(app, 'Contents', 'MacOS', 'acp'), 0o777);
+  assert.notEqual(await bundleDigest(app), first, 'a changed mode');
+  fs.chmodSync(path.join(app, 'Contents', 'MacOS', 'acp'), 0o755);
+  fs.writeFileSync(path.join(app, 'Contents', 'extra'), '');
+  assert.notEqual(await bundleDigest(app), first, 'an added file');
+  fs.rmSync(path.join(app, 'Contents', 'extra'));
+  fs.rmSync(path.join(app, 'Contents', 'link'));
+  fs.symlinkSync('/bin/sh', path.join(app, 'Contents', 'link'));
+  assert.notEqual(await bundleDigest(app), first, 'a link pointed elsewhere');
 });

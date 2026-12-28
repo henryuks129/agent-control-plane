@@ -182,6 +182,10 @@ refuses an unsigned app.
   key beside the old one and keeps signing with the old one for a bridge
   period, since an app refuses a list signed with a key it does not know.
   A copy that misses the bridge is told to install acp once by hand.
+- **Checked twice.** The download is checked when it ends. Just before
+  each install step, the app checks the list's signature again, and the
+  installer's size and hash against it. On a Mac it also checks that the
+  unpacked app still has the digest taken when it was unpacked.
 - **Where it comes from.** The list is read from the latest release. The
   installer comes from that version's own release, so a release published
   in between cannot mix two versions.

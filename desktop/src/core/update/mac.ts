@@ -6,6 +6,7 @@
 // swaps the bundles, and puts the old one back if the swap fails.
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -109,4 +110,30 @@ export async function startMacSwap(scriptDir: string, pid: number, appPath: stri
 export function appBundle(exePath: string): string | null {
   const at = exePath.indexOf('.app/Contents/MacOS/');
   return at === -1 ? null : exePath.slice(0, at + 4);
+}
+
+/**
+ * One digest for everything in an unpacked app: each entry's path, type and
+ * mode, each file's contents and each link's target. Taken when the app is
+ * unpacked from the checked .zip, and again just before the swap starts, so
+ * a change in between stops the update.
+ */
+export async function bundleDigest(root: string): Promise<string> {
+  const digest = createHash('sha256');
+  const walk = async (relative: string): Promise<void> => {
+    const full = path.join(root, relative);
+    const stat = fs.lstatSync(full);
+    const mode = (stat.mode & 0o7777).toString(8);
+    if (stat.isSymbolicLink()) digest.update(`L\0${relative}\0${mode}\0${fs.readlinkSync(full)}\0`);
+    else if (stat.isDirectory()) {
+      digest.update(`D\0${relative}\0${mode}\0`);
+      for (const name of fs.readdirSync(full).sort()) await walk(path.join(relative, name));
+    } else if (stat.isFile()) {
+      const file = createHash('sha256');
+      for await (const chunk of fs.createReadStream(full)) file.update(chunk as Buffer);
+      digest.update(`F\0${relative}\0${mode}\0${file.digest('hex')}\0`);
+    } else throw new UpdateRefused(`The update holds something that is not a file, folder or link: ${relative}`);
+  };
+  await walk('');
+  return digest.digest('hex');
 }

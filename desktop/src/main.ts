@@ -23,10 +23,10 @@ import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.j
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer, switchFailure } from './core/switch.js';
 import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
-import { fetchSmall, findUpdate, type Found } from './core/update/updater.js';
+import { fetchSmall, findUpdate, verifyInstaller, type Found } from './core/update/updater.js';
 import { download } from './core/update/download.js';
 import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
-import { appBundle, canWrite, macRefusal, stageMacUpdate, startMacSwap } from './core/update/mac.js';
+import { appBundle, bundleDigest, canWrite, macRefusal, stageMacUpdate, startMacSwap } from './core/update/mac.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -405,10 +405,18 @@ async function installUpdate(found: Found) {
     });
     window?.setProgressBar(2); // indeterminate while it installs
     const staged = kind === 'mac-app' && appPath ? await stageMacUpdate(saved, appPath, version, work) : null;
+    const unpacked = staged ? await bundleDigest(staged) : null;
+    // Each install step first checks the very file it installs again, against
+    // the signed list, so a check made when the download ended is not the only one.
+    const checkAgain = async () => {
+      await verifyInstaller(saved, found, UPDATE_KEYS, app.getVersion());
+      if (staged && await bundleDigest(staged) !== unpacked) throw new Error('The unpacked update changed before it was installed; it was not installed.');
+    };
     // Saved before anything is installed: if it cannot be saved, nothing changes.
     await saveRestore();
     if (kind === 'deb') {
       const plan = installPlan('deb', saved, { exe: process.execPath });
+      await checkAgain();
       // The system's own password prompt; the app waits for it and stays as it is if it is cancelled.
       const code = await new Promise<number | null>(resolve => { const child = spawn(plan.file!, plan.args, { stdio: 'ignore' }); child.once('error', () => resolve(null)); child.once('exit', resolve); });
       if (code !== 0) throw new Error(code === null ? 'This computer has no pkexec to ask for the password that installing a .deb needs.' : 'The .deb was not installed (the password prompt was closed, or dpkg failed).');
@@ -418,6 +426,7 @@ async function installUpdate(found: Found) {
     // quit see one project and its page, with no switch between them.
     await queued(async () => {
       await saveRestore().catch(error => { if (!installed) throw error; });
+      if (!installed) await checkAgain();
       if (staged && appPath) await startMacSwap(work!, process.pid, appPath, staged, updateLog());
       else if (kind === 'nsis') { const plan = installPlan('nsis', saved, { exe: process.execPath }); await startDetached(plan.file!, plan.args); }
       else if (kind === 'appimage') {

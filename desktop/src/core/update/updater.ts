@@ -2,9 +2,12 @@
 // own file in it. The installer comes from that version's own release, not
 // "latest", so a release published in between cannot mix two versions.
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { checkManifest, installerFor, UpdateRefused, type InstallKind, type Manifest, type UpdateFile } from './manifest.js';
 
-export interface Found { manifest: Manifest; file: UpdateFile; url: string }
+/** The update for this install, and the signed list as it came, to check again just before installing. */
+export interface Found { manifest: Manifest; file: UpdateFile; url: string; signed: { bytes: Buffer; signature: string } }
 
 export interface FindOptions {
   feed: string;
@@ -33,7 +36,7 @@ export async function findUpdate(options: FindOptions): Promise<Found | null> {
   const name = installerFor(options.platform, options.arch, options.kind);
   const file = name ? manifest.files.find(candidate => candidate.name === name) : undefined;
   if (!file) throw new UpdateRefused(`${manifest.version} has no installer for this computer (${name ?? `${options.platform} ${options.arch}`})`);
-  return { manifest, file, url: `${options.feed}/download/v${manifest.version}/${file.name}` };
+  return { manifest, file, url: `${options.feed}/download/v${manifest.version}/${file.name}`, signed: { bytes, signature } };
 }
 
 /** Fetches a small file (the list and its signature), refusing anything large. */
@@ -53,4 +56,20 @@ export async function fetchSmall(url: string, limit = 1024 * 1024): Promise<Buff
     parts.push(Buffer.from(next.value));
   }
   return Buffer.concat(parts);
+}
+
+/**
+ * Checks `file`, the very file about to be installed, again: the list's
+ * signature against the keys built in, then the file's size and hash
+ * against that list. Run just before installing, so a check made when the
+ * download finished is not the only one.
+ */
+export async function verifyInstaller(file: string, found: Found, keys: Readonly<Record<string, string>>, current: string): Promise<void> {
+  const manifest = checkManifest(found.signed.bytes, found.signed.signature, keys, current);
+  const entry = manifest.files.find(candidate => candidate.name === found.file.name);
+  if (!entry || entry.size !== found.file.size || entry.sha256 !== found.file.sha256) throw new UpdateRefused('The update list no longer names this installer');
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of fs.createReadStream(file)) { size += (chunk as Buffer).length; hash.update(chunk as Buffer); }
+  if (size !== entry.size || hash.digest('hex') !== entry.sha256) throw new UpdateRefused(`${entry.name} changed after it was downloaded; it was not installed`);
 }
