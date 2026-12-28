@@ -241,10 +241,10 @@ interface Shared {
   trusted: Set<string>;
 }
 
-/** The routes of one project: `where.root` is that project's folder. */
 /** Names for a check's detail: the first ten, then how many more. */
 const listed = (names: string[]) => names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', ');
 
+/** The routes of one project: `where.root` is that project's folder. */
 function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   const { statuses, trusted } = shared;
   const chatWhere = { root: where.root, dataDir: where.dataDir };

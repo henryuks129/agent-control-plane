@@ -289,8 +289,9 @@ function readings(bytes: Buffer, wide: boolean): string[] {
 /**
  * The lines each changed file gains, from its real contents before and
  * after. A rename is compared with its old path's contents. A file with a
- * NUL byte that is not UTF-16 with a byte order mark is also listed as not
- * checked, never as clean: not every encoding can be read.
+ * NUL byte that is not UTF-16 with a byte order mark, and a UTF-16 file
+ * with a stray last byte, is also listed as not checked, never as clean:
+ * not every encoding can be read.
  */
 function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>, renamedFrom: Map<string, string>): { text: string; notChecked: string[] } {
   const added: string[] = [];
@@ -298,7 +299,9 @@ function addedText(shape: { before: Expected[]; result: Expected[] }, contents: 
   for (const item of shape.result) {
     if (item.sha === null || item.mode === '160000') continue;
     const after = contents.get(item.sha)!;
-    if (after.includes(0) && !utf16(after)) notChecked.push(item.path);
+    // A NUL in anything but UTF-16 with a mark, or UTF-16 with a mark and a
+    // stray last byte (malformed), may hold text no reading shows.
+    if (utf16(after) ? after.length % 2 === 1 : after.includes(0)) notChecked.push(item.path);
     const from = renamedFrom.get(item.path) ?? item.path;
     const was = shape.before.find(entry => entry.path === from);
     const old = was?.sha ? contents.get(was.sha) : undefined;

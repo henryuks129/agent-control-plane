@@ -2081,10 +2081,13 @@ test('a byte order mark in front of plain text cannot hide a token, and an odd l
       assert.equal(fs.existsSync(path.join(project.root, 'a.txt')), false);
     });
   }
-  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'odd.txt'), Buffer.from([0xfe, 0xff, 0x00, 0x41, 0x42])), async (base, _project, id) => {
-    const response = await fetch(`${base}/api/app/threads/${id}/review`);
-    assert.equal(response.status, 200);
-  });
+  for (const mark of [[0xfe, 0xff], [0xff, 0xfe]]) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'odd.txt'), Buffer.from([...mark, 0x41, 0x00, 0x42])), async (base, _project, id) => {
+      const response = await fetch(`${base}/api/app/threads/${id}/review`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(((await response.json()) as Review).evidence.unscanned, ['odd.txt'], 'a malformed UTF-16 file is named as not checked');
+    });
+  }
 });
 
 test('UTF-16 without a byte order mark is read both ways, so a token in it is found', async () => {
