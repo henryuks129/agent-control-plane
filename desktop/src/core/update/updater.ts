@@ -41,7 +41,16 @@ export async function fetchSmall(url: string, limit = 1024 * 1024): Promise<Buff
   if (!url.startsWith('https://') && !url.startsWith('http://127.0.0.1:')) throw new UpdateRefused('Updates are checked over https only');
   const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new UpdateRefused(`acp could not read ${url.split('/').pop()} (${response.status})`);
-  const body = Buffer.from(await response.arrayBuffer());
-  if (body.length > limit) throw new UpdateRefused('The update list is too large');
-  return body;
+  // Read as it arrives and stopped past the limit, so a huge file is never held whole.
+  const parts: Buffer[] = [];
+  let size = 0;
+  const reader = response.body?.getReader();
+  for (;;) {
+    const next = await reader?.read();
+    if (!next || next.done) break;
+    size += next.value.length;
+    if (size > limit) { await reader!.cancel(); throw new UpdateRefused('The update list is too large'); }
+    parts.push(Buffer.from(next.value));
+  }
+  return Buffer.concat(parts);
 }

@@ -25,9 +25,9 @@ import { replaceServer, switchFailure } from './core/switch.js';
 import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
 import { fetchSmall, findUpdate, type Found } from './core/update/updater.js';
 import { download } from './core/update/download.js';
-import { installKind, installPlan } from './core/update/install.js';
+import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
 import { appBundle, canWrite, macRefusal, stageMacUpdate, startMacSwap } from './core/update/mac.js';
-import { readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
+import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -369,7 +369,7 @@ async function offerUpdate(found: Found) {
 
 /** Starts `file` once this process has gone, so the single-instance lock is free for it. */
 function relaunchAfterQuit(file: string) {
-  spawn('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2"', 'acp-relaunch', String(process.pid), file], { detached: true, stdio: 'ignore' }).unref();
+  return startDetached('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2"', 'acp-relaunch', String(process.pid), file]);
 }
 
 async function installUpdate(found: Found) {
@@ -377,58 +377,84 @@ async function installUpdate(found: Found) {
   updating = true;
   const kind = installKind(process.platform, process.execPath, process.env)!;
   const version = found.manifest.version;
-  let saved: string | undefined;
+  let work: string | undefined;
+  // Once the new version is in place, a failure is about starting it, not about the old one.
+  let installed = false;
   try {
     const appPath = kind === 'mac-app' ? appBundle(process.execPath) : null;
     if (kind === 'mac-app') {
       const refusal = appPath ? macRefusal(appPath, canWrite) : 'acp could not tell where it is installed.';
       if (refusal) throw new Error(refusal);
     }
-    // An AppImage is downloaded beside itself, so putting it in place is a rename on one disk.
     const appImage = process.env.APPIMAGE;
-    const dir = kind === 'appimage' && appImage ? path.dirname(appImage) : path.join(app.getPath('userData'), 'updates');
-    if (kind === 'appimage' && !canWrite(dir)) throw new Error(`acp cannot replace itself in ${dir}: that folder is not writable for you.`);
+    if (kind === 'appimage') {
+      const folder = path.dirname(appImage!);
+      if (!canWrite(folder)) throw new Error(`acp cannot replace itself in ${folder}: that folder is not writable for you.`);
+      if (othersCanWrite(folder)) throw new Error(`acp does not replace itself in ${folder}: other people can change files there. Move the AppImage to a folder of your own and update again.`);
+    }
+    // Downloaded, checked and (on a Mac) unpacked where only this user can
+    // change it, so what is started is what was checked.
+    const updates = path.join(app.getPath('userData'), 'updates');
+    // What an earlier update left (an installer, a swapped-out folder) is done with.
+    fs.rmSync(updates, { recursive: true, force: true });
+    work = privateDir(updates);
     logUpdate(`downloading ${found.url}`);
-    saved = await download(found.url, dir, found.file, {
+    const saved = await download(found.url, work, found.file, {
       allowHttp: UPDATE_FEED.startsWith('http://127.0.0.1:'),
       onProgress: (done, total) => window?.setProgressBar(done / total),
     });
     window?.setProgressBar(2); // indeterminate while it installs
-    const staged = kind === 'mac-app' && appPath ? await stageMacUpdate(saved, appPath, version) : null;
+    const staged = kind === 'mac-app' && appPath ? await stageMacUpdate(saved, appPath, version, work) : null;
+    // Saved before anything is installed: if it cannot be saved, nothing changes.
+    await saveRestore();
     if (kind === 'deb') {
       const plan = installPlan('deb', saved, { exe: process.execPath });
       // The system's own password prompt; the app waits for it and stays as it is if it is cancelled.
       const code = await new Promise<number | null>(resolve => { const child = spawn(plan.file!, plan.args, { stdio: 'ignore' }); child.once('error', () => resolve(null)); child.once('exit', resolve); });
       if (code !== 0) throw new Error(code === null ? 'This computer has no pkexec to ask for the password that installing a .deb needs.' : 'The .deb was not installed (the password prompt was closed, or dpkg failed).');
+      installed = true;
     }
-    await saveRestore();
-    if (staged && appPath) startMacSwap(app.getPath('userData'), process.pid, appPath, staged, updateLog());
-    else if (kind === 'nsis') { const plan = installPlan('nsis', saved, { exe: process.execPath }); spawn(plan.file!, plan.args, { detached: true, stdio: 'ignore' }).unref(); }
-    else if (kind === 'appimage') {
-      const plan = installPlan('appimage', saved, { exe: process.execPath, appImage });
-      fs.chmodSync(plan.replace!.from, 0o755);
-      if (plan.replace!.from !== plan.replace!.to) fs.renameSync(plan.replace!.from, plan.replace!.to);
-      relaunchAfterQuit(plan.relaunch!);
-    } else if (kind === 'deb') relaunchAfterQuit(process.execPath);
-    logUpdate(`installing ${version}; restarting`);
-    app.quit();
+    // Through the same queue as a project switch, so the snapshot and the
+    // quit see one project and its page, with no switch between them.
+    await queued(async () => {
+      await saveRestore().catch(error => { if (!installed) throw error; });
+      if (staged && appPath) await startMacSwap(work!, process.pid, appPath, staged, updateLog());
+      else if (kind === 'nsis') { const plan = installPlan('nsis', saved, { exe: process.execPath }); await startDetached(plan.file!, plan.args); }
+      else if (kind === 'appimage') {
+        const plan = installPlan('appimage', saved, { exe: process.execPath, appImage });
+        placeAppImage(plan.replace!.from, plan.replace!.to, found.file.sha256);
+        installed = true;
+        await relaunchAfterQuit(plan.relaunch!);
+      } else if (kind === 'deb') await relaunchAfterQuit(process.execPath);
+      logUpdate(`installing ${version}; restarting`);
+      app.quit();
+    });
   } catch (error) {
     updating = false;
     window?.setProgressBar(-1);
-    if (saved && kind !== 'appimage') fs.rmSync(saved, { force: true });
+    if (!installed) finishRestore(restoreFile());
+    if (work) fs.rmSync(work, { recursive: true, force: true });
     // fetch puts the network's own reason in `cause`.
     const cause = (error as { cause?: { code?: string; message?: string } }).cause;
-    logUpdate(`update failed: ${error instanceof Error ? error.message : String(error)}${cause ? ` (${cause.code ?? cause.message})` : ''}`);
-    await dialog.showMessageBox({ type: 'error', message: `acp ${version} was not installed`, detail: `${error instanceof Error ? error.message : String(error)}\n\nacp ${app.getVersion()} is still installed and keeps working.` });
+    const reason = `${error instanceof Error ? error.message : String(error)}${cause ? ` (${cause.code ?? cause.message})` : ''}`;
+    logUpdate(`update failed${installed ? ' after installing' : ''}: ${reason}`);
+    if (installed) await dialog.showMessageBox({ type: 'warning', message: `acp ${version} is installed, but could not start again`, detail: `${reason}\n\nQuit acp and open it again to use ${version}.` });
+    else await dialog.showMessageBox({ type: 'error', message: `acp ${version} was not installed`, detail: `${reason}\n\nacp ${app.getVersion()} is still installed and keeps working.` });
   }
 }
 
-/** The project, the page and the page's saved state (drafts among it), for the start after the update. */
+/**
+ * The project, the page and the page's saved state (drafts among it), for
+ * the start after the update. The project and the page come from one
+ * server: if a switch replaced it meanwhile, nothing is saved.
+ */
 async function saveRestore() {
-  if (!server) return;
+  const current = server;
+  if (!current) return;
   let page: { url?: string; storage?: Record<string, string> } = {};
   try { page = JSON.parse(await window?.webContents.executeJavaScript(SNAPSHOT_SCRIPT) ?? '{}'); } catch { /* the project alone still comes back */ }
-  writeRestore(restoreFile(), { project: server.project, url: page.url ?? '/', storage: page.storage ?? {} });
+  if (server !== current) throw new Error('The project changed while acp was getting ready to restart; try the update again.');
+  writeRestore(restoreFile(), { project: current.project, url: page.url ?? '/', storage: page.storage ?? {} });
 }
 
 // ---- Starting and quitting ----
@@ -446,12 +472,18 @@ async function start() {
   lockDown();
   buildMenu(readSettings().recent);
   // After an update the app comes back where it was: project, page and drafts.
+  // The saved state stays until the page has taken it, so a start that
+  // fails before then brings it back next time (for ten minutes).
   const restore = SMOKE ? null : readRestore(restoreFile());
+  if (restore && !fs.existsSync(restore.project)) finishRestore(restoreFile());
   const project = restore && fs.existsSync(restore.project) ? restore.project : firstProject();
   if (project) await openProject(project);
   else if (SMOKE) throw new Error('ACP_DESKTOP_PROJECT is needed for the smoke test');
   else await chooseProject();
-  if (restore && window && server?.project === restore.project) await window.webContents.executeJavaScript(restoreScript(restore.storage, restore.url)).catch(() => undefined);
+  if (restore && window && server?.project === restore.project) {
+    const taken = await window.webContents.executeJavaScript(restoreScript(restore.storage, restore.url)).catch(() => false);
+    if (taken === true) finishRestore(restoreFile());
+  }
   if (SMOKE) return smoke();
   // A first look a little after start, then every six hours; quiet unless there is something to install.
   setTimeout(() => void checkForUpdates(false), 20_000);

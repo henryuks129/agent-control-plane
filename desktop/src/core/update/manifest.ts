@@ -36,7 +36,8 @@ export function checkManifest(bytes: Buffer, signature: string, keys: Readonly<R
   let parsed: Partial<Manifest>;
   try { parsed = JSON.parse(bytes.toString('utf8')) as Partial<Manifest>; } catch { throw new UpdateRefused('The update list is not readable'); }
   const raw = typeof parsed.key === 'string' && Object.hasOwn(keys, parsed.key) ? keys[parsed.key] : undefined;
-  if (!raw) throw new UpdateRefused(`The update list is signed with a key this app does not know (${String(parsed.key)})`);
+  // After the signing key changes, a copy that never ran a release holding both keys ends here (docs/guides/updates.md).
+  if (!raw) throw new UpdateRefused(`The update list is signed with a key this app does not know (${String(parsed.key)}). To keep getting updates, download acp once from its releases page and install it over this copy.`);
   const sig = Buffer.from(signature.trim(), 'base64');
   const signedBy = createPublicKey({ key: Buffer.concat([SPKI_ED25519, Buffer.from(raw, 'base64')]), format: 'der', type: 'spki' });
   // The signature covers the exact bytes, so nothing is trusted before this passes.

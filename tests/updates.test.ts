@@ -11,9 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkManifest, installerFor, newer, UpdateRefused } from '../desktop/src/core/update/manifest.js';
 import { download } from '../desktop/src/core/update/download.js';
-import { macSwapScript, macRefusal } from '../desktop/src/core/update/mac.js';
-import { installKind, installPlan } from '../desktop/src/core/update/install.js';
-import { readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
+import { macSwapScript, macRefusal, stageMacUpdate } from '../desktop/src/core/update/mac.js';
+import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from '../desktop/src/core/update/install.js';
+import { fetchSmall } from '../desktop/src/core/update/updater.js';
+import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
 import { UPDATE_KEYS } from '../desktop/src/core/update/keys.js';
 
 const made: string[] = [];
@@ -53,7 +54,12 @@ test('only a list signed with a key built into the app, for a newer version, is 
   refused(() => checkManifest(Buffer.concat([bytes, Buffer.from(' ')]), key.signed(bytes), keys, '0.3.1'), /signature/);
   refused(() => checkManifest(bytes, 'not base64 at all!', keys, '0.3.1'), /signature/);
   const other = manifest({ key: 'k9' });
-  refused(() => checkManifest(other, key.signed(other), keys, '0.3.1'), /key/);
+  // After the key changes, a copy that knows only the old key is told how to get back on track.
+  refused(() => checkManifest(other, key.signed(other), keys, '0.3.1'), /key this app does not know.*download acp once from its releases page/s);
+  // While the key changes, an app holding both keys accepts a list signed with either.
+  const newer = testKey();
+  const bridged = manifest({ key: 'k2' });
+  assert.equal(checkManifest(bridged, newer.signed(bridged), { k1: key.raw, k2: newer.raw }, '0.3.1').key, 'k2');
   refused(() => checkManifest(bytes, key.signed(bytes), {}, '0.3.1'), /key/);
   refused(() => checkManifest(bytes, key.signed(bytes), keys, '0.3.2'), /not newer/);
   refused(() => checkManifest(bytes, key.signed(bytes), keys, '0.4.0'), /not newer/);
@@ -133,7 +139,10 @@ test('the Mac swap replaces the app after it quits, and keeps the old one if the
   const ended = spawnSync('true').pid ?? 999999;
   const opener = path.join(dir, 'open.sh');
   fs.writeFileSync(opener, `#!/bin/sh\ntouch ${JSON.stringify(opened)}\n`, { mode: 0o755 });
-  const run = () => execFileSync('/bin/sh', [script, String(ended), app, staged, path.join(dir, 'swap.log'), opener]);
+  // A stand-in for the check that the new app is running.
+  const started = path.join(dir, 'started.sh');
+  fs.writeFileSync(started, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const run = (check = started) => execFileSync('/bin/sh', [script, String(ended), app, staged, path.join(dir, 'swap.log'), opener, check]);
 
   make(app, 'old'); make(staged, 'new');
   run();
@@ -150,6 +159,18 @@ test('the Mac swap replaces the app after it quits, and keeps the old one if the
   assert.ok(fs.existsSync(opened), 'the app that is there opens again');
   assert.match(fs.readFileSync(path.join(dir, 'swap.log'), 'utf8'), /kept/);
   assert.equal(fs.existsSync(script), false, 'the script removes itself');
+
+  // The new app is in place but does not start: the old one is put back and opened.
+  fs.rmSync(opened);
+  make(staged, 'newer');
+  const neverStarts = path.join(dir, 'never.sh');
+  fs.writeFileSync(neverStarts, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(script, macSwapScript());
+  run(neverStarts);
+  assert.equal(fs.readFileSync(path.join(app, 'Contents', 'version'), 'utf8'), 'new', 'the app that worked is back');
+  assert.ok(fs.existsSync(opened), 'and it is opened');
+  assert.equal(fs.existsSync(path.join(dir, 'acp.app.acp-old')), false);
+  assert.match(fs.readFileSync(path.join(dir, 'swap.log'), 'utf8'), /did not start/);
 });
 
 test('the Mac app refuses to update from a place it cannot replace itself in', () => {
@@ -171,7 +192,9 @@ test('after a restart the app comes back to the same project and page, drafts in
   writeRestore(file, { project: '/code/app', url: '/threads/t1', storage: { 'acp-draft:t1': 'half a thought', 'acp-theme': 'dark' } }, now);
   const back = readRestore(file, now + 5_000);
   assert.deepEqual(back, { project: '/code/app', url: '/threads/t1', storage: { 'acp-draft:t1': 'half a thought', 'acp-theme': 'dark' } });
-  assert.equal(fs.existsSync(file), false, 'read once');
+  assert.equal(fs.existsSync(file), true, 'kept until the new page has taken it, so a start that fails can try again');
+  finishRestore(file);
+  assert.equal(fs.existsSync(file), false);
   writeRestore(file, { project: '/code/app', url: '/threads/t1', storage: {} }, now);
   assert.equal(readRestore(file, now + 11 * 60_000), null, 'an old file is not a restart');
   writeRestore(file, { project: '/code/app', url: '//evil.example/x', storage: { other: 'x' } }, now);
@@ -181,9 +204,19 @@ test('after a restart the app comes back to the same project and page, drafts in
   // The script sets exactly the saved values, whatever they hold.
   const store = new Map<string, string>();
   const location = { replace: (to: string) => store.set('@at', to) };
-  new Function('localStorage', 'location', script)({ setItem: (k: string, v: string) => store.set(k, v) }, location);
+  const later: (() => void)[] = [];
+  // executeJavaScript answers with the script's last value, as eval does.
+  const inPage = (code: string) => new Function('localStorage', 'location', 'setTimeout', `return eval(${JSON.stringify(code)})`);
+  const accepted = inPage(script)({ setItem: (k: string, v: string) => store.set(k, v) }, location, (run: () => void) => later.push(run));
+  assert.equal(accepted, true, 'the page says it took the values before it moves on');
+  later.forEach(run => run());
   assert.equal(store.get('acp-draft:t1'), 'it\'s "quoted"\n</script>');
   assert.equal(store.get('@at'), '/threads/t1');
+  // A full storage loses that value, not the page.
+  const moved: string[] = [];
+  const full = restoreScript({ 'acp-draft:a': 'x', 'acp-draft:b': 'y' }, '/threads/t2');
+  inPage(full)({ setItem: () => { throw new Error('QuotaExceededError'); } }, { replace: (to: string) => moved.push(to) }, (run: () => void) => run());
+  assert.deepEqual(moved, ['/threads/t2']);
 });
 
 test('an update is looked for in the latest release, and its installer fetched from that version’s own release', async () => {
@@ -266,4 +299,84 @@ test('a connection that fails before anything arrives is tried again; a cut down
     assert.deepEqual(fs.readFileSync(saved), body);
     assert.equal(requests, 2);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('the update list is read only up to its limit, never in full first', async () => {
+  // A server that never stops sending: reading it whole would never end.
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200);
+    const send = () => { if (response.write(Buffer.alloc(64 * 1024))) setImmediate(send); else response.once('drain', send); };
+    response.on('error', () => undefined);
+    send();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/acp-update.json`;
+  try {
+    const started = Date.now();
+    await assert.rejects(fetchSmall(url, 1024), (error: Error) => error instanceof UpdateRefused && /too large/.test(error.message));
+    assert.ok(Date.now() - started < 5_000, 'it stops as soon as there is too much');
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('the installer or helper has started before the app quits, and a launch that fails is an error', { skip: process.platform === 'win32' }, async () => {
+  await startDetached('/bin/sh', ['-c', 'exit 0']);
+  await assert.rejects(startDetached(path.join(scratch('launch'), 'missing'), []));
+});
+
+test('an update is kept where only this user can change it', { skip: process.platform === 'win32' }, () => {
+  const base = path.join(scratch('private'), 'updates');
+  const one = privateDir(base);
+  assert.equal(fs.statSync(base).mode & 0o777, 0o700);
+  assert.equal(path.dirname(one), base);
+  assert.notEqual(privateDir(base), one, 'each update gets a folder of its own');
+  fs.chmodSync(base, 0o777);
+  privateDir(base);
+  assert.equal(fs.statSync(base).mode & 0o777, 0o700, 'a folder others could write in is closed again');
+  const shared = scratch('shared');
+  fs.chmodSync(shared, 0o775);
+  assert.equal(othersCanWrite(shared), true);
+  fs.chmodSync(shared, 0o755);
+  assert.equal(othersCanWrite(shared), false);
+});
+
+test('an AppImage replaces itself only with the checked file, and a failure leaves the old one runnable', { skip: process.platform === 'win32' }, () => {
+  const body = Buffer.from('#!/bin/sh\necho new\n');
+  const sha = createHash('sha256').update(body).digest('hex');
+  for (const copy of [false, true]) {
+    const where = scratch('appimage');
+    const target = path.join(where, 'acp-linux-x64.AppImage');
+    fs.writeFileSync(target, 'old', { mode: 0o755 });
+    const staged = path.join(privateDir(path.join(where, 'private')), 'acp-linux-x64.AppImage');
+    fs.writeFileSync(staged, body, { mode: 0o600 });
+    // A file that is not the checked one is refused; the old AppImage stays as it was.
+    if (copy) {
+      assert.throws(() => placeAppImage(staged, target, 'b'.repeat(64), { copy }), UpdateRefused);
+      assert.equal(fs.readFileSync(target, 'utf8'), 'old');
+      assert.equal(fs.statSync(target).mode & 0o777, 0o755);
+    }
+    placeAppImage(staged, target, sha, { copy });
+    assert.deepEqual(fs.readFileSync(target), body);
+    assert.equal(fs.statSync(target).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(where).sort(), ['acp-linux-x64.AppImage', 'private'], 'nothing left beside it');
+  }
+});
+
+test('the Mac update is unpacked and checked in a folder only this user can change', { skip: process.platform !== 'darwin' }, async () => {
+  const dir = scratch('stage');
+  const bundle = path.join(dir, 'src', 'acp.app');
+  fs.mkdirSync(path.join(bundle, 'Contents'), { recursive: true });
+  const plist = (id: string, version: string) => fs.writeFileSync(path.join(bundle, 'Contents', 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`);
+  const zip = path.join(dir, 'acp.zip');
+  plist('org.runacp.desktop', '0.3.2');
+  execFileSync('ditto', ['-c', '-k', '--keepParent', bundle, zip]);
+  const into = privateDir(path.join(dir, 'updates'));
+  const staged = await stageMacUpdate(zip, '/Applications/acp.app', '0.3.2', into);
+  assert.equal(staged, path.join(into, 'acp.app'));
+  assert.equal(fs.statSync(path.dirname(into)).mode & 0o777, 0o700);
+  plist('org.example.other', '0.3.2');
+  fs.rmSync(zip);
+  execFileSync('ditto', ['-c', '-k', '--keepParent', bundle, zip]);
+  const again = privateDir(path.join(dir, 'updates'));
+  await assert.rejects(stageMacUpdate(zip, '/Applications/acp.app', '0.3.2', again), /not acp/);
+  assert.equal(fs.existsSync(again), false, 'a refused update leaves nothing behind');
 });

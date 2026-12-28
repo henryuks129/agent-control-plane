@@ -1,6 +1,8 @@
 // The public keys an update list must be signed with, by id. The id is
 // named in acp-update.json, so a key can be replaced: ship the new key
-// beside the old one, sign with the new one, then drop the old one.
+// beside the old one, keep signing with the old one until copies have
+// taken that release, then sign with the new one and later drop the old one
+// (docs/guides/updates.md, "Change the key").
 //
 // Empty until the owner makes the signing key (docs/guides/updates.md).
 // With no key here the app checks nothing and never updates itself.

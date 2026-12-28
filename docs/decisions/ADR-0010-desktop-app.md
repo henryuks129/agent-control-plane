@@ -178,27 +178,39 @@ refuses an unsigned app.
   any other key, a version that is not newer than its own, and a download
   whose size or hash does not match. The private key is held by the
   maintainer and used only by the release job (docs/guides/updates.md).
-  The list names its key, so a key can be replaced.
+  The list names its key, so a key can be replaced. A change ships the new
+  key beside the old one and keeps signing with the old one for a bridge
+  period, since an app refuses a list signed with a key it does not know.
+  A copy that misses the bridge is told to install acp once by hand.
 - **Where it comes from.** The list is read from the latest release. The
   installer comes from that version's own release, so a release published
   in between cannot mix two versions.
 - **How each system installs it.**
   - macOS: the app downloads the release's .zip itself. A file the app
     downloads carries no quarantine mark, so Gatekeeper does not stop it.
-    It unpacks the .zip beside the app and checks that it is acp at that
-    version. A detached script then waits for the app to quit, swaps the
-    bundles, puts the old one back if the swap fails, and opens the app.
+    Every update is downloaded, checked and unpacked in a new folder that
+    only this user can change, so what is started is what was checked.
+    The app checks that the unpacked bundle is acp at that version. A
+    detached script then waits for the app to quit, swaps the bundles and
+    opens the new app. It keeps the old app until the new one is running,
+    and puts the old one back if the swap fails or the new app never starts.
     It refuses a translocated app (one opened from Downloads) and a folder
     it cannot write to.
   - Windows: the NSIS installer runs with `/S --force-run`. It installs
     over the app and starts it again.
-  - Linux: an AppImage is downloaded beside itself and renamed over itself.
+  - Linux: an AppImage is downloaded and checked in that private folder,
+    then put in place of itself: a rename on one disk, or a copy checked
+    again and then renamed across disks. It refuses a folder that other
+    people can change files in.
     A .deb is installed with `pkexec dpkg -i`, so the system asks for the
     password. Other installs say they cannot update themselves.
 - **What comes back.** Before quitting, the app saves the project, the page
   and the page's own `acp-` storage, drafts included (the page's origin
-  changes with the server's port). It restores them on the next start. A
-  saved file older than ten minutes is ignored. Session workers run
+  changes with the server's port). The snapshot goes through the same
+  queue as a project switch, so its project and page belong together. The
+  next start restores them, and the file is removed only once the new page
+  has taken it, so a start that fails can try again. A saved file older
+  than ten minutes is ignored. Session workers run
   detached, so agents that are working carry on.
 - **When.** The app checks 20 seconds after it starts, then every six
   hours. It only asks: nothing downloads until the person chooses Install

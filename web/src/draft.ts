@@ -21,3 +21,21 @@ export function saveDraft(store: Storage, key: string, text: string): void {
     // Storage full or turned off: typing goes on without a saved draft.
   }
 }
+
+/** What a composer shows: its text, the key it is saved under, and the starting text it was given. */
+export interface DraftState { key: string | null; text: string; initial: string }
+
+export const draftState = (key: string | null, initial: string, store: Storage): DraftState =>
+  ({ key, initial, text: initial || (key ? loadDraft(store, key) : '') });
+
+/**
+ * The state for this render. Moving to another key loads that key's own draft
+ * before anything is saved under it; a new starting text replaces the text.
+ * The same key and starting text again return the same state, so a render
+ * or an effect that runs twice changes nothing.
+ */
+export function followDraft(state: DraftState, key: string | null, initial: string, store: Storage): DraftState {
+  if (key !== state.key) return draftState(key, initial, store);
+  if (initial !== state.initial) return { key, initial, text: initial };
+  return state;
+}

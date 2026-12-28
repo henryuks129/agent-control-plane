@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
 import { AgentMark, Soon } from './ui';
-import { draftKey, loadDraft, saveDraft } from '../draft';
+import { draftKey, draftState, followDraft, saveDraft, type DraftState } from '../draft';
 
 interface Props {
   agents: AgentInfo[];
@@ -41,8 +41,15 @@ const loadSlash = () => {
 export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working, onStop, blocked, placeholder, initial = '', place }: Props) {
   // Saved as it is typed, per project and thread, so a restart keeps it.
   const saveAs = place ? draftKey(currentProject(), place) : null;
-  const [text, setText] = useState(() => initial || (saveAs ? loadDraft(localStorage, saveAs) : ''));
-  useEffect(() => { if (saveAs) saveDraft(localStorage, saveAs, text); }, [saveAs, text]);
+  const [draft, setDraft] = useState<DraftState>(() => draftState(saveAs, initial, localStorage));
+  // Moving to another project or thread, or a new starting text, is taken in
+  // during this render, so the save below never writes one draft under
+  // another's key.
+  const followed = followDraft(draft, saveAs, initial, localStorage);
+  if (followed !== draft) setDraft(followed);
+  const text = followed.text;
+  const setText = (next: string) => setDraft(current => ({ ...current, text: next }));
+  useEffect(() => { if (draft.key) saveDraft(localStorage, draft.key, draft.text); }, [draft]);
   const [menu, setMenu] = useState<'' | 'slash' | 'at' | 'plus' | 'folder' | 'skills'>('');
   // What + added to this message. Uploads happen as soon as a file is picked.
   const [files, setFiles] = useState<Attachment[]>([]);
@@ -68,9 +75,6 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const [sending, setSending] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
 
-  // A new `initial` replaces the text; the first run would only wipe the saved draft.
-  const mounted = useRef(false);
-  useEffect(() => { if (mounted.current) setText(initial); mounted.current = true; }, [initial]);
   // What was read for one project is not shown in another.
   const project = currentProject();
   useEffect(() => { setSlash(null); setSlashError(null); setCaps(null); setBrowse(null); }, [project]);

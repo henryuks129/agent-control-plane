@@ -20,19 +20,34 @@ export function writeRestore(file: string, restore: Restore, now = Date.now()): 
   fs.writeFileSync(file, JSON.stringify({ ...restore, at: now }), { mode: 0o600 });
 }
 
-/** The saved state, once: the file is removed as it is read. */
+/**
+ * The saved state. The file stays until the new page has taken it
+ * (finishRestore), so a start that fails before then can try again; a file
+ * that is too old to be this restart's, or unreadable, is removed here.
+ */
 export function readRestore(file: string, now = Date.now()): Restore | null {
   let raw: string;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return null; }
-  fs.rmSync(file, { force: true });
   try {
     const parsed = JSON.parse(raw) as { project?: unknown; url?: unknown; storage?: unknown; at?: unknown };
-    if (typeof parsed.at !== 'number' || now - parsed.at > FRESH_MS || now < parsed.at - 60_000 || typeof parsed.project !== 'string') return null;
+    if (typeof parsed.at !== 'number' || now - parsed.at > FRESH_MS || now < parsed.at - 60_000 || typeof parsed.project !== 'string') { finishRestore(file); return null; }
     return { project: parsed.project, url: onApp(parsed.url), storage: own(parsed.storage && typeof parsed.storage === 'object' ? parsed.storage as Record<string, unknown> : {}) };
-  } catch { return null; }
+  } catch { finishRestore(file); return null; }
 }
 
-/** Run in the new page: puts the saved values back, then opens the saved page. JSON keeps any value safe as code. */
+/** The new page has taken the saved state (or it can never be used): it is not brought back again. */
+export function finishRestore(file: string): void {
+  fs.rmSync(file, { force: true });
+}
+
+/**
+ * Run in the new page: puts the saved values back, then opens the saved
+ * page, and answers true once the values are in. A value the storage refuses
+ * (full, say) is lost on its own; the page still opens. The page moves on
+ * after the answer, so the answer is not lost with the old page. JSON keeps
+ * any value safe as code.
+ */
 export function restoreScript(storage: Record<string, string>, url: string): string {
-  return `${Object.entries(own(storage)).map(([key, value]) => `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n')}\nlocation.replace(${JSON.stringify(onApp(url))});`;
+  const puts = Object.entries(own(storage)).map(([key, value]) => `try { localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)}); } catch {}`);
+  return `${puts.join('\n')}\nsetTimeout(() => location.replace(${JSON.stringify(onApp(url))}), 0);\ntrue`;
 }

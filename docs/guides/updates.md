@@ -54,10 +54,39 @@ themselves; their users install the next version once by hand.
   encrypted disk. Delete any other copy.
 - Never commit it, paste it into an issue or a chat, or put it in a file
   in the repository.
-- If it may have leaked, make a new key and ship its public half beside
-  the old one. Sign with the new key from then on, and remove the old key
-  in the release after. A leaked key lets someone sign an update, but they
-  would also need to publish it in this repository's releases.
+- If it may have leaked, change it at once (below, "If the key leaked"). A
+  leaked key lets someone sign an update, but they would also need to
+  publish it in this repository's releases.
+
+## Change the key
+
+An installed app trusts only the keys built into it. A list signed with a
+new key that an app does not know is refused before it can download the
+build that knows that key. So a change goes in two steps, with a bridge
+between them:
+
+1. Make the new key (`update-key.mjs`, as above) and add its public half
+   to `UPDATE_KEYS` beside the old one, under a new id. Release that
+   version still signed with the **old** key. Every copy that updates
+   to it now trusts both keys.
+2. Keep signing with the old key for a while, so the copies people open
+   only now and then catch up. The app checks at start and every six
+   hours; three months is a fair bridge.
+3. Switch the release job to the new key: the `ACP_UPDATE_SIGNING_KEY`
+   secret and the `ACP_UPDATE_KEY_ID` variable.
+4. In a later release, take the old key out of `UPDATE_KEYS`.
+
+A copy that was not opened during the bridge still knows only the old key.
+It refuses the new lists, stays as it is, and says to download acp once
+from its releases page. After that one install it updates in the app again.
+
+### If the key leaked
+
+Skip the bridge: release a version that holds only the new key, signed
+with the new key, and switch the release job at once. A leaked key can
+sign lists that copies holding it would accept. Every installed copy then
+has to be installed once by hand from the releases page, and the release
+notes should say so.
 
 ## What the release job does
 
