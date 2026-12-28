@@ -2072,3 +2072,25 @@ test('an edit of the same size made in the same second as the last index write i
   const read = await readChanges(project.root, base, 'x');
   assert.deepEqual(read.changes.files.map(file => file.path), ['a.txt']);
 });
+
+test('a byte order mark in front of plain text cannot hide a token, and an odd length still opens the review', async () => {
+  for (const mark of [[0xff, 0xfe], [0xfe, 0xff]]) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'a.txt'), Buffer.concat([Buffer.from(mark), Buffer.from(`key ${scanToken}\n`)])), async (base, project, id) => {
+      assert.equal((await scanOf(base, id)).state, 'failed', `mark ${mark}`);
+      assert.notEqual((await approve(base, id)).status, 200);
+      assert.equal(fs.existsSync(path.join(project.root, 'a.txt')), false);
+    });
+  }
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'odd.txt'), Buffer.from([0xfe, 0xff, 0x00, 0x41, 0x42])), async (base, _project, id) => {
+    const response = await fetch(`${base}/api/app/threads/${id}/review`);
+    assert.equal(response.status, 200);
+  });
+});
+
+test('UTF-16 without a byte order mark is read both ways, so a token in it is found', async () => {
+  for (const [name, bytes] of [['le.txt', Buffer.from(`key ${scanToken}\n`, 'utf16le')], ['be.txt', (() => { const b = Buffer.from(`key ${scanToken}\n`, 'utf16le'); b.swap16(); return b; })()]] as const) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, name), bytes), async (base, _project, id) => {
+      assert.equal((await scanOf(base, id)).state, 'failed', name);
+    });
+  }
+});

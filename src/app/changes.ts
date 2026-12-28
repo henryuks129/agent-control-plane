@@ -266,20 +266,31 @@ async function blobContents(worktree: string, items: Expected[], env: NodeJS.Pro
 
 const utf16 = (bytes: Buffer) => (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
 
-/** Text as it is stored. UTF-16 with a byte order mark is decoded; other bytes are read one to one, so an ASCII token shows. */
-function storedText(bytes: Buffer): string {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) { const swapped = Buffer.from(bytes.subarray(2)); swapped.swap16(); return swapped.toString('utf16le'); }
-  return bytes.includes(0) ? bytes.toString('latin1') : bytes.toString('utf8');
+/** The bytes as UTF-16, little or big endian; a last odd byte is dropped. */
+function asUtf16(bytes: Buffer, bigEndian: boolean): string {
+  const even = Buffer.from(bytes.subarray(0, bytes.length - (bytes.length % 2)));
+  if (bigEndian) even.swap16();
+  return even.toString('utf16le');
+}
+
+/**
+ * Every way the scan reads a file. The bytes one to one always (UTF-8, or
+ * latin1 when there is a NUL, so an ASCII token shows either way). When the
+ * file starts with a byte order mark or holds a NUL, also as UTF-16 in both
+ * byte orders: a mark alone does not make a file UTF-16, and UTF-16 need
+ * not have one. A token in any reading counts.
+ */
+function readings(bytes: Buffer, wide: boolean): string[] {
+  const out = [bytes.includes(0) ? bytes.toString('latin1') : bytes.toString('utf8')];
+  if (wide) out.push(asUtf16(bytes, false), asUtf16(bytes, true));
+  return out;
 }
 
 /**
  * The lines each changed file gains, from its real contents before and
  * after. A rename is compared with its old path's contents. A file with a
- * NUL byte is scanned as its bytes, so a token in it is still found; since
- * not every encoding can be read that way, it is also listed as not
- * checked, never as clean. UTF-16 with a byte order mark, as Windows tools
- * write it, is decoded and scanned as text.
+ * NUL byte that is not UTF-16 with a byte order mark is also listed as not
+ * checked, never as clean: not every encoding can be read.
  */
 function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>, renamedFrom: Map<string, string>): { text: string; notChecked: string[] } {
   const added: string[] = [];
@@ -291,12 +302,17 @@ function addedText(shape: { before: Expected[]; result: Expected[] }, contents: 
     const from = renamedFrom.get(item.path) ?? item.path;
     const was = shape.before.find(entry => entry.path === from);
     const old = was?.sha ? contents.get(was.sha) : undefined;
-    const seen = new Map<string, number>();
-    if (old) for (const line of storedText(old).split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);
-    for (const line of storedText(after).split('\n')) {
-      const count = seen.get(line) ?? 0;
-      if (count) seen.set(line, count - 1); else added.push(line);
-    }
+    const wide = utf16(after) || after.includes(0);
+    const now = readings(after, wide);
+    const then = old ? readings(old, wide) : [];
+    now.forEach((text, at) => {
+      const seen = new Map<string, number>();
+      if (then[at] !== undefined) for (const line of then[at].split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);
+      for (const line of text.split('\n')) {
+        const count = seen.get(line) ?? 0;
+        if (count) seen.set(line, count - 1); else added.push(line);
+      }
+    });
   }
   return { text: added.join('\n'), notChecked };
 }
