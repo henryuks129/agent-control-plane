@@ -656,6 +656,15 @@ test('while the worker waits for what its agent left running, the log says so', 
   assert.match(readOutput(project.dataDir, session.id, 0).text, /to exit; ACP keeps checking[\s\S]*· done/);
 });
 
+test('the log says what the worker waits for after an error in ACP itself, too', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const settle = () => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 100));
+  await runTurn({ dataDir: project.dataDir }, session.id, { run: async () => { throw new Error('database is locked'); }, settle, settleNoteMs: 1 });
+  assert.match(readOutput(project.dataDir, session.id, 0).text, /to exit; ACP keeps checking[\s\S]*· needs you: database is locked/);
+});
+
 test('a worker counts as running while anything it started is still running', { skip: process.platform === 'win32' }, async () => {
   const project = tempProject();
   const real = realSessionDeps({ root: project.root, dataDir: project.dataDir });
@@ -1074,7 +1083,7 @@ test('on Windows the token file is made private before the token is written into
 
 test('on Windows a token file that cannot be made private is not published', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
-  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*ACP_API_TOKEN/s);
+  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*inside your own user folder/s);
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 

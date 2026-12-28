@@ -160,12 +160,18 @@ const SETTLE_TRIES = 3;
  * Asks a few times: a process listing that could not be read once (a busy
  * computer) usually can a moment later.
  */
-async function settled(deps: TurnDeps, agent?: number): Promise<boolean> {
+async function settled(deps: TurnDeps, log: string, agent?: number): Promise<boolean> {
   if (!deps.settle) return true;
-  for (let tries = 1; ; tries++) {
-    if (await deps.settle(agent)) return true;
-    if (tries >= SETTLE_TRIES) return false;
-    await new Promise(resolve => setTimeout(resolve, deps.settleRetryMs ?? 2000));
+  // Said while it goes on: the worker may wait for as long as it takes.
+  const note = setTimeout(() => { try { append(log, '\n· waiting for the agent, or something it started, to exit; ACP keeps checking\n'); } catch { /* Only a note. */ } }, deps.settleNoteMs ?? 15_000);
+  try {
+    for (let tries = 1; ; tries++) {
+      if (await deps.settle(agent)) return true;
+      if (tries >= SETTLE_TRIES) return false;
+      await new Promise(resolve => setTimeout(resolve, deps.settleRetryMs ?? 2000));
+    }
+  } finally {
+    clearTimeout(note);
   }
 }
 
@@ -199,7 +205,7 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
         const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, changed: [], commits: 0, gitInspection: { changed: false, commits: false }, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
         // Kept, so the outcome is not lost if exit cannot be confirmed here.
         if (deps.settle) store.holdResult(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
-        if (!(await settled(deps))) return;
+        if (!(await settled(deps, log))) return;
         const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint: { ...checkpoint, ...(await gitState(session)) } });
         if (ended) { try { emit?.('status', ended.reason ?? ended.status, ended.status); append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`); } catch { /* The recorded outcome stands if its log cannot be written. */ } }
 
@@ -336,9 +342,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // session stays working, and the next check (acp sessions, acp follow)
   // records the kept result once the worker and everything it started are gone.
   if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint });
-  // Said while it goes on: the worker may wait for as long as it takes.
-  const note = setTimeout(() => { try { append(log, '\n· waiting for the agent, or something it started, to exit; ACP keeps checking\n'); } catch { /* Only a note. */ } }, deps.settleNoteMs ?? 15_000);
-  const gone = await settled(deps, agentPid).finally(() => clearTimeout(note));
+  const gone = await settled(deps, log, agentPid);
   if (!gone) {
     append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
     return;

@@ -217,7 +217,7 @@ export function ThreadPage({ id }: { id: string }) {
     }
   };
   const stop = async () => {
-    try { const next = await api.stop(id); setThread(current => (current?.id === thread.id ? { ...current, ...next } : current)); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
+    try { const next = await api.stop(id, thread.turns); setThread(current => (current?.id === thread.id ? { ...current, ...next } : current)); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
   };
 
   return (

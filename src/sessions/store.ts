@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { agentById, type AgentId, type RunMode } from '../providers/registry.js';
 import { nextStep, type SessionCheckpoint } from './checkpoint.js';
 import { SessionQuestions, type OpenQuestion, type Question } from './question-store.js';
-import { NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
+import { keepWarnings, NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -164,7 +164,7 @@ export class SessionStore {
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
     // Made by SessionQueue, which a file without the table has not met yet.
-    if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => this.db.exec('ALTER TABLE session_queue ADD COLUMN may_have_run TEXT'));
+    if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => keepWarnings(this.db));
     // Ownership is kept apart from status: an older worker can clear the old
     // PID column before its descendants have released the worktree. Workers
     // recorded before the table existed are copied in once, when it is made.

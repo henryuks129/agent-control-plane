@@ -15,6 +15,7 @@ import { runSessionsCommand } from '../src/sessions/cli.js';
 import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendOrQueue, startQueued, watchQueues } from '../src/sessions/queue.js';
 import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
+import { SessionQueue } from '../src/sessions/queue-store.js';
 import { runTurn } from '../src/sessions/worker.js';
 import { newerQueue, savedDraft } from '../src/app/queue-view.js';
 
@@ -314,6 +315,20 @@ test('acp sessions starts what waits when no worker is left to', async () => {
   const { output } = await runSessionsCommand('sessions:list', [id], p.where, { ...p.deps, write: () => {} });
   assert.deepEqual(await p.requests(id), ['First', 'Second']);
   assert.match(output, /2\. Second {2}\(working\)/);
+});
+
+test('acp sessions starts only what it was asked about, not work of another project or thread', async () => {
+  const p = setup();
+  const id = await goneBeforeConfirming(p);
+  const elsewhere = { ...setup().where, dataDir: p.where.dataDir };
+  const acp = (where: typeof p.where, ...args: string[]) => runSessionsCommand('sessions:list', args, where, { ...p.deps, write: () => {} });
+  assert.match((await acp(elsewhere)).output, /No sessions in this project/);
+  assert.equal((await acp(elsewhere, 'no-such-thread')).exitCode, 1);
+  assert.equal((await acp(p.where, 'no-such-thread')).exitCode, 1);
+  assert.deepEqual(await p.requests(id), ['First'], 'nothing was started');
+  // Every project was asked about here.
+  await acp(elsewhere, '--all');
+  assert.deepEqual(await p.requests(id), ['First', 'Second']);
 });
 
 test('why a queue made in the terminal is paused is true when the app was only opened, too', async () => {
@@ -737,6 +752,41 @@ test('a queue made before messages could carry a warning is brought up to date',
   assert.deepEqual(await p.requests(id), ['First', 'Second']);
 });
 
+/** What the pause itself says, which is all an acp from before the warning was kept with its message reads. */
+function pauseRow(p: ReturnType<typeof setup>, id: string): string | null | undefined {
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  try { return (db.prepare('SELECT detail FROM session_queue_pauses WHERE session_id=?').get(id) as { detail: string | null } | undefined)?.detail; } finally { db.close(); }
+}
+
+test('a warning from before it was kept with its message survives the upgrade and a newer pause', async () => {
+  const { p, id } = await mayHaveRun();
+  const db = new DatabaseSync(path.join(p.where.dataDir, 'acp.sqlite'));
+  db.exec('ALTER TABLE session_queue DROP COLUMN may_have_run');
+  db.prepare('UPDATE session_queue_pauses SET detail=? WHERE session_id=?').run('An older acp ended turn 2, which was for the first message here. Check whether it ran before you resume', id);
+  db.close();
+  assert.match(readQueue(p.where, id).paused!.detail!, CHECK);
+  await send(p, id, 'Do this instead');
+  p.agent.fail = true;
+  await p.work(id);
+  const { detail } = readQueue(p.where, id).paused!;
+  assert.match(detail!, /exited with code 1/);
+  assert.match(detail!, CHECK);
+  assert.equal(detail!.split('An older acp').length, 2, 'said once');
+});
+
+test('an acp that only reads the pause sees the warning too, until its message is removed', async () => {
+  const { p, id } = await mayHaveRun();
+  assert.match(pauseRow(p, id)!, CHECK);
+  await send(p, id, 'Do this instead');
+  p.agent.fail = true;
+  await p.work(id);
+  assert.match(pauseRow(p, id)!, /exited with code 1/);
+  assert.match(pauseRow(p, id)!, CHECK);
+  await removeQueued(p.where, id, readQueue(p.where, id).messages[0].id);
+  assert.match(pauseRow(p, id)!, /exited with code 1/);
+  assert.doesNotMatch(pauseRow(p, id)!, /older acp/);
+});
+
 test('a later turn that went well does not undo a stop an older acp left unsaid', async () => {
   const p = setup();
   const { id } = await p.start();
@@ -1022,7 +1072,8 @@ test('the app queues, edits, moves, removes and resumes, and a queued message ke
     assert.equal((await call<ThreadQueue>(`${at}/queue/${b.id}/remove`, {})).body.messages.length, 2);
     assert.equal((await call(`${at}/queue/${b.id}/remove`, {})).status, 409);
 
-    await call(`${at}/stop`, {});
+    // Stop names the turn the person saw running.
+    assert.equal((await call(`${at}/stop`, { turn: (await call<ThreadDetail>(at)).body.turns })).status, 200);
     assert.equal((await call<ThreadDetail>(at)).body.queue.paused?.why, 'stopped');
     const resumed = await call<ThreadQueue>(`${at}/queue/resume`, {});
     assert.deepEqual(resumed.body.messages.map(message => message.text), ['C2']);
@@ -1159,4 +1210,29 @@ test('a saved edit closes only the draft it was given', () => {
   assert.deepEqual(savedDraft({ ...sent, text: 'Mine and more' }, sent, queue), { id: 'q-1', revision: 2, text: 'Mine and more' }, 'typed while saving: kept, on top of what was saved');
   const other = { id: 'q-2', revision: 1, text: 'Other' };
   assert.equal(savedDraft(other, sent, queue), other);
+});
+
+test('a turn that another acp opens just after the queue is held is not stopped', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  await send(p, id, 'Second');
+  const file = path.join(p.where.dataDir, 'acp.sqlite');
+  const pause = SessionQueue.prototype.pause;
+  // Between the two reads in stopSession, another acp ends turn 1 and opens turn 2.
+  SessionQueue.prototype.pause = function (this: SessionQueue, ...args: Parameters<typeof pause>) {
+    pause.apply(this, args);
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE session_turns SET ended_at='x', outcome='done' WHERE session_id=? AND n=1").run(id);
+    db.prepare("INSERT INTO session_turns(session_id, n, request, started_at) VALUES(?, 2, 'other', 'x')").run(id);
+    db.close();
+  } as typeof pause;
+  let stopped = 0;
+  try {
+    await assert.rejects(stopSession(p.where, id, { ...p.deps, stopProcess: () => { stopped++; } }, { turn: 1 }), /turn 2, not turn 1, so nothing was stopped/);
+  } finally { SessionQueue.prototype.pause = pause; }
+  assert.equal(stopped, 0, 'no program was stopped');
+  const db = new DatabaseSync(file);
+  const row = db.prepare('SELECT stopping FROM sessions WHERE id=?').get(id) as { stopping: unknown };
+  db.close();
+  assert.ok(!row.stopping, 'the newer turn is not marked to stop');
 });

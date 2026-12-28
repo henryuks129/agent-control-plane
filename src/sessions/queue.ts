@@ -161,15 +161,16 @@ const isLocked = (error: unknown) => (error as { errcode?: number }).errcode ===
  * Starts the next message of every thread that may go on, in any project,
  * until the limit is reached. Each thread starts at most one: its next one
  * waits for that turn. Safe to call at any time and from several processes.
+ * `only`: just these sessions.
  */
-export async function startQueued(where: Where, deps: SessionDeps, stopping: () => boolean = () => false): Promise<void> {
+export async function startQueued(where: Where, deps: SessionDeps, stopping: () => boolean = () => false, only?: readonly string[]): Promise<void> {
   const tries = new Map<string, number>();
   for (;;) {
     // A server that is stopping starts nothing more; what waits is paused at the next start (reconcile).
     if (stopping()) return;
     const next = withStore(where, store => {
       reconcile(store, deps);
-      const session = store.startable().find(candidate => (tries.get(candidate.id) ?? 0) < MAX_TRIES);
+      const session = store.startable().find(candidate => (!only || only.includes(candidate.id)) && (tries.get(candidate.id) ?? 0) < MAX_TRIES);
       const message = session && store.queue.next(session.id);
       return message && { session, message };
     });

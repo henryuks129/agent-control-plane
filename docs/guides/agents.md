@@ -193,9 +193,8 @@ is alive, including when an older writer marks the turn finished. It cannot
 recover worker IDs already erased before the upgrade, or make an older
 executable honor the new rules.
 
-If API-token publication reports a lock, retry after the other ACP finishes.
-After a crash, remove the api-token.lock folder only once all ACP instances
-using that data folder have stopped. A waiting publisher never steals a lock.
+If ACP says another ACP is setting up its data folder, try again in a
+moment. A waiting ACP never takes over from the other one.
 
 Windows has no process groups, so ACP checks two moments separately:
 

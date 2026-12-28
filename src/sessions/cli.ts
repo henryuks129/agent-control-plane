@@ -145,9 +145,11 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     // closed nothing else would then start what waited behind it. Waited for,
     // although it includes asking the agent whether it is ready: the list then
     // shows what started, and only a thread with a message to start costs it.
-    await startQueued(where, deps).catch(() => {});
+    // Only what was asked about: a look at one project starts no agent in another.
+    const start = (sessions: Session[]) => startQueued(where, deps, undefined, sessions.map(session => session.id)).catch(() => {});
     const ref = args.find(arg => !arg.startsWith('--'));
     if (ref) {
+      await start([(await showSession(where, ref, deps)).session]);
       const { session, turns } = await showSession(where, ref, deps);
       const queue = readQueue(where, session.id);
       return {
@@ -168,6 +170,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
         exitCode: 0,
       };
     }
+    await start(await listSessions(where, deps, { all }));
     const list = await listSessions(where, deps, { all });
     if (list.length === 0) return { output: all ? 'No sessions.' : 'No sessions in this project. Start one with: acp new <agent> "<request>"', exitCode: 0 };
     return { output: table(list, all), exitCode: 0 };
