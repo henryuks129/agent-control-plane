@@ -18,7 +18,7 @@ import { openProgram, type ProgramOpener } from '../providers/open.js';
 import { composePrompt, defaultTimeoutMinutes } from '../providers/run.js';
 import { conversationFor } from './adapters.js';
 import type { AgentLine } from './agents.js';
-import { nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
+import { checkpointMessage, nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
 const exec = promisify(execFile);
@@ -108,21 +108,29 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   const note = skillsNote(wanted.filter(skill => attached.includes(skill.name)));
   // A conversation started again (the first failed to begin, or the thread
   // moved to another agent) still needs to know what was asked before.
-  const history = earlier.length ? `# Earlier requests in this session\nTheir work so far is already in this worktree.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
+  // Not that the work is here: an older ACP let OpenCode edit the project instead.
+  const history = earlier.length ? `# Earlier requests in this session\nACP has not checked that their changes are in this worktree: look before you build on them.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
   return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
 }
 
 export async function gitState(session: Session, inspect: (args: string[]) => Promise<string> = async args => (await exec('git', args, { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout): Promise<{ changed: string[]; commits: number; gitInspection: { changed: boolean; commits: boolean } }> {
   // Independent measurements: one unavailable command must not erase the other.
-  const [status, count] = await Promise.allSettled([
+  const [status, count, committed] = await Promise.allSettled([
     inspect(['status', '--porcelain', '-uall']),
     inspect(['rev-list', '--count', 'HEAD', '^' + session.base]),
+    // Every path that differs from the base, committed or not; ACP's private inputs never count.
+    inspect(['diff', '--name-only', '-z', session.base, '--', '.', ':(exclude).acp/local/**']),
   ]);
   const commits = count.status === 'fulfilled' ? Number(count.value.trim()) : NaN;
+  const untracked = status.status === 'fulfilled' ? status.value.split('\n').filter(line => line.startsWith('?? ')).map(line => line.slice(3)) : [];
+  const changed = status.status === 'fulfilled' && committed.status === 'fulfilled'
+    ? [...new Set([...committed.value.split('\0').filter(Boolean), ...untracked])].sort()
+    : status.status === 'fulfilled' ? status.value.split('\n').filter(Boolean).map(line => line.slice(3)).sort() : [];
   return {
-    changed: status.status === 'fulfilled' ? status.value.split('\n').filter(Boolean).map(line => line.slice(3)).sort() : [],
+    changed,
     commits: Number.isFinite(commits) ? commits : 0,
-    gitInspection: { changed: status.status === 'fulfilled', commits: Number.isFinite(commits) },
+    // Without the diff from the base, the working tree's paths are only part of the change.
+    gitInspection: { changed: status.status === 'fulfilled' && committed.status === 'fulfilled', commits: Number.isFinite(commits) },
   };
 }
 
@@ -155,12 +163,13 @@ async function settled(deps: TurnDeps, agent?: number): Promise<boolean> {
   }
 }
 
-export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps, expectedTurn?: number): Promise<void> {
+export async function runTurn(where: { dataDir: string }, sessionId: string, deps: TurnDeps, expectedTurn?: number, expectedLaunch?: string): Promise<void> {
   const store = new SessionStore(where.dataDir);
   try {
     const session = store.get(sessionId);
     // Stopped before the worker got going: the agent is not started at all.
     if (!session || session.status !== 'working' || (expectedTurn !== undefined && session.turns !== expectedTurn)) return;
+    if (expectedLaunch !== undefined && session.launch !== expectedLaunch) return;
     const turns = store.turns(sessionId);
     const turn = turns.at(-1)!;
     if (turn.endedAt) return;
@@ -169,7 +178,7 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     if (session.stopping === turn.n) { store.stop(sessionId, turn.n); return; }
     // Recorded as this turn's worker before anything else, so the turn is not
     // released as one whose launcher died. Refused when it was released.
-    if (!store.adopt(sessionId, turn.n, process.pid)) return;
+    if (!store.adopt(sessionId, turn.n, process.pid, session.launch)) return;
     const log = outputFile(where.dataDir, sessionId);
     let emit: ReturnType<typeof eventWriter> | undefined;
 
@@ -204,7 +213,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
   let reported = session.agentSessionId;
-  let lastMessage = '';
+  let messages: string[] = [];
   let latest = '';
   const read = (event: AgentLine) => {
     if (event.sessionId && event.sessionId !== reported && store.turnOpen(session.id, n)) {
@@ -217,7 +226,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     emit(event.kind ?? 'message', event.text);
     if (event.kind === 'message') {
       latest = event.text;
-      lastMessage = adapter.joinMessages && lastMessage ? `${lastMessage}\n${event.text}` : event.text;
+      messages = adapter.joinMessages ? [...messages, event.text] : [event.text];
     }
   };
 
@@ -256,7 +265,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
     changed: [],
     commits: 0,
     gitInspection: { changed: false, commits: false },
-    lastMessage: shorten(lastMessage),
+    lastMessage: checkpointMessage(messages),
     next: nextStep(status, reason),
     at: new Date().toISOString(),
   };

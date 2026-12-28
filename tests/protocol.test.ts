@@ -215,6 +215,14 @@ test('a turn that ends with nothing said or done is not taken as done', async ()
   assert.equal(id, 'conv-1');
 });
 
+test('a turn that ends on a refusal is not done; one that goes on after it is', async () => {
+  const stopped = await setup('by-request').run({ prompt: 'TESTS' });
+  assert.equal(stopped.outcome.status, 'failed');
+  assert.equal(stopped.outcome.reason, "Fake stopped when acp refused something it asked to do, which the thread shows. Tell it how to go on without it, or allow it in Fake's own settings");
+  assert.ok(stopped.id, 'the conversation can be returned to');
+  assert.equal((await setup('by-request').run({ prompt: 'CARRY ON' })).outcome.status, 'done');
+});
+
 test('the agent is given no file access through acp', async () => {
   const { run, log } = setup('client-files');
   assert.equal((await run()).outcome.status, 'done');

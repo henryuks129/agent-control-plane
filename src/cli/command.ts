@@ -28,7 +28,7 @@ export const WORDS: readonly Word[] = [
   { word: 'remove', name: 'runs:remove', hint: '<run> [--force]', about: 'Remove one run (--force when it holds work)' },
   { word: 'new', name: 'sessions:new', hint: '<agent> [--name n] [--edit] [--model name] [--files a,b] [--timeout minutes] "<request>"', about: 'Start a session: an agent works in the background' },
   { word: 'sessions', name: 'sessions:list', hint: '[<session>] [--all]', about: 'Sessions in this project, or one with its checkpoint' },
-  { word: 'send', name: 'sessions:send', hint: '<session> "<message>"', about: 'A follow-up; a new conversation if none was recorded' },
+  { word: 'send', name: 'sessions:send', hint: '<session> [--queue] "<message>" | <session> --resume', about: 'A follow-up; a new conversation if none was recorded' },
   { word: 'follow', name: 'sessions:follow', hint: '<session>', about: "Print a session's output as the agent works" },
   { word: 'stop', name: 'sessions:stop', hint: '<session>', about: 'Stop a session; its worktree and branch are kept' },
   { word: 'chats', name: 'chats:list', hint: '[<chat>] [--import <chat...>|all] [--search "<text>"]', about: 'Past agent chats in this project: list, import, search' },
@@ -41,6 +41,7 @@ export const WORDS: readonly Word[] = [
   { word: 'import', name: 'import:scan', hint: '[<name or id>...] [--link] [--yes]', about: 'Bring in skills and MCP servers from your other agents' },
   { word: 'check', name: 'design:check', hint: '<files...>', about: 'Look for design mistakes in these files' },
   { word: 'start', name: 'ui', hint: '', about: 'Start ACP and print its URL' },
+  { word: 'open', name: 'open', hint: '', about: 'Open the running ACP in your browser' },
   { word: 'mcp', name: 'mcp', hint: '', about: 'Run ACP as an MCP server for another agent' },
   { word: 'doctor', name: 'doctor', hint: '', about: 'Show ACP settings and what is configured' },
   { word: 'help', name: 'help', hint: '', about: 'List the commands' },
@@ -57,7 +58,7 @@ export function shown(name: string): string {
 
 /** The entries the app's message box lists when the user types `/`. */
 export function slashMenu(): Array<{ label: string; about: string }> {
-  return WORDS.filter(entry => entry.word !== 'mcp').map(entry => ({ label: `/${entry.word}`, about: entry.about }));
+  return WORDS.filter(entry => entry.word !== 'mcp' && entry.word !== 'open').map(entry => ({ label: `/${entry.word}`, about: entry.about }));
 }
 
 /** The list printed by `acp help`. */

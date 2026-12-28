@@ -86,6 +86,8 @@ function describe(call: Record<string, any>, cwd: string): string {
 class Updates {
   /** True once the agent has said or done something the person can see. */
   answered = false;
+  /** True while the last thing in the thread is a refusal. */
+  refusedLast = false;
   readonly calls = new Map<string, Record<string, any>>();
   private readonly shown = new Set<string>();
   private message = '';
@@ -129,6 +131,7 @@ class Updates {
     this.shown.add(String(call.toolCallId));
     const why = decision.reason ?? 'it was not approved';
     this.emit({ kind: 'error', text: what.startsWith('$') ? `Refused: ${what}. It was not run, because ${why}. If it was a test or a check, that has not been done.` : `Refused: ${what}. It was not done, because ${why}.` });
+    this.refusedLast = true;
   }
 
   flush(): void {
@@ -139,6 +142,7 @@ class Updates {
 
   private emit(event: AgentLine): void {
     this.answered = true;
+    this.refusedLast = false;
     this.send(event);
   }
 
@@ -302,6 +306,9 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
     updates.flush();
     // Some agents end the turn normally when their model could not be reached.
     if (stopReason === 'end_turn' && !updates.answered) return { status: 'failed', reason: `${turn.name} ended the turn without an answer. Its model may be unavailable, or its sign-in may have expired: try another model, or sign in again` };
+    // OpenCode and Kilo Code end their turn at a refusal and report a normal
+    // end. The work is not done, and a queue must not go on as if it were.
+    if (stopReason === 'end_turn' && updates.refusedLast) return { status: 'failed', reason: `${turn.name} stopped when acp refused something it asked to do, which the thread shows. Tell it how to go on without it, or allow it in ${turn.name}'s own settings` };
     if (stopReason === 'end_turn') return { status: 'done' };
     return { status: 'failed', reason: `${turn.name} ${STOPPED[stopReason] ?? 'ended the turn without finishing'}` };
   };

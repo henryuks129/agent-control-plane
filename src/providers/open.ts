@@ -4,7 +4,7 @@
 
 import { spawn } from 'node:child_process';
 import { launchFor } from '../process/launch.js';
-import { agentEnv, stopTree } from './detect.js';
+import { agentEnv, stopTree, workingFolder } from './detect.js';
 
 export interface ProgramExit {
   code: number | null;
@@ -30,7 +30,7 @@ export const openProgram: ProgramOpener = (binary, args, options) => {
   const launch = launchFor(binary, args);
   // What the program writes to its error stream is dropped: agents log there,
   // and a log can hold a token.
-  const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: agentEnv(), windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...workingFolder(options.cwd) }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: ['pipe', 'pipe', 'ignore'] });
   // A program that exits before reading must not crash acp with a broken pipe.
   child.stdin.on('error', () => {});
   child.stdout.setEncoding('utf8');

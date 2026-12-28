@@ -13,6 +13,7 @@ import { openProgram, type ProgramOpener } from '../src/providers/open.js';
 import { agentEnv, runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
 import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
+
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
 import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { holdUntilSettled, parseWindowsTree, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
@@ -509,7 +510,6 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
   assert.equal(calls.length, 0);
 });
 
-
 // ---- Review findings: who may use the API ----
 
 test('the API answers only a caller holding the token, for reading as well as writing', async () => {
@@ -779,6 +779,10 @@ test('two ACPs opening an older sessions database at the same moment both succee
   new SessionStore(dataDir).close();
   const file = path.join(dataDir, 'acp.sqlite');
   const old = new DatabaseSync(file);
+  // Its COMMIT needs the readers gone, and an opener retrying for the write
+  // lock holds a read lock for a moment each time. Without a wait that commit
+  // fails on a slow machine before either ACP has been tested.
+  old.exec('PRAGMA busy_timeout = 10000');
   // Back to the first released schema, without the stop marker.
   old.exec('ALTER TABLE sessions DROP COLUMN stopping');
   // Holding the write lock lets both ACPs read the old schema, then makes
@@ -954,6 +958,24 @@ test('a Claude follow-up without a native session ID warns that only prior reque
  const result=await runSessionsCommand('sessions:send',['interrupted','continue'],where(project),{...deps,write:()=>{}});
  assert.match(result.output,/new Claude.*conversation|Claude.*new conversation/);
  assert.match(result.output,/earlier requests/);
+
+});
+
+test('a follow-up whose worker throws releases only its own turn', async () => {
+ const project=tempProject(); const {run}=fakeAgents(); const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'codex',request:'first',mode:'ask'},deps);
+ await runTurn({dataDir:project.dataDir},session.id,{run});
+ const next=await sendFollowUp(where(project),session.name,'next',{...deps,startWorker:()=>{throw new Error('EMFILE: synthetic startup failure')}});
+ assert.equal(next.status,'needs you');assert.match(next.reason!,/EMFILE/);
+ const store=new SessionStore(project.dataDir);try{assert.equal(store.turns(session.id).at(-1)?.outcome,'needs you');}finally{store.close();}
+});
+test('POSIX project matching does not equate a backslash with a separator',{skip:process.platform==='win32'},async()=>{
+ const project=tempProject();const {run}=fakeAgents();const {deps}=fakeDeps(run);
+ const session=await startSession(where(project),{agent:'codex',request:'first',mode:'ask'},deps);
+ const store=new SessionStore(project.dataDir);try{
+ const other=session.project.replace(/\//g,'\\');
+ assert.equal(store.find(other,session.name),undefined);assert.deepEqual(store.list(other),[]);assert.equal(store.nameTaken(other,session.name),false);
+ }finally{store.close();}
 });
 
 test('Git inspection preserves successful measurements and reports unavailable ones', async () => {
@@ -964,11 +986,36 @@ test('Git inspection preserves successful measurements and reports unavailable o
     if (args[0] === 'status') return ' M changed.ts\n';
     throw new Error('timed out');
   });
+  // The working tree's paths are kept, but without the diff from the base they are not the whole change.
   assert.deepEqual(state.changed, ['changed.ts']);
-  assert.deepEqual(state.gitInspection, { changed: true, commits: false });
+  assert.deepEqual(state.gitInspection, { changed: false, commits: false });
   const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
-  assert.match(text, /changed   changed.ts/);
+  assert.match(text, /changed   changed.ts \(incomplete: Git inspection failed\)/);
   assert.match(text, /commits   unavailable/);
+});
+
+test('a clean tree whose diff from the base failed never reads as changing nothing', async () => {
+  const project = tempProject();
+  const { deps } = fakeDeps(fakeAgents().run);
+  const session = await startSession(where(project), { agent: 'codex', request: 'x', mode: 'ask' }, deps);
+  const state = await gitState(session, async args => {
+    if (args[0] === 'diff') throw new Error('maxBuffer length exceeded');
+    return args[0] === 'rev-list' ? '1\n' : '';
+  });
+  assert.deepEqual(state.gitInspection, { changed: false, commits: true });
+  const text = renderCheckpoint({ session: session.id, name: session.name, agent: 'codex', turn: 1, status: 'done', goal: 'x', lastRequest: 'x', worktree: session.worktree, branch: session.branch, ...state, lastMessage: '', next: 'review', at: '' });
+  assert.match(text, /changed   unavailable/);
+  assert.match(text, /commits   1 on the branch/);
+});
+
+test('a long progress message never pushes the final answer out of the checkpoint', async () => {
+  const { checkpointMessage } = await import('../src/sessions/checkpoint.js');
+  const final = 'Done: the login test passes now.';
+  const kept = checkpointMessage(['Looking around. '.repeat(60), final]);
+  assert.ok(kept.endsWith(final), kept);
+  assert.ok(kept.length <= 600);
+  assert.equal(checkpointMessage(['First.', 'Second.']), 'First. Second.');
+  assert.equal(checkpointMessage([]), '');
 });
 
 // ---- Release review (#33) ----
@@ -984,7 +1031,7 @@ test('on Windows the token file is made private before the token is written into
 
 test('on Windows a token file that cannot be made private is not published', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-token-'));
-  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*ACP_API_TOKEN/s);
+  assert.throws(() => apiToken(dataDir, {}, { platform: 'win32', restrict: () => { throw new Error('icacls failed'); } }), /private.*inside your own user folder/s);
   assert.deepEqual(fs.readdirSync(dataDir), []);
 });
 
@@ -1340,3 +1387,52 @@ test("a server's retried release waits only the server's short time for the lock
   }
   assert.ok(longest < 1000, `the event loop was held for ${longest} ms`);
 });
+
+test('an OpenCode conversation an older ACP began is not resumed: it would go on editing the project', async () => {
+  const project = tempProject();
+  const { run } = fakeAgents();
+  const { deps } = fakeDeps(run);
+  const { open, log } = fakeProtocol(project);
+  const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'edit' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+  const id = new SessionStore(project.dataDir).get(session.id)!.agentSessionId;
+  assert.ok(id, 'one begun now is kept');
+
+  // As an older ACP records it: the conversation, and nothing about its folder.
+  const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+  db.prepare('UPDATE sessions SET agent_session_id=? WHERE id=?').run('ses_older', session.id);
+  db.close();
+  assert.equal(new SessionStore(project.dataDir).get(session.id)!.agentSessionId, undefined);
+  await sendFollowUp(where(project), session.id, 'And now?', deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+  assert.ok(!log().some(entry => entry.returned), 'no conversation was returned to');
+  const last = log().filter(entry => entry.prompt).at(-1)!.prompt as string;
+  assert.match(last, /Remember PELICAN[\s\S]*And now\?|And now\?[\s\S]*Remember PELICAN/, 'the new conversation gets the earlier request');
+  // The older conversation's edits went to the project, so nothing says they are here.
+  assert.doesNotMatch(last, /already in this worktree/);
+  assert.match(last, /not checked that their changes are in this worktree/);
+});
+
+for (const agent of [undefined, 'codex'] as const) {
+  test(`a follow-up that never started keeps an older OpenCode conversation on record${agent ? ', also when it was to move to another agent' : ''}`, async () => {
+    const project = tempProject();
+    const { run } = fakeAgents();
+    const { deps } = fakeDeps(run);
+    const { open } = fakeProtocol(project);
+    const session = await startSession(where(project), { agent: 'opencode', request: 'First', mode: 'edit' }, deps);
+    await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+    const recorded = () => {
+      const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+      try { return (db.prepare('SELECT agent_session_id AS id FROM sessions WHERE id=?').get(session.id) as { id: string | null }).id; } finally { db.close(); }
+    };
+    const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
+    db.prepare('UPDATE sessions SET agent_session_id=? WHERE id=?').run('ses_older', session.id);
+    db.close();
+    await assert.rejects(sendFollowUp(where(project), session.id, 'And now?', deps, { agent, prepare: async () => { throw new Error('no skills'); } }), /no skills/);
+    const after = new SessionStore(project.dataDir).get(session.id)!;
+    assert.equal(after.turns, 1, 'the turn was taken back');
+    assert.equal(after.agent, 'opencode');
+    assert.equal(recorded(), 'ses_older');
+    assert.equal(after.agentSessionId, undefined, 'and it is still not resumed');
+  });
+}
