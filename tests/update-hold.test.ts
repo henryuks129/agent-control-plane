@@ -39,8 +39,27 @@ test('only the desktop app, with its token, can hold the server', async () => {
     assert.deepEqual(await on.json(), { held: true });
     assert.deepEqual(await (await post({ on: false })).json(), { held: false });
     assert.equal((await post({ on: 'yes' })).status, 400);
+    // While held, a new thread or follow-up is refused before anything is recorded.
+    await post({ on: true });
+    for (const route of ['/api/app/threads', '/api/app/threads/s-abc/messages', '/api/app/threads/s-abc/queue/resume', '/api/sessions', '/api/sessions/s-abc/messages']) {
+      const refused = await fetch(`${base}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}' });
+      assert.equal(refused.status, 409, route);
+      assert.match(((await refused.json()) as { error: string }).error, /installing an update/);
+    }
+    await post({ on: false });
+    const free = await fetch(`${base}/api/app/threads`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}' });
+    assert.notEqual(free.status, 409, 'let go, it is no longer refused for the update');
   } finally {
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('the hold takes only the desktop app’s bearer token, not a browser session', async () => {
+  const { holdAllowed } = await import('../src/cli/hold.js');
+  const token = 'hold-test-token-0123456789abcdef';
+  assert.equal(holdAllowed(`Bearer ${token}`, token), true);
+  assert.equal(holdAllowed(undefined, token), false);
+  assert.equal(holdAllowed(`Bearer ${token}x`, token), false);
+  assert.equal(holdAllowed('Bearer ', ''), false);
 });

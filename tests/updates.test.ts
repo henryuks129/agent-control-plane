@@ -16,7 +16,7 @@ import { debInstallScript, installKind, installPlan, othersCanWrite, placeAppIma
 import { fetchSmall, tellPerson, verifyInstaller } from '../desktop/src/core/update/updater.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
 import { UPDATE_KEYS } from '../desktop/src/core/update/keys.js';
-import { busyWords, installGate, listWorkers, parseWorkers } from '../desktop/src/core/update/agents.js';
+import { busyWords, groupAlive, installGate, listWorkers, parseWorkers, stopWorkerGroup } from '../desktop/src/core/update/agents.js';
 
 const made: string[] = [];
 const scratch = (name: string) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), `acp-update-${name}-`)); made.push(dir); return dir; };
@@ -582,6 +582,15 @@ test('agent workers are read from the process list, in every project, by the app
   // Windows: the CIM listing gives the command line as the process was started.
   const win = 'C:\\Users\\a\\AppData\\Local\\Programs\\acp\\acp.exe';
   assert.deepEqual(parseWorkers(`7 "${win}" --acp-session-worker s-w1\r\n8 "${win}" --type=gpu-process\r\n`, win), [{ pid: 7, sessionId: 's-w1' }]);
+  // An AppImage mounts afresh at each start: workers of an earlier start run from another mount.
+  const mounted = '/tmp/.mount_acpNew123/acp';
+  const appImage = parseWorkers([
+    `5 /tmp/.mount_acpOld456/acp --acp-session-worker s-old`,
+    `6 ${mounted} --acp-session-worker s-new`,
+    `7 /tmp/.mount_Editor9/acp --acp-session-worker s-x`,
+    `8 /tmp/.mount_acpOld456/other --acp-session-worker s-y`,
+  ].join('\n'), mounted, { appImageMounts: '/tmp' });
+  assert.deepEqual(appImage.map(worker => worker.sessionId), ['s-old', 's-new', 's-x'], 'any acp mount: an Editor AppImage holds no acp binary at its top');
 });
 
 test('when the process list cannot be read, nothing is assumed to be running', async () => {
@@ -607,8 +616,10 @@ test('an update installs only once the server is held and no agent works; otherw
   calls.length = 0;
   assert.deepEqual(await gate(null), { state: 'unknown' }, 'unreadable is not idle');
   assert.deepEqual(calls, ['hold', 'list', 'release']);
-  // A hold that fails is not a hold: wait.
-  assert.deepEqual(await installGate({ hold: async () => { throw new Error('no server'); }, list: async () => [] }), { state: 'unknown' });
+  // A hold that fails is not a hold: wait, and let go in case it reached the server.
+  calls.length = 0;
+  assert.deepEqual(await installGate({ hold: async on => { calls.push(on ? 'hold' : 'release'); if (on) throw new Error('answer lost'); }, list: async () => [] }), { state: 'unknown' });
+  assert.deepEqual(calls, ['hold', 'release']);
 });
 
 test('what will stop is named, with agents of other projects counted', () => {
@@ -616,4 +627,19 @@ test('what will stop is named, with agents of other projects counted', () => {
   assert.equal(busyWords([{ pid: 1, sessionId: 's-a' }], names), 'fix-login');
   assert.equal(busyWords([{ pid: 1, sessionId: 's-a' }, { pid: 2, sessionId: 's-b' }, { pid: 3, sessionId: 's-z' }], names), 'fix-login, add-tests and 1 agent in another project');
   assert.equal(busyWords([{ pid: 3, sessionId: 's-z' }, { pid: 4, sessionId: 's-y' }], names), '2 agents in other projects');
+});
+
+test('stopping an agent ends its worker’s whole process group, and waits until it has gone', { skip: process.platform === 'win32' }, async () => {
+  // A stand-in worker that leads its own group and has started an agent of its own.
+  const start = () => { const child = spawn('/bin/sh', ['-c', 'sleep 60 & wait'], { detached: true, stdio: 'ignore' }); child.unref(); return child.pid!; };
+  const single = start();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  process.kill(single);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(groupAlive(single), true, 'a signal to the worker alone leaves its agent running');
+  process.kill(-single, 'SIGKILL');
+  const pid = start();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(await stopWorkerGroup(pid, { graceMs: 3_000 }), true);
+  assert.equal(groupAlive(pid), false, 'nothing of the group is left');
 });

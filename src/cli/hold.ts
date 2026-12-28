@@ -2,6 +2,7 @@
 // worker starts, so no turn begins between the app's last check that no
 // agent works and its restart. The app lets go if it waits instead.
 
+import { timingSafeEqual } from 'node:crypto';
 import type { SessionDeps } from '../sessions/service.js';
 
 export function holdable() {
@@ -18,3 +19,14 @@ export function holdable() {
     },
   };
 }
+
+/** The hold is the desktop app's alone: its bearer token, not a browser's session cookie. */
+export function holdAllowed(authorization: string | undefined, token: string): boolean {
+  if (!token || !authorization) return false;
+  const given = Buffer.from(authorization);
+  const wanted = Buffer.from(`Bearer ${token}`);
+  return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+
+/** POSTs that start a turn, refused while held before anything is recorded. */
+export const STARTS_TURN = /^\/api\/(?:app\/threads|sessions)(?:\/[^/]+\/(?:messages|queue\/resume))?\/?$/;

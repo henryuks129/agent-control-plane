@@ -6,7 +6,7 @@
 // dialogs, the server's lifecycle) lives here in the main process.
 
 import { app, BrowserWindow, dialog, Menu, session, shell, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -26,7 +26,7 @@ import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
 import { fetchSmall, findUpdate, tellPerson, verifyInstaller, type Found } from './core/update/updater.js';
 import { download } from './core/update/download.js';
 import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
-import { busyWords, installGate, listWorkers, type Gate } from './core/update/agents.js';
+import { busyWords, groupAlive, installGate, listWorkers, stopWorkerGroup, type Gate } from './core/update/agents.js';
 import { appBundle, bundleDigest, canWrite, expectStart, macRefusal, placeBesideApp, reportStart, stageMacUpdate, startMacSwap } from './core/update/mac.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
 
@@ -415,12 +415,18 @@ async function askWhileAgentsWork(version: string, gate: Gate) {
   if (response !== 1) return;
   const sure = await show({ type: 'warning', message: `Stop ${words}?`, detail: 'Each agent stops where it is, as if you pressed Stop. What it has changed so far stays in its worktree. Then acp installs the update and starts again.', buttons: ['Stop and Install', 'Cancel'], defaultId: 1, cancelId: 1 });
   if (sure.response !== 0) return;
-  for (const worker of gate.workers) {
-    // This project's agents stop through acp, which records it; others' workers are asked to end.
-    if (names.has(worker.sessionId)) await serverCall(`/api/app/threads/${encodeURIComponent(worker.sessionId)}/stop`, {}).catch(() => { try { process.kill(worker.pid); } catch { /* already ended */ } });
-    else try { process.kill(worker.pid); } catch { /* already ended */ }
-  }
-  logUpdate(`stopped ${gate.workers.length} agent(s) to install ${version}`);
+  const taskkill = (pid: number) => { spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); };
+  const ended = await Promise.all(gate.workers.map(async worker => {
+    // This project's agents stop through acp, which records it; then, as for
+    // other projects' workers, the worker's whole group (its agent too) is
+    // ended if still there, and waited for, before the gate looks again.
+    if (names.has(worker.sessionId)) {
+      await serverCall(`/api/app/threads/${encodeURIComponent(worker.sessionId)}/stop`, {}).catch(() => undefined);
+      for (let waited = 0; groupAlive(worker.pid) && waited < 15_000; waited += 200) await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return stopWorkerGroup(worker.pid, { taskkill });
+  }));
+  logUpdate(`stopped ${ended.filter(Boolean).length} of ${gate.workers.length} agent(s) to install ${version}`);
 }
 
 /** Starts `file` once this process has gone, so the single-instance lock is free for it. */
@@ -477,7 +483,7 @@ async function installUpdate(found: Found) {
     // step of the project-switch queue, so they see one server.
     for (let asked = false; ;) {
       const gate = await queued(async () => {
-        const gate = await installGate({ hold: holdServer, list: () => listWorkers(process.platform, process.execPath, runText) });
+        const gate = await installGate({ hold: holdServer, list: () => listWorkers(process.platform, process.execPath, runText, { appImageMounts: process.env.APPDIR ? path.dirname(process.env.APPDIR) : undefined }) });
         if (gate.state !== 'go') return gate;
         try {
           // Saved before anything is installed: if it cannot be saved, nothing changes.

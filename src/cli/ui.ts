@@ -20,7 +20,7 @@ import { localBase } from './open.js';
 
 import { realSessionDeps } from '../sessions/process.js';
 import { watchQueues } from '../sessions/queue.js';
-import { holdable } from './hold.js';
+import { holdable, holdAllowed, STARTS_TURN } from './hold.js';
 import { computerStart, SERVER_BUSY_MS } from '../sessions/service.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
@@ -99,16 +99,19 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       if (request.method==='POST') { const refusal=writeRefusal(request,origins); if (refusal) return json(response,refusal[0],{error:refusal[1]}); }
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
       if (await authorize(request, response, url)) return;
-      if (await sessionsApi(request, response, url)) return;
-      if (await appApi(request, response, url)) return;
-      if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
-      if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: settings.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:settings.dataDir})); }
       if (url.pathname === '/api/desktop/hold' && request.method === 'POST') {
+        if (!holdAllowed(request.headers.authorization, token)) return json(response, 403, { error: 'Only the desktop app holds the server' });
         const body = await readJsonBody(request);
         if (typeof body?.on !== 'boolean') return json(response, 400, { error: 'Send {"on": true} or {"on": false}' });
         hold.set(body.on);
         return json(response, 200, { held: hold.held() });
       }
+      // While held, a new turn is refused before the thread records it, so it does not end up waiting for the person.
+      if (hold.held() && request.method === 'POST' && STARTS_TURN.test(url.pathname)) return json(response, 409, { error: 'acp is installing an update and starts again in a moment; send this again then' });
+      if (await sessionsApi(request, response, url)) return;
+      if (await appApi(request, response, url)) return;
+      if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
+      if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: settings.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:settings.dataDir})); }
       if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
       if (serveWeb(request, response, url)) return;
       return json(response, 404, { error: 'Not found' });
