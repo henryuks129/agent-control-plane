@@ -424,8 +424,9 @@ export async function stopSession(where: Where, ref: string, deps: SessionDeps, 
     // or already the open turn, which is then the one stopped.
     const waiting = store.queue.next(id) !== undefined;
     // With nothing to stop, a queue that is paused already keeps its reason:
-    // it can be the only thing that says a message may have run before.
-    if (waiting || current.status === 'working') store.queue.pause(id, 'stopped');
+    // it can be the only thing that says a message may have run before. So
+    // does one whose stop is not confirmed yet: the turn's end records that.
+    if (waiting || current.status === 'working') store.queue.pause(id, 'stopped', null, { keep: true });
     const found = store.get(id)!;
     // Another acp may have started a turn between the two reads: still only the turn named.
     if (options.turn !== undefined && found.status === 'working' && options.turn !== found.turns) {

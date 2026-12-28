@@ -277,7 +277,7 @@ Windows has no process groups, so ACP checks two moments separately:
   helpers whose parent (the agent) has already exited. It ends what is left
   with taskkill and waits for each one. The worktree stays with the session
   until a listing shows nothing left. Until then the worker keeps checking,
-  because on Windows only the worker holds the turn; `acp stop` can end it.
+  as it does on macOS and Linux; `acp stop` can end it.
 
 A helper started by a process that has itself exited, other than the agent,
 is not followed: Windows keeps only each process's direct parent. On macOS
@@ -300,11 +300,15 @@ edit, move or remove it. In the terminal:
 acp send fix-login --queue "Now add a test for it"
 ```
 
-The next message starts when the agent finishes well. If the turn fails, you
-stop it, or acp or the computer restarts, the queue pauses and says why. Stop
+The next message starts when the agent finishes well. If the turn fails or
+you stop it, the queue pauses and says why. It also pauses when the app opens or
+the computer restarts, so that nothing queued earlier starts by surprise. Stop
 cancels the message being worked on, even one that was only just starting; it
 stays in the thread. Press Resume, or:
 
 ```bash
 acp send fix-login --resume
 ```
+
+If an agent does not exit when its turn ends, the thread stays "working" and
+keeps its place in the limit on how many work at once. `acp stop` frees it.
