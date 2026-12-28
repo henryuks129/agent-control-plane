@@ -14,7 +14,17 @@ export const SNAPSHOT_SCRIPT = `JSON.stringify({ url: location.pathname + locati
 
 const own = (storage: Record<string, unknown>) => Object.fromEntries(Object.entries(storage).filter(([key, value]) => key.startsWith('acp-') && typeof value === 'string')) as Record<string, string>;
 // A path on the app itself; never another origin ("//host") or a script URL.
-const onApp = (url: unknown) => (typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\') ? url : '/');
+// A path on the app itself. Read as a browser reads it (which drops tabs
+// and line breaks, and treats a backslash as a slash), it must stay on the
+// same origin; what is kept is that reading, never the text as written.
+const onApp = (url: unknown): string => {
+  if (typeof url !== 'string' || !url.startsWith('/')) return '/';
+  try {
+    const base = 'http://app.invalid';
+    const read = new URL(url, base);
+    return read.origin === base ? `${read.pathname}${read.search}${read.hash}` : '/';
+  } catch { return '/'; }
+};
 
 export function writeRestore(file: string, restore: Restore, now = Date.now()): void {
   fs.writeFileSync(file, JSON.stringify({ ...restore, at: now }), { mode: 0o600 });

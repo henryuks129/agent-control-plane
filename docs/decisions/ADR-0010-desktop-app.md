@@ -181,7 +181,8 @@ refuses an unsigned app.
   The list names its key, so a key can be replaced. A change ships the new
   key beside the old one and keeps signing with the old one for a bridge
   period, since an app refuses a list signed with a key it does not know.
-  A copy that misses the bridge is told to install acp once by hand.
+  A copy that misses the bridge is told, in a dialog once each run even
+  when nobody asked, to install acp once by hand.
 - **Checked twice.** The download is checked when it ends. Just before
   each install step, the app checks the list's signature again, and the
   installer's size and hash against it. On a Mac it also checks that the
@@ -194,10 +195,15 @@ refuses an unsigned app.
     downloads carries no quarantine mark, so Gatekeeper does not stop it.
     Every update is downloaded, checked and unpacked in a new folder that
     only this user can change, so what is started is what was checked.
-    The app checks that the unpacked bundle is acp at that version. A
+    The app checks that the unpacked bundle is acp at that version, and
+    copies it beside the installed app, so the swap is two renames on one
+    disk and a copy that runs out of room fails while acp still runs. A
     detached script then waits for the app to quit, swaps the bundles and
-    opens the new app. It keeps the old app until the new one is running,
-    and puts the old one back if the swap fails or the new app never starts.
+    opens the new app. It keeps the old app until the new app writes back a
+    one-time value the old one left for it (a running process is no proof:
+    agent workers run from the same path), and puts the old one back if
+    the swap fails or the value never comes. Links in the bundle may not
+    point outside it.
     It refuses a translocated app (one opened from Downloads) and a folder
     it cannot write to.
   - Windows: the NSIS installer runs with `/S --force-run`. It installs
@@ -206,8 +212,11 @@ refuses an unsigned app.
     then put in place of itself: a rename on one disk, or a copy checked
     again and then renamed across disks. It refuses a folder that other
     people can change files in.
-    A .deb is installed with `pkexec dpkg -i`, so the system asks for the
-    password. Other installs say they cannot update themselves.
+    A .deb is installed through `pkexec`, so the system asks for the
+    password. As root, the file is first copied into a folder only root can
+    write in and checked there against the signed hash, and that copy is
+    what `dpkg -i` installs. An inherited `APPIMAGE` variable does not make
+    the .deb install look like an AppImage. Other installs say they cannot update themselves.
 - **What comes back.** Before quitting, the app saves the project, the page
   and the page's own `acp-` storage, drafts included (the page's origin
   changes with the server's port). The snapshot goes through the same
@@ -215,7 +224,9 @@ refuses an unsigned app.
   next start restores them, and the file is removed only once the new page
   has taken it, so a start that fails can try again. A saved file older
   than ten minutes is ignored. Session workers run
-  detached, so agents that are working carry on.
+  detached, so agents that are working carry on, except on Windows: the
+  NSIS installer ends every `acp.exe` of the user before it installs, and
+  the update dialog says so there.
 - **When.** The app checks 20 seconds after it starts, then every six
   hours. It only asks: nothing downloads until the person chooses Install
   and Restart. The menu has Check for Updates…. A build with no key

@@ -23,10 +23,10 @@ import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.j
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer, switchFailure } from './core/switch.js';
 import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
-import { fetchSmall, findUpdate, verifyInstaller, type Found } from './core/update/updater.js';
+import { fetchSmall, findUpdate, tellPerson, verifyInstaller, type Found } from './core/update/updater.js';
 import { download } from './core/update/download.js';
 import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
-import { appBundle, bundleDigest, canWrite, macRefusal, stageMacUpdate, startMacSwap } from './core/update/mac.js';
+import { appBundle, bundleDigest, canWrite, expectStart, macRefusal, placeBesideApp, reportStart, stageMacUpdate, startMacSwap } from './core/update/mac.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -325,6 +325,7 @@ async function run(action: NonNullable<MenuItem['action']>, project?: string) {
 
 let update: Found | undefined;
 let updating = false;
+let toldRefusal = false;
 const restoreFile = () => path.join(app.getPath('userData'), 'restore.json');
 const updateLog = () => path.join(app.getPath('logs'), 'update.log');
 const logUpdate = (line: string) => { try { fs.appendFileSync(updateLog(), `${new Date().toISOString()} ${line}\n`); } catch { /* the log is a help, not a need */ } };
@@ -348,7 +349,10 @@ async function checkForUpdates(asked: boolean) {
     await offerUpdate(found);
   } catch (error) {
     logUpdate(`check failed: ${error instanceof Error ? error.message : String(error)}`);
-    if (asked) await dialog.showMessageBox({ type: 'warning', message: 'acp could not check for updates', detail: error instanceof Error ? error.message : String(error) });
+    // A refused list is shown once a run even unasked: this copy can no longer take updates.
+    if (!asked && toldRefusal) return;
+    if (!asked && tellPerson(error, asked)) toldRefusal = true;
+    if (tellPerson(error, asked)) await dialog.showMessageBox({ type: 'warning', message: 'acp could not check for updates', detail: error instanceof Error ? error.message : String(error) });
   }
 }
 
@@ -357,7 +361,9 @@ async function offerUpdate(found: Found) {
   const options = {
     type: 'info' as const,
     message: `acp ${found.manifest.version} is available`,
-    detail: `${found.manifest.notes ? `${found.manifest.notes}\n\n` : ''}You have ${app.getVersion()}. acp downloads it (${Math.ceil(found.file.size / 1_000_000)} MB), installs it and starts again on this project and page. Agents that are working carry on; drafts are kept.`,
+    // The Windows installer ends every acp.exe of this user, agent workers
+    // included (electron-builder's NSIS check for a running app), so it says so.
+    detail: `${found.manifest.notes ? `${found.manifest.notes}\n\n` : ''}You have ${app.getVersion()}. acp downloads it (${Math.ceil(found.file.size / 1_000_000)} MB), installs it and starts again on this project and page. ${process.platform === 'win32' ? 'Agents that are working are stopped by the installer; drafts are kept.' : 'Agents that are working carry on; drafts are kept.'}`,
     buttons: ['Install and Restart', 'Later'],
     defaultId: 0,
     cancelId: 1,
@@ -378,6 +384,7 @@ async function installUpdate(found: Found) {
   const kind = installKind(process.platform, process.execPath, process.env)!;
   const version = found.manifest.version;
   let work: string | undefined;
+  let placed: string | undefined;
   // Once the new version is in place, a failure is about starting it, not about the old one.
   let installed = false;
   try {
@@ -406,16 +413,19 @@ async function installUpdate(found: Found) {
     window?.setProgressBar(2); // indeterminate while it installs
     const staged = kind === 'mac-app' && appPath ? await stageMacUpdate(saved, appPath, version, work) : null;
     const unpacked = staged ? await bundleDigest(staged) : null;
+    // Copied beside the app, so the swap only renames on that disk; a copy
+    // that runs out of room fails here, with the old app untouched.
+    placed = staged && appPath && unpacked ? await placeBesideApp(staged, appPath, unpacked) : undefined;
     // Each install step first checks the very file it installs again, against
     // the signed list, so a check made when the download ended is not the only one.
     const checkAgain = async () => {
       await verifyInstaller(saved, found, UPDATE_KEYS, app.getVersion());
-      if (staged && await bundleDigest(staged) !== unpacked) throw new Error('The unpacked update changed before it was installed; it was not installed.');
+      if (placed && await bundleDigest(placed) !== unpacked) throw new Error('The unpacked update changed before it was installed; it was not installed.');
     };
     // Saved before anything is installed: if it cannot be saved, nothing changes.
     await saveRestore();
     if (kind === 'deb') {
-      const plan = installPlan('deb', saved, { exe: process.execPath });
+      const plan = installPlan('deb', saved, { exe: process.execPath }, found.file.sha256);
       await checkAgain();
       // The system's own password prompt; the app waits for it and stays as it is if it is cancelled.
       const code = await new Promise<number | null>(resolve => { const child = spawn(plan.file!, plan.args, { stdio: 'ignore' }); child.once('error', () => resolve(null)); child.once('exit', resolve); });
@@ -427,7 +437,7 @@ async function installUpdate(found: Found) {
     await queued(async () => {
       await saveRestore().catch(error => { if (!installed) throw error; });
       if (!installed) await checkAgain();
-      if (staged && appPath) await startMacSwap(work!, process.pid, appPath, staged, updateLog());
+      if (placed && appPath) await startMacSwap(work!, process.pid, appPath, placed, updateLog(), expectStart(app.getPath('userData'), version), path.basename(process.execPath));
       else if (kind === 'nsis') { const plan = installPlan('nsis', saved, { exe: process.execPath }); await startDetached(plan.file!, plan.args); }
       else if (kind === 'appimage') {
         const plan = installPlan('appimage', saved, { exe: process.execPath, appImage });
@@ -443,6 +453,7 @@ async function installUpdate(found: Found) {
     window?.setProgressBar(-1);
     if (!installed) finishRestore(restoreFile());
     if (work) fs.rmSync(work, { recursive: true, force: true });
+    if (placed) fs.rmSync(placed, { recursive: true, force: true });
     // fetch puts the network's own reason in `cause`.
     const cause = (error as { cause?: { code?: string; message?: string } }).cause;
     const reason = `${error instanceof Error ? error.message : String(error)}${cause ? ` (${cause.code ?? cause.message})` : ''}`;
@@ -480,6 +491,8 @@ async function start() {
   readPolicy();
   lockDown();
   buildMenu(readSettings().recent);
+  // Tells a waiting update swap that this version runs, so it keeps it.
+  if (process.platform === 'darwin') reportStart(app.getPath('userData'), app.getVersion());
   // After an update the app comes back where it was: project, page and drafts.
   // The saved state stays until the page has taken it, so a start that
   // fails before then brings it back next time (for ten minutes).

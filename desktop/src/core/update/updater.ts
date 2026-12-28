@@ -73,3 +73,13 @@ export async function verifyInstaller(file: string, found: Found, keys: Readonly
   for await (const chunk of fs.createReadStream(file)) { size += (chunk as Buffer).length; hash.update(chunk as Buffer); }
   if (size !== entry.size || hash.digest('hex') !== entry.sha256) throw new UpdateRefused(`${entry.name} changed after it was downloaded; it was not installed`);
 }
+
+/**
+ * Whether a failed check is shown to the person. When they asked, always.
+ * Otherwise only a refused list (an unknown key, a bad signature): a copy
+ * that can no longer trust its updates must say so, or it would stay on its
+ * version unseen. A network failure is only logged.
+ */
+export function tellPerson(error: unknown, asked: boolean): boolean {
+  return asked || error instanceof UpdateRefused;
+}

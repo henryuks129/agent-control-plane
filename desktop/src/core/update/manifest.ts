@@ -20,9 +20,22 @@ export function newer(a: string, b: string): boolean {
   const y = VERSION.exec(b);
   if (!x || !y) return false;
   for (let i = 1; i <= 3; i++) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) > Number(y[i]);
-  // 1.0.0 comes after 1.0.0-beta; two pre-releases compare as text.
+  // 1.0.0 comes after 1.0.0-beta. Two pre-releases compare part by part,
+  // as semantic versioning says: numbers by number, below words, and more
+  // parts after fewer, so beta.10 comes after beta.9.
   if (!x[4] || !y[4]) return !x[4] && Boolean(y[4]);
-  return x[4] > y[4];
+  const a1 = x[4].split('.');
+  const b1 = y[4].split('.');
+  for (let i = 0; i < Math.max(a1.length, b1.length); i++) {
+    if (a1[i] === undefined || b1[i] === undefined) return b1[i] === undefined;
+    if (a1[i] === b1[i]) continue;
+    const an = /^\d+$/.test(a1[i]);
+    const bn = /^\d+$/.test(b1[i]);
+    if (an && bn) return Number(a1[i]) > Number(b1[i]);
+    if (an !== bn) return bn;
+    return a1[i] > b1[i];
+  }
+  return false;
 }
 
 // An Ed25519 public key in SubjectPublicKeyInfo form is this prefix and the 32 raw bytes.

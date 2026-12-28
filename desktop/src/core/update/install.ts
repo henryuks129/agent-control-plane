@@ -14,8 +14,11 @@ export function installKind(platform: NodeJS.Platform, exePath: string, env: Nod
   if (platform === 'darwin') return exePath.includes('.app/Contents/MacOS/') ? 'mac-app' : null;
   if (platform === 'win32') return 'nsis';
   if (platform === 'linux') {
-    if (env.APPIMAGE) return 'appimage';
+    // The .deb's place first: APPIMAGE can be inherited from another
+    // program's AppImage, and replacing that file with acp would break it.
     if (exePath === '/opt/acp/acp') return 'deb';
+    // An AppImage runs from its own mount, APPDIR; only then is APPIMAGE this app.
+    if (env.APPIMAGE && env.APPDIR && exePath.startsWith(`${env.APPDIR}/`)) return 'appimage';
   }
   return null;
 }
@@ -30,13 +33,31 @@ export interface InstallPlan {
   relaunch: string | null;
 }
 
-export function installPlan(kind: Exclude<InstallKind, 'mac-app'>, downloaded: string, where: { exe: string; appImage?: string }): InstallPlan {
+export function installPlan(kind: Exclude<InstallKind, 'mac-app'>, downloaded: string, where: { exe: string; appImage?: string }, sha256 = ''): InstallPlan {
   // The NSIS installer closes the app, installs over it silently and, with --force-run, starts it again.
   if (kind === 'nsis') return { file: downloaded, args: ['/S', '--force-run'], replace: null, relaunch: null };
   // Replacing a running AppImage is safe on Linux: the running one keeps its open file.
   if (kind === 'appimage') return { file: null, args: [], replace: { from: downloaded, to: where.appImage ?? where.exe }, relaunch: where.appImage ?? where.exe };
   // A .deb installs system-wide, so the system asks for the password itself.
-  return { file: 'pkexec', args: ['dpkg', '-i', downloaded], replace: null, relaunch: where.exe };
+  // While it asks, the downloaded file is still the user's to change, so the
+  // root side copies it first, checks the copy, and installs only that.
+  return { file: 'pkexec', args: ['/bin/sh', '-c', debInstallScript(), 'acp-install', downloaded, sha256], replace: null, relaunch: where.exe };
+}
+
+/**
+ * Runs as root: $1 the downloaded .deb, $2 its SHA-256 from the signed list.
+ * mktemp -d makes a folder only root can write in; the copy there is what
+ * is checked and installed.
+ */
+export function debInstallScript(): string {
+  return [
+    'set -eu',
+    'dir=$(mktemp -d)',
+    'trap \'rm -rf "$dir"\' EXIT',
+    'cp -- "$1" "$dir/acp.deb"',
+    'printf \'%s  %s\\n\' "$2" "$dir/acp.deb" | sha256sum -c --status -',
+    'dpkg -i "$dir/acp.deb"',
+  ].join('\n');
 }
 
 /**

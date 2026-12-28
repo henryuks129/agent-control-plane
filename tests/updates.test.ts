@@ -4,16 +4,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { checkManifest, installerFor, newer, UpdateRefused } from '../desktop/src/core/update/manifest.js';
 import { download } from '../desktop/src/core/update/download.js';
-import { bundleDigest, macSwapScript, macRefusal, stageMacUpdate } from '../desktop/src/core/update/mac.js';
-import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from '../desktop/src/core/update/install.js';
-import { fetchSmall, verifyInstaller } from '../desktop/src/core/update/updater.js';
+import { bundleDigest, expectStart, macStartPattern, macSwapScript, macRefusal, placeBesideApp, reportStart, stageMacUpdate } from '../desktop/src/core/update/mac.js';
+import { debInstallScript, installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from '../desktop/src/core/update/install.js';
+import { fetchSmall, tellPerson, verifyInstaller } from '../desktop/src/core/update/updater.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
 import { UPDATE_KEYS } from '../desktop/src/core/update/keys.js';
 
@@ -39,6 +39,11 @@ test('versions compare by number, and a pre-release is older than its release', 
   assert.equal(newer('1.0.0', '1.0.0-beta.1'), true);
   assert.equal(newer('1.0.0-beta.1', '1.0.0'), false);
   assert.equal(newer('nonsense', '0.3.1'), false);
+  assert.equal(newer('1.0.0-beta.10', '1.0.0-beta.9'), true, 'numeric parts by number');
+  assert.equal(newer('1.0.0-beta.9', '1.0.0-beta.10'), false);
+  assert.equal(newer('1.0.0-beta', '1.0.0-alpha.5'), true);
+  assert.equal(newer('1.0.0-beta.2', '1.0.0-beta'), true, 'more parts come after fewer');
+  assert.equal(newer('1.0.0-rc.1', '1.0.0-1'), true, 'words come after numbers');
 });
 
 test('only a list signed with a key built into the app, for a newer version, is accepted', () => {
@@ -86,7 +91,10 @@ test('each install takes its own release file', () => {
   assert.equal(installerFor('linux', 'x64', 'appimage'), 'acp-linux-x64.AppImage');
   assert.equal(installerFor('linux', 'arm64', 'deb'), 'acp-linux-arm64.deb');
   assert.equal(installerFor('linux', 'ia32', 'deb'), null);
-  assert.equal(installKind('linux', '/home/a/acp.AppImage', { APPIMAGE: '/home/a/acp.AppImage' }), 'appimage');
+  assert.equal(installKind('linux', '/tmp/.mount_acpX/acp', { APPIMAGE: '/home/a/acp.AppImage', APPDIR: '/tmp/.mount_acpX' }), 'appimage');
+  assert.equal(installKind('linux', '/opt/acp/acp', { APPIMAGE: '/home/u/Editor.AppImage', APPDIR: '/tmp/.mount_EdX' }), 'deb', 'an AppImage variable inherited from another program is not this app');
+  assert.equal(installKind('linux', '/home/a/linux-unpacked/acp', { APPIMAGE: '/home/u/Editor.AppImage', APPDIR: '/tmp/.mount_EdX' }), null);
+  assert.equal(installKind('linux', '/tmp/.mount_acpX/acp', { APPIMAGE: '/home/a/acp.AppImage' }), null, 'without the mount it runs from, it is not known to be the AppImage');
   assert.equal(installKind('linux', '/opt/acp/acp', {}), 'deb');
   assert.equal(installKind('linux', '/home/a/linux-unpacked/acp', {}), null, 'an unpacked folder cannot update itself');
   assert.equal(installKind('darwin', '/Applications/acp.app/Contents/MacOS/acp', {}), 'mac-app');
@@ -127,50 +135,105 @@ test('a download is kept only when it is whole and its hash matches', async () =
   assert.deepEqual(fs.readdirSync(dir), [], 'nothing half-written is left, and nothing under the real name');
 });
 
-test('the Mac swap replaces the app after it quits, and keeps the old one if the swap fails', { skip: process.platform === 'win32' }, () => {
-  const dir = scratch('swap');
+test('the Mac swap replaces the app after it quits, waits for the new app to say it started, and keeps the old one otherwise', { skip: process.platform === 'win32' }, () => {
+  for (const name of ['acp.app', 'acp (1).app', 'acp+.app']) {
+    const dir = scratch('swap');
+    const app = path.join(dir, name);
+    const placed = `${app}.acp-new`;
+    const make = (where: string, version: string) => { fs.mkdirSync(path.join(where, 'Contents', 'MacOS'), { recursive: true }); fs.writeFileSync(path.join(where, 'Contents', 'version'), version); };
+    const script = path.join(dir, 'swap.sh');
+    const log = path.join(dir, 'swap.log');
+    const startedFile = path.join(dir, 'update-started');
+    // A process id that has already ended stands in for the quitting app.
+    const ended = spawnSync('true').pid ?? 999999;
+    // Stand-ins for `open`: a new app that starts and says so, and one that never does.
+    const opened = path.join(dir, 'opened');
+    const starts = path.join(dir, 'starts.sh');
+    fs.writeFileSync(starts, `#!/bin/sh\necho "$1" >> ${JSON.stringify(opened)}\nprintf nonce-1 > ${JSON.stringify(startedFile)}\n`, { mode: 0o755 });
+    const silent = path.join(dir, 'silent.sh');
+    fs.writeFileSync(silent, `#!/bin/sh\necho "$1" >> ${JSON.stringify(opened)}\n`, { mode: 0o755 });
+    const run = (opener: string) => {
+      fs.writeFileSync(script, macSwapScript());
+      fs.rmSync(startedFile, { force: true });
+      execFileSync('/bin/sh', [script, String(ended), app, placed, log, opener, startedFile, 'nonce-1', macStartPattern(app, 'acp'), '2']);
+    };
+    const version = () => fs.readFileSync(path.join(app, 'Contents', 'version'), 'utf8');
+
+    make(app, 'old'); make(placed, 'new');
+    run(starts);
+    assert.equal(version(), 'new', name);
+    assert.equal(fs.existsSync(`${app}.acp-old`), false, 'the old copy is removed once the new one has said it started');
+    assert.equal(fs.existsSync(script), false, 'the script removes itself');
+
+    // Nothing placed: the old app stays and opens again.
+    run(starts);
+    assert.equal(version(), 'new');
+    assert.match(fs.readFileSync(log, 'utf8'), /kept/);
+
+    // The new app never says it started, while an agent worker of the old
+    // app runs from the same path: the old app is still put back, and the
+    // worker is left running.
+    make(placed, 'newer');
+    const worker = spawn('/bin/bash', ['-c', 'exec -a "$0" sleep 30', `${app}/Contents/MacOS/acp --acp-session-worker`], { stdio: 'ignore' });
+    try {
+      run(silent);
+      assert.equal(version(), 'new', `${name}: the app that worked is back`);
+      assert.equal(fs.existsSync(`${app}.acp-old`), false);
+      assert.match(fs.readFileSync(log, 'utf8'), /did not start/);
+      assert.equal(worker.exitCode, null, 'the worker is not stopped');
+      assert.doesNotThrow(() => process.kill(worker.pid!, 0));
+    } finally {
+      worker.kill();
+    }
+  }
+});
+
+test('the process the swap may stop is only the app itself, whatever its name, never an agent worker', { skip: process.platform === 'win32' }, () => {
+  for (const app of ['/Applications/acp.app', '/Applications/acp (1).app', '/Users/a/acp+.app', '/Users/a/a.b[1]$x.app']) {
+    const pattern = macStartPattern(app, 'acp');
+    const matches = (line: string) => spawnSync('grep', ['-E', pattern], { input: `${line}\n` }).status === 0;
+    assert.equal(matches(`${app}/Contents/MacOS/acp`), true, app);
+    assert.equal(matches(`${app}/Contents/MacOS/acp --acp-session-worker`), false);
+    assert.equal(matches(`${app}x/Contents/MacOS/acp`), false);
+    assert.equal(matches(`/other${app}/Contents/MacOS/acp`), false);
+  }
+});
+
+test('the new app says it started only for the version that was installed', () => {
+  const dir = scratch('handshake');
+  const expected = expectStart(dir, '0.3.2');
+  assert.equal(fs.existsSync(expected.file), false);
+  reportStart(dir, '0.3.1');
+  assert.equal(fs.existsSync(expected.file), false, 'the old version starting again says nothing');
+  reportStart(dir, '0.3.2');
+  assert.equal(fs.readFileSync(expected.file, 'utf8'), expected.nonce);
+  assert.match(expected.nonce, /^[0-9a-f]{32}$/);
+  reportStart(dir, '0.3.2');
+  assert.equal(fs.readFileSync(expected.file, 'utf8'), expected.nonce, 'a second start changes nothing');
+});
+
+test('the checked Mac app is copied beside the installed one first, so the swap only renames on one disk', { skip: process.platform !== 'darwin' }, async () => {
+  const dir = scratch('beside');
+  const staged = path.join(scratch('beside-staged'), 'acp.app');
+  fs.mkdirSync(path.join(staged, 'Contents', 'MacOS'), { recursive: true });
+  fs.writeFileSync(path.join(staged, 'Contents', 'MacOS', 'acp'), 'new', { mode: 0o755 });
   const app = path.join(dir, 'acp.app');
-  const staged = path.join(dir, '.acp-update', 'acp.app');
-  const make = (where: string, version: string) => { fs.mkdirSync(path.join(where, 'Contents'), { recursive: true }); fs.writeFileSync(path.join(where, 'Contents', 'version'), version); };
-  const script = path.join(dir, 'swap.sh');
-  fs.writeFileSync(script, macSwapScript());
-  const opened = path.join(dir, 'opened');
-  // A process id that has already ended stands in for the quitting app; a stand-in for `open` so nothing really opens.
-  const ended = spawnSync('true').pid ?? 999999;
-  const opener = path.join(dir, 'open.sh');
-  fs.writeFileSync(opener, `#!/bin/sh\ntouch ${JSON.stringify(opened)}\n`, { mode: 0o755 });
-  // A stand-in for the check that the new app is running.
-  const started = path.join(dir, 'started.sh');
-  fs.writeFileSync(started, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const run = (check = started) => execFileSync('/bin/sh', [script, String(ended), app, staged, path.join(dir, 'swap.log'), opener, check]);
-
-  make(app, 'old'); make(staged, 'new');
-  run();
-  assert.equal(fs.readFileSync(path.join(app, 'Contents', 'version'), 'utf8'), 'new');
-  assert.ok(fs.existsSync(opened), 'the new app is opened');
-  assert.equal(fs.existsSync(path.join(dir, 'acp.app.acp-old')), false, 'the old copy is removed once the new one is in place');
-  assert.equal(fs.existsSync(path.join(dir, '.acp-update')), false);
-
-  fs.rmSync(opened);
-  fs.writeFileSync(script, macSwapScript());
-  // The staged app has gone: the swap fails, and the old app stays and still opens.
-  run();
-  assert.equal(fs.readFileSync(path.join(app, 'Contents', 'version'), 'utf8'), 'new');
-  assert.ok(fs.existsSync(opened), 'the app that is there opens again');
-  assert.match(fs.readFileSync(path.join(dir, 'swap.log'), 'utf8'), /kept/);
-  assert.equal(fs.existsSync(script), false, 'the script removes itself');
-
-  // The new app is in place but does not start: the old one is put back and opened.
-  fs.rmSync(opened);
-  make(staged, 'newer');
-  const neverStarts = path.join(dir, 'never.sh');
-  fs.writeFileSync(neverStarts, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  fs.writeFileSync(script, macSwapScript());
-  run(neverStarts);
-  assert.equal(fs.readFileSync(path.join(app, 'Contents', 'version'), 'utf8'), 'new', 'the app that worked is back');
-  assert.ok(fs.existsSync(opened), 'and it is opened');
-  assert.equal(fs.existsSync(path.join(dir, 'acp.app.acp-old')), false);
-  assert.match(fs.readFileSync(path.join(dir, 'swap.log'), 'utf8'), /did not start/);
+  fs.mkdirSync(path.join(app, 'Contents'), { recursive: true });
+  const placed = await placeBesideApp(staged, app, await bundleDigest(staged));
+  assert.equal(placed, `${app}.acp-new`);
+  assert.equal(await bundleDigest(placed), await bundleDigest(staged));
+  // A copy that cannot be made (no room, no right to write) changes nothing.
+  const locked = scratch('beside-locked');
+  const lockedApp = path.join(locked, 'acp.app');
+  fs.mkdirSync(path.join(lockedApp, 'Contents'), { recursive: true });
+  fs.chmodSync(locked, 0o555);
+  try {
+    await assert.rejects(placeBesideApp(staged, lockedApp, await bundleDigest(staged)));
+    assert.deepEqual(fs.readdirSync(locked), ['acp.app']);
+  } finally { fs.chmodSync(locked, 0o755); }
+  // A copy that does not match what was checked is removed, and refused.
+  await assert.rejects(placeBesideApp(staged, app, 'f'.repeat(64)), UpdateRefused);
+  assert.equal(fs.existsSync(`${app}.acp-new`), false);
 });
 
 test('the Mac app refuses to update from a place it cannot replace itself in', () => {
@@ -182,7 +245,7 @@ test('the Mac app refuses to update from a place it cannot replace itself in', (
 test('Windows runs its installer silently and starts again; an AppImage replaces itself; a .deb asks for the system password', () => {
   assert.deepEqual(installPlan('nsis', 'C:\\t\\acp-windows-x64.exe', { exe: 'C:\\acp\\acp.exe' }), { file: 'C:\\t\\acp-windows-x64.exe', args: ['/S', '--force-run'], replace: null, relaunch: null });
   assert.deepEqual(installPlan('appimage', '/home/a/.acp-0.3.2.AppImage', { exe: '/tmp/.mount/acp', appImage: '/home/a/acp.AppImage' }), { file: null, args: [], replace: { from: '/home/a/.acp-0.3.2.AppImage', to: '/home/a/acp.AppImage' }, relaunch: '/home/a/acp.AppImage' });
-  assert.deepEqual(installPlan('deb', '/tmp/acp-linux-x64.deb', { exe: '/opt/acp/acp' }), { file: 'pkexec', args: ['dpkg', '-i', '/tmp/acp-linux-x64.deb'], replace: null, relaunch: '/opt/acp/acp' });
+  assert.deepEqual(installPlan('deb', '/tmp/acp-linux-x64.deb', { exe: '/opt/acp/acp' }, 'ab'.repeat(32)), { file: 'pkexec', args: ['/bin/sh', '-c', debInstallScript(), 'acp-install', '/tmp/acp-linux-x64.deb', 'ab'.repeat(32)], replace: null, relaunch: '/opt/acp/acp' });
 });
 
 test('after a restart the app comes back to the same project and page, drafts included', () => {
@@ -421,6 +484,57 @@ test('an unpacked Mac app has one digest for its whole contents, so a change aft
   assert.notEqual(await bundleDigest(app), first, 'an added file');
   fs.rmSync(path.join(app, 'Contents', 'extra'));
   fs.rmSync(path.join(app, 'Contents', 'link'));
-  fs.symlinkSync('/bin/sh', path.join(app, 'Contents', 'link'));
+  fs.symlinkSync('MacOS', path.join(app, 'Contents', 'link'));
   assert.notEqual(await bundleDigest(app), first, 'a link pointed elsewhere');
+});
+
+test('a .deb is copied where only root can write, checked there, and that copy is installed', { skip: spawnSync('sha256sum', ['--version']).status !== 0 }, () => {
+  const dir = scratch('deb');
+  const deb = path.join(dir, 'acp-linux-x64.deb');
+  fs.writeFileSync(deb, 'the package');
+  const hash = createHash('sha256').update('the package').digest('hex');
+  // A stand-in dpkg notes the file it was given and what it held.
+  const bin = scratch('deb-bin');
+  const noted = path.join(dir, 'noted');
+  fs.writeFileSync(path.join(bin, 'dpkg'), `#!/bin/sh\nprintf '%s %s' "$2" "$(cat "$2")" > ${JSON.stringify(noted)}\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: scratch('deb-tmp') };
+  const run = (sha: string) => spawnSync('/bin/sh', ['-c', debInstallScript(), 'acp-install', deb, sha], { env });
+  assert.equal(run(hash).status, 0);
+  const [file, held] = fs.readFileSync(noted, 'utf8').split(' ');
+  assert.notEqual(file, deb, 'the copy is installed, not the file the user could change');
+  assert.equal(held, 'the');
+  assert.equal(fs.existsSync(file), false, 'the copy is removed');
+  fs.rmSync(noted);
+  assert.notEqual(run('0'.repeat(64)).status, 0, 'a file that does not match is not installed');
+  assert.equal(fs.existsSync(noted), false);
+});
+
+test('the restart record keeps the page on the app, however its path is written', () => {
+  const dir = scratch('restore-url');
+  const file = path.join(dir, 'restore.json');
+  for (const url of ['/\t/evil.example', '/\n/evil.example', '/\\evil.example', '//evil.example', 'https://evil.example/', '/%2F/evil.example']) {
+    writeRestore(file, { project: '/code/app', url, storage: {} }, 1);
+    const back = readRestore(file, 2)!.url;
+    assert.equal(new URL(back, 'http://127.0.0.1:4100/').origin, 'http://127.0.0.1:4100', JSON.stringify(url));
+  }
+  writeRestore(file, { project: '/code/app', url: '/threads/t1?x=1#y', storage: {} }, 1);
+  assert.equal(readRestore(file, 2)!.url, '/threads/t1?x=1#y');
+});
+
+test('a refused update list is told to the person even when nobody asked; a network failure is not', () => {
+  assert.equal(tellPerson(new UpdateRefused('unknown key'), false), true);
+  assert.equal(tellPerson(new Error('fetch failed'), false), false);
+  assert.equal(tellPerson(new Error('fetch failed'), true), true);
+});
+
+test('an unpacked Mac app may not hold a link that leaves it', { skip: process.platform === 'win32' }, async () => {
+  const app = path.join(scratch('outward'), 'acp.app');
+  fs.mkdirSync(path.join(app, 'Contents', 'Frameworks'), { recursive: true });
+  fs.symlinkSync('../Frameworks', path.join(app, 'Contents', 'inside'));
+  await bundleDigest(app);
+  fs.symlinkSync('/etc', path.join(app, 'Contents', 'outside'));
+  await assert.rejects(bundleDigest(app), UpdateRefused);
+  fs.rmSync(path.join(app, 'Contents', 'outside'));
+  fs.symlinkSync('../../..', path.join(app, 'Contents', 'up'));
+  await assert.rejects(bundleDigest(app), UpdateRefused);
 });
