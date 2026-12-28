@@ -223,10 +223,19 @@ refuses an unsigned app.
   queue as a project switch, so its project and page belong together. The
   next start restores them, and the file is removed only once the new page
   has taken it, so a start that fails can try again. A saved file older
-  than ten minutes is ignored. Session workers run
-  detached, so agents that are working carry on, except on Windows: the
-  NSIS installer ends every `acp.exe` of the user before it installs, and
-  the update dialog says so there.
+  than ten minutes is ignored.
+- **Agents first.** An update downloads at any time but installs only
+  while no agent works, on every system: the Windows installer ends every
+  `acp.exe` of the user, workers included, and on macOS and Linux a
+  worker would go on running from files the update replaces. Workers of
+  every project are read from the system's process list (the app's binary
+  with `--acp-session-worker`); a list that cannot be read counts as
+  busy. Just before installing, the app holds its server, so no turn or
+  queued message starts, then looks once more; the hold lasts until the
+  restart, and is let go if it must wait. While it waits, the dialog and
+  the menu say "installs when your agents finish". The person can stop
+  the named agents and install at once; the app never does that on its
+  own.
 - **When.** The app checks 20 seconds after it starts, then every six
   hours. It only asks: nothing downloads until the person chooses Install
   and Restart. The menu has Check for Updates…. A build with no key

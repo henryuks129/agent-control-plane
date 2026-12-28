@@ -11,6 +11,9 @@ export interface Manifest { version: string; key: string; notes?: string; files:
 /** Why an update was not taken; the app keeps running as it is. */
 export class UpdateRefused extends Error {}
 
+/** A list signed with a key this app does not know, or not signed as it says: this copy cannot take updates. */
+export class UntrustedList extends UpdateRefused {}
+
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const FILE_NAME = /^acp-[a-z0-9-]+\.(zip|exe|AppImage|deb|dmg)$/;
 
@@ -50,11 +53,11 @@ export function checkManifest(bytes: Buffer, signature: string, keys: Readonly<R
   try { parsed = JSON.parse(bytes.toString('utf8')) as Partial<Manifest>; } catch { throw new UpdateRefused('The update list is not readable'); }
   const raw = typeof parsed.key === 'string' && Object.hasOwn(keys, parsed.key) ? keys[parsed.key] : undefined;
   // After the signing key changes, a copy that never ran a release holding both keys ends here (docs/guides/updates.md).
-  if (!raw) throw new UpdateRefused(`The update list is signed with a key this app does not know (${String(parsed.key)}). To keep getting updates, download acp once from its releases page and install it over this copy.`);
+  if (!raw) throw new UntrustedList(`The update list is signed with a key this app does not know (${String(parsed.key)}). To keep getting updates, download acp once from its releases page and install it over this copy.`);
   const sig = Buffer.from(signature.trim(), 'base64');
   const signedBy = createPublicKey({ key: Buffer.concat([SPKI_ED25519, Buffer.from(raw, 'base64')]), format: 'der', type: 'spki' });
   // The signature covers the exact bytes, so nothing is trusted before this passes.
-  if (sig.length !== 64 || !verify(null, bytes, signedBy, sig)) throw new UpdateRefused('The update list’s signature is wrong');
+  if (sig.length !== 64 || !verify(null, bytes, signedBy, sig)) throw new UntrustedList('The update list’s signature is wrong');
   if (typeof parsed.version !== 'string' || !VERSION.test(parsed.version)) throw new UpdateRefused('The update list names no version');
   if (!newer(parsed.version, current)) throw new UpdateRefused(`${parsed.version} is not newer than ${current}`);
   const files = parsed.files;

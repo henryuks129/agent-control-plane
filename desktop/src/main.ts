@@ -26,6 +26,7 @@ import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
 import { fetchSmall, findUpdate, tellPerson, verifyInstaller, type Found } from './core/update/updater.js';
 import { download } from './core/update/download.js';
 import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
+import { busyWords, installGate, listWorkers, type Gate } from './core/update/agents.js';
 import { appBundle, bundleDigest, canWrite, expectStart, macRefusal, placeBesideApp, reportStart, stageMacUpdate, startMacSwap } from './core/update/mac.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
 
@@ -305,7 +306,7 @@ function buildMenu(recent: string[]) {
     if (action) options.click = () => void run(action, project);
     return options;
   };
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(process.platform, { appName: 'acp', dev: !app.isPackaged, recent, update: update?.manifest.version }).map(toElectron)));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(process.platform, { appName: 'acp', dev: !app.isPackaged, recent, update: update?.manifest.version, waiting }).map(toElectron)));
 }
 
 async function run(action: NonNullable<MenuItem['action']>, project?: string) {
@@ -315,6 +316,7 @@ async function run(action: NonNullable<MenuItem['action']>, project?: string) {
   if (action === 'open-docs') return shell.openExternal(`${REPO}#readme`);
   if (action === 'report-issue') return shell.openExternal(`${REPO}/issues/new/choose`);
   if (action === 'show-logs') return void shell.openPath(app.getPath('logs'));
+  if (action === 'check-updates' && waiting) { reask = true; return wakeWaiting?.(); }
   if (action === 'check-updates') return update ? offerUpdate(update) : checkForUpdates(true);
 }
 
@@ -361,9 +363,7 @@ async function offerUpdate(found: Found) {
   const options = {
     type: 'info' as const,
     message: `acp ${found.manifest.version} is available`,
-    // The Windows installer ends every acp.exe of this user, agent workers
-    // included (electron-builder's NSIS check for a running app), so it says so.
-    detail: `${found.manifest.notes ? `${found.manifest.notes}\n\n` : ''}You have ${app.getVersion()}. acp downloads it (${Math.ceil(found.file.size / 1_000_000)} MB), installs it and starts again on this project and page. ${process.platform === 'win32' ? 'Agents that are working are stopped by the installer; drafts are kept.' : 'Agents that are working carry on; drafts are kept.'}`,
+    detail: `${found.manifest.notes ? `${found.manifest.notes}\n\n` : ''}You have ${app.getVersion()}. acp downloads it (${Math.ceil(found.file.size / 1_000_000)} MB), installs it once no agent is working, and starts again on this project and page. Drafts are kept.`,
     buttons: ['Install and Restart', 'Later'],
     defaultId: 0,
     cancelId: 1,
@@ -371,6 +371,56 @@ async function offerUpdate(found: Found) {
   // On the window, so it shows with acp wherever acp is, not on its own.
   const { response } = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
   if (response === 0) await installUpdate(found);
+}
+
+let waiting = false;
+let reask = false;
+let wakeWaiting: (() => void) | undefined;
+const runText = async (file: string, args: string[]) => (await new Promise<string>((resolve, reject) => execFile(file, args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 20_000 }, (error, stdout) => (error ? reject(error) : resolve(stdout))))).toString();
+
+/** Calls this app's own server with its token, from the main process; an answer that is not 2xx throws. */
+async function serverCall<T>(route: string, body?: unknown): Promise<T> {
+  const current = server;
+  if (!current || current.gone) throw new Error('acp’s server is not running');
+  const response = await fetch(`${current.origin}${route}`, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${current.token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`acp’s server answered ${response.status}`);
+  return await response.json() as T;
+}
+
+/** Holds or lets go of the server's turns. With no server, no turn of the app's can start, so there is nothing to hold. */
+async function holdServer(on: boolean): Promise<void> {
+  if (!server) return;
+  const { held } = await serverCall<{ held: boolean }>('/api/desktop/hold', { on });
+  if (held !== on) throw new Error('acp’s server did not take the hold');
+}
+
+/** This project's thread names by id; empty when they cannot be read. */
+async function threadNames(): Promise<Map<string, string>> {
+  try { return new Map((await serverCall<{ threads: Array<{ id: string; name: string }> }>('/api/app/threads')).threads.map(thread => [thread.id, thread.name])); } catch { return new Map(); }
+}
+
+/**
+ * Says the update waits for the agents, and offers to stop them and install
+ * now, naming what would stop. Nothing is stopped unless the person says so.
+ */
+async function askWhileAgentsWork(version: string, gate: Gate) {
+  const show = (options: Electron.MessageBoxOptions) => (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+  if (gate.state !== 'busy') {
+    await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: 'acp cannot tell right now whether agents are working, so it waits and looks again every few seconds. The update is downloaded and ready.', buttons: ['OK'] });
+    return;
+  }
+  const names = await threadNames();
+  const words = busyWords(gate.workers, names);
+  const { response } = await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: `Working now: ${words}. The update is downloaded and ready; acp installs it and starts again as soon as they finish.`, buttons: ['Install When They Finish', 'Stop Them and Install Now'], defaultId: 0, cancelId: 0 });
+  if (response !== 1) return;
+  const sure = await show({ type: 'warning', message: `Stop ${words}?`, detail: 'Each agent stops where it is, as if you pressed Stop. What it has changed so far stays in its worktree. Then acp installs the update and starts again.', buttons: ['Stop and Install', 'Cancel'], defaultId: 1, cancelId: 1 });
+  if (sure.response !== 0) return;
+  for (const worker of gate.workers) {
+    // This project's agents stop through acp, which records it; others' workers are asked to end.
+    if (names.has(worker.sessionId)) await serverCall(`/api/app/threads/${encodeURIComponent(worker.sessionId)}/stop`, {}).catch(() => { try { process.kill(worker.pid); } catch { /* already ended */ } });
+    else try { process.kill(worker.pid); } catch { /* already ended */ }
+  }
+  logUpdate(`stopped ${gate.workers.length} agent(s) to install ${version}`);
 }
 
 /** Starts `file` once this process has gone, so the single-instance lock is free for it. */
@@ -422,34 +472,55 @@ async function installUpdate(found: Found) {
       await verifyInstaller(saved, found, UPDATE_KEYS, app.getVersion());
       if (placed && await bundleDigest(placed) !== unpacked) throw new Error('The unpacked update changed before it was installed; it was not installed.');
     };
-    // Saved before anything is installed: if it cannot be saved, nothing changes.
-    await saveRestore();
-    if (kind === 'deb') {
-      const plan = installPlan('deb', saved, { exe: process.execPath }, found.file.sha256);
-      await checkAgain();
-      // The system's own password prompt; the app waits for it and stays as it is if it is cancelled.
-      const code = await new Promise<number | null>(resolve => { const child = spawn(plan.file!, plan.args, { stdio: 'ignore' }); child.once('error', () => resolve(null)); child.once('exit', resolve); });
-      if (code !== 0) throw new Error(code === null ? 'This computer has no pkexec to ask for the password that installing a .deb needs.' : 'The .deb was not installed (the password prompt was closed, or dpkg failed).');
-      installed = true;
+    // Installed only while no agent works (docs/decisions/ADR-0010, Updates):
+    // the final check, the hold on the server and the install run as one
+    // step of the project-switch queue, so they see one server.
+    for (let asked = false; ;) {
+      const gate = await queued(async () => {
+        const gate = await installGate({ hold: holdServer, list: () => listWorkers(process.platform, process.execPath, runText) });
+        if (gate.state !== 'go') return gate;
+        try {
+          // Saved before anything is installed: if it cannot be saved, nothing changes.
+          await saveRestore();
+          await checkAgain();
+          if (kind === 'deb') {
+            const plan = installPlan('deb', saved, { exe: process.execPath }, found.file.sha256);
+            // The system's own password prompt; the app waits for it and stays as it is if it is cancelled.
+            const code = await new Promise<number | null>(resolve => { const child = spawn(plan.file!, plan.args, { stdio: 'ignore' }); child.once('error', () => resolve(null)); child.once('exit', resolve); });
+            if (code !== 0) throw new Error(code === null ? 'This computer has no pkexec to ask for the password that installing a .deb needs.' : 'The .deb was not installed (the password prompt was closed, or dpkg failed).');
+            installed = true;
+            await saveRestore().catch(() => undefined);
+          }
+          if (placed && appPath) await startMacSwap(work!, process.pid, appPath, placed, updateLog(), expectStart(app.getPath('userData'), version), path.basename(process.execPath));
+          else if (kind === 'nsis') { const plan = installPlan('nsis', saved, { exe: process.execPath }); await startDetached(plan.file!, plan.args); }
+          else if (kind === 'appimage') {
+            const plan = installPlan('appimage', saved, { exe: process.execPath, appImage });
+            placeAppImage(plan.replace!.from, plan.replace!.to, found.file.sha256);
+            installed = true;
+            await relaunchAfterQuit(plan.relaunch!);
+          } else if (kind === 'deb') await relaunchAfterQuit(process.execPath);
+          logUpdate(`installing ${version}; restarting`);
+          app.quit();
+        } catch (error) {
+          if (!installed) await holdServer(false).catch(() => undefined);
+          throw error;
+        }
+        return gate;
+      });
+      if (gate.state === 'go') return;
+      waiting = true;
+      buildMenu(readSettings().recent);
+      if (!asked || reask) {
+        asked = true;
+        reask = false;
+        await askWhileAgentsWork(version, gate);
+      }
+      await new Promise<void>(resolve => { const timer = setTimeout(resolve, 10_000); wakeWaiting = () => { clearTimeout(timer); resolve(); }; });
+      wakeWaiting = undefined;
     }
-    // Through the same queue as a project switch, so the snapshot and the
-    // quit see one project and its page, with no switch between them.
-    await queued(async () => {
-      await saveRestore().catch(error => { if (!installed) throw error; });
-      if (!installed) await checkAgain();
-      if (placed && appPath) await startMacSwap(work!, process.pid, appPath, placed, updateLog(), expectStart(app.getPath('userData'), version), path.basename(process.execPath));
-      else if (kind === 'nsis') { const plan = installPlan('nsis', saved, { exe: process.execPath }); await startDetached(plan.file!, plan.args); }
-      else if (kind === 'appimage') {
-        const plan = installPlan('appimage', saved, { exe: process.execPath, appImage });
-        placeAppImage(plan.replace!.from, plan.replace!.to, found.file.sha256);
-        installed = true;
-        await relaunchAfterQuit(plan.relaunch!);
-      } else if (kind === 'deb') await relaunchAfterQuit(process.execPath);
-      logUpdate(`installing ${version}; restarting`);
-      app.quit();
-    });
   } catch (error) {
     updating = false;
+    waiting = false;
     window?.setProgressBar(-1);
     if (!installed) finishRestore(restoreFile());
     if (work) fs.rmSync(work, { recursive: true, force: true });

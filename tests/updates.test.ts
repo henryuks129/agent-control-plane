@@ -9,13 +9,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { checkManifest, installerFor, newer, UpdateRefused } from '../desktop/src/core/update/manifest.js';
+import { checkManifest, installerFor, newer, UntrustedList, UpdateRefused } from '../desktop/src/core/update/manifest.js';
 import { download } from '../desktop/src/core/update/download.js';
 import { bundleDigest, expectStart, macStartPattern, macSwapScript, macRefusal, placeBesideApp, reportStart, stageMacUpdate } from '../desktop/src/core/update/mac.js';
 import { debInstallScript, installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from '../desktop/src/core/update/install.js';
 import { fetchSmall, tellPerson, verifyInstaller } from '../desktop/src/core/update/updater.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
 import { UPDATE_KEYS } from '../desktop/src/core/update/keys.js';
+import { busyWords, installGate, listWorkers, parseWorkers } from '../desktop/src/core/update/agents.js';
 
 const made: string[] = [];
 const scratch = (name: string) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), `acp-update-${name}-`)); made.push(dir); return dir; };
@@ -309,6 +310,8 @@ test('the menu offers to check for updates, and names the version once one is fo
   assert.deepEqual(mac.find(([, action]) => action === 'check-updates'), ['Check for Updates…', 'check-updates']);
   const found = labels(menuTemplate('win32', { appName: 'acp', dev: false, update: '0.3.2' }) as never);
   assert.deepEqual(found.find(([, action]) => action === 'check-updates'), ['Install Update 0.3.2…', 'check-updates']);
+  const waiting = labels(menuTemplate('linux', { appName: 'acp', dev: false, update: '0.3.2', waiting: true }) as never);
+  assert.deepEqual(waiting.find(([, action]) => action === 'check-updates'), ['Update 0.3.2 Installs When Your Agents Finish…', 'check-updates']);
 });
 
 test('the release job writes and signs the update list the app accepts, and never prints the key', () => {
@@ -443,6 +446,15 @@ test('the Mac update is unpacked and checked in a folder only this user can chan
   fs.rmSync(zip);
   execFileSync('ditto', ['-c', '-k', '--keepParent', bundle, zip]);
   const again = privateDir(path.join(dir, 'updates'));
+  // The release's zip holds acp.app whatever the installed copy is called.
+  plist('org.runacp.desktop', '0.3.2');
+  fs.rmSync(zip);
+  execFileSync('ditto', ['-c', '-k', '--keepParent', bundle, zip]);
+  const renamed = privateDir(path.join(dir, 'updates'));
+  assert.equal(await stageMacUpdate(zip, '/Applications/acp (1).app', '0.3.2', renamed), path.join(renamed, 'acp.app'));
+  plist('org.example.other', '0.3.2');
+  fs.rmSync(zip);
+  execFileSync('ditto', ['-c', '-k', '--keepParent', bundle, zip]);
   await assert.rejects(stageMacUpdate(zip, '/Applications/acp.app', '0.3.2', again), /not acp/);
   assert.equal(fs.existsSync(again), false, 'a refused update leaves nothing behind');
 });
@@ -488,7 +500,7 @@ test('an unpacked Mac app has one digest for its whole contents, so a change aft
   assert.notEqual(await bundleDigest(app), first, 'a link pointed elsewhere');
 });
 
-test('a .deb is copied where only root can write, checked there, and that copy is installed', { skip: spawnSync('sha256sum', ['--version']).status !== 0 }, () => {
+test('a .deb is copied where only root can write, checked there, and that copy is installed', { skip: process.platform === 'win32' || spawnSync('sha256sum', ['--version']).status !== 0 }, () => {
   const dir = scratch('deb');
   const deb = path.join(dir, 'acp-linux-x64.deb');
   fs.writeFileSync(deb, 'the package');
@@ -521,10 +533,27 @@ test('the restart record keeps the page on the app, however its path is written'
   assert.equal(readRestore(file, 2)!.url, '/threads/t1?x=1#y');
 });
 
-test('a refused update list is told to the person even when nobody asked; a network failure is not', () => {
-  assert.equal(tellPerson(new UpdateRefused('unknown key'), false), true);
+test('a list this app cannot trust is told to the person even when nobody asked; a server or network failure is not', async () => {
+  const key = testKey();
+  const bytes = manifest({ key: 'k-new' });
+  const unknown = (() => { try { checkManifest(bytes, key.signed(bytes), { k1: key.raw }, '0.3.1'); } catch (error) { return error; } })();
+  assert.ok(unknown instanceof UntrustedList);
+  assert.equal(tellPerson(unknown, false), true);
+  const badSig = (() => { try { checkManifest(manifest(), key.signed(Buffer.from('other')), { k1: key.raw }, '0.3.1'); } catch (error) { return error; } })();
+  assert.equal(tellPerson(badSig, false), true);
+  assert.equal(tellPerson(new UpdateRefused('0.3.2 has no installer for this computer'), false), false);
   assert.equal(tellPerson(new Error('fetch failed'), false), false);
   assert.equal(tellPerson(new Error('fetch failed'), true), true);
+  // A server error, or a release without the list, is not a refused list.
+  for (const status of [404, 503]) {
+    const server = http.createServer((_request, response) => { response.writeHead(status); response.end(); });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const error = await fetchSmall(`http://127.0.0.1:${(server.address() as { port: number }).port}/acp-update.json`).catch((caught: unknown) => caught);
+      assert.ok(error instanceof Error && !(error instanceof UpdateRefused), String(status));
+      assert.equal(tellPerson(error, false), false);
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  }
 });
 
 test('an unpacked Mac app may not hold a link that leaves it', { skip: process.platform === 'win32' }, async () => {
@@ -537,4 +566,54 @@ test('an unpacked Mac app may not hold a link that leaves it', { skip: process.p
   fs.rmSync(path.join(app, 'Contents', 'outside'));
   fs.symlinkSync('../../..', path.join(app, 'Contents', 'up'));
   await assert.rejects(bundleDigest(app), UpdateRefused);
+});
+
+test('agent workers are read from the process list, in every project, by the app’s own binary and flag', () => {
+  const exe = '/Applications/acp.app/Contents/MacOS/acp';
+  const listing = [
+    `  101 ${exe}`,
+    `  102 ${exe} --acp-session-worker s-abc1`,
+    `  103 /Applications/acp.app/Contents/Frameworks/acp Helper.app/Contents/MacOS/acp Helper --type=renderer`,
+    `  104 /usr/local/bin/node /x/acp --acp-session-worker s-other`,
+    `  105 ${exe} /opt/app --acp-session-worker s-def2`,
+    'garbage line',
+  ].join('\n');
+  assert.deepEqual(parseWorkers(listing, exe), [{ pid: 102, sessionId: 's-abc1' }, { pid: 105, sessionId: 's-def2' }]);
+  // Windows: the CIM listing gives the command line as the process was started.
+  const win = 'C:\\Users\\a\\AppData\\Local\\Programs\\acp\\acp.exe';
+  assert.deepEqual(parseWorkers(`7 "${win}" --acp-session-worker s-w1\r\n8 "${win}" --type=gpu-process\r\n`, win), [{ pid: 7, sessionId: 's-w1' }]);
+});
+
+test('when the process list cannot be read, nothing is assumed to be running', async () => {
+  assert.equal(await listWorkers('darwin', '/a/acp', async () => { throw new Error('ps failed'); }), null);
+  assert.deepEqual(await listWorkers('linux', '/opt/acp/acp', async () => '1 /opt/acp/acp --acp-session-worker s-x\n'), [{ pid: 1, sessionId: 's-x' }]);
+  const asked: string[][] = [];
+  await listWorkers('win32', 'C:\\acp\\acp.exe', async (file, args) => { asked.push([file, ...args]); return ''; });
+  assert.equal(asked[0][0], 'powershell.exe');
+  assert.match(asked[0].join(' '), /Win32_Process/);
+});
+
+test('an update installs only once the server is held and no agent works; otherwise it waits and lets go', async () => {
+  const calls: string[] = [];
+  const gate = (workers: Array<{ pid: number; sessionId: string }> | null) => installGate({
+    hold: async on => { calls.push(on ? 'hold' : 'release'); },
+    list: async () => { calls.push('list'); return workers; },
+  });
+  assert.deepEqual(await gate([]), { state: 'go' });
+  assert.deepEqual(calls, ['hold', 'list'], 'held first, so no turn starts after the check; still held for the restart');
+  calls.length = 0;
+  assert.deepEqual(await gate([{ pid: 1, sessionId: 's-a' }]), { state: 'busy', workers: [{ pid: 1, sessionId: 's-a' }] });
+  assert.deepEqual(calls, ['hold', 'list', 'release']);
+  calls.length = 0;
+  assert.deepEqual(await gate(null), { state: 'unknown' }, 'unreadable is not idle');
+  assert.deepEqual(calls, ['hold', 'list', 'release']);
+  // A hold that fails is not a hold: wait.
+  assert.deepEqual(await installGate({ hold: async () => { throw new Error('no server'); }, list: async () => [] }), { state: 'unknown' });
+});
+
+test('what will stop is named, with agents of other projects counted', () => {
+  const names = new Map([['s-a', 'fix-login'], ['s-b', 'add-tests']]);
+  assert.equal(busyWords([{ pid: 1, sessionId: 's-a' }], names), 'fix-login');
+  assert.equal(busyWords([{ pid: 1, sessionId: 's-a' }, { pid: 2, sessionId: 's-b' }, { pid: 3, sessionId: 's-z' }], names), 'fix-login, add-tests and 1 agent in another project');
+  assert.equal(busyWords([{ pid: 3, sessionId: 's-z' }, { pid: 4, sessionId: 's-y' }], names), '2 agents in other projects');
 });

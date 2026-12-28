@@ -20,6 +20,7 @@ import { localBase } from './open.js';
 
 import { realSessionDeps } from '../sessions/process.js';
 import { watchQueues } from '../sessions/queue.js';
+import { holdable } from './hold.js';
 import { computerStart, SERVER_BUSY_MS } from '../sessions/service.js';
 import { rpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport } from '../usage/service.js';
@@ -70,7 +71,9 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   const authorize = accessGate(token, {local:localNames.includes(host) && !publicAddress, codes:!publicAddress, openCommand});
   // For every way into the server, so none can start what was queued before it.
   let startedAt = 0;
-  const sessionDeps = (where: Parameters<typeof realSessionDeps>[0]) => ({ ...realSessionDeps(where), restartedAt: () => Math.max(computerStart(), startedAt) });
+  // Held by the desktop app while it installs an update (src/cli/hold.ts).
+  const hold = holdable();
+  const sessionDeps = (where: Parameters<typeof realSessionDeps>[0]) => hold.wrap({ ...realSessionDeps(where), restartedAt: () => Math.max(computerStart(), startedAt) });
   // Made on first use: most requests never touch sessions.
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
   const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,sessionDeps(where),{token,trusted:origins,authorized:authorize.authorized});}return sessions(request,response,url);};
@@ -100,6 +103,12 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
       if (await appApi(request, response, url)) return;
       if (url.pathname === '/api/usage' && request.method === 'GET') return json(response, 200, usageReport({dataDir: settings.dataDir}));
       if (url.pathname === '/api/usage/refresh' && request.method === 'POST') { await refreshUsage({dataDir: settings.dataDir, lockWaitMs:0}, {rpc:rpcSession, now:()=>new Date()}); return json(response,200,usageReport({dataDir:settings.dataDir})); }
+      if (url.pathname === '/api/desktop/hold' && request.method === 'POST') {
+        const body = await readJsonBody(request);
+        if (typeof body?.on !== 'boolean') return json(response, 400, { error: 'Send {"on": true} or {"on": false}' });
+        hold.set(body.on);
+        return json(response, 200, { held: hold.held() });
+      }
       if (url.pathname === '/healthz') return json(response, 200, { status: 'ok' });
       if (serveWeb(request, response, url)) return;
       return json(response, 404, { error: 'Not found' });
@@ -122,11 +131,18 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
     // Only once the port is ours: a second acp start that fails must not pause the first one's queues.
     startedAt = Date.now();
     const where = { root: process.cwd(), worktreeDir: settings.worktreeDir, dataDir: settings.dataDir, busyMs: SERVER_BUSY_MS };
-    const stopWatching = watchQueues(where, sessionDeps(where));
+    const stopWatching = watchQueues(where, sessionDeps(where), undefined, hold.held);
     // Stopped when the close is asked for, not when it ends: an open event stream
     // keeps the server up, and nothing queued may start while it shuts down.
     const close = server.close.bind(server);
     server.close = (done?: (error?: Error) => void) => { stopWatching(); return close(done); };
   });
   return server;
+}
+
+/** A small JSON body (the hold's), or null. */
+async function readJsonBody(request: http.IncomingMessage): Promise<{ on?: unknown } | null> {
+  let text = '';
+  for await (const chunk of request) { text += chunk; if (text.length > 1024) return null; }
+  try { return JSON.parse(text) as { on?: unknown }; } catch { return null; }
 }

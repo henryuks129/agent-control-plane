@@ -4,7 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { checkManifest, installerFor, UpdateRefused, type InstallKind, type Manifest, type UpdateFile } from './manifest.js';
+import { checkManifest, installerFor, UntrustedList, UpdateRefused, type InstallKind, type Manifest, type UpdateFile } from './manifest.js';
 
 /** The update for this install, and the signed list as it came, to check again just before installing. */
 export interface Found { manifest: Manifest; file: UpdateFile; url: string; signed: { bytes: Buffer; signature: string } }
@@ -43,7 +43,8 @@ export async function findUpdate(options: FindOptions): Promise<Found | null> {
 export async function fetchSmall(url: string, limit = 1024 * 1024): Promise<Buffer> {
   if (!url.startsWith('https://') && !url.startsWith('http://127.0.0.1:')) throw new UpdateRefused('Updates are checked over https only');
   const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw new UpdateRefused(`acp could not read ${url.split('/').pop()} (${response.status})`);
+  // A server error, or a release without the list, says nothing about trust: a plain error, only logged.
+  if (!response.ok) throw new Error(`acp could not read ${url.split('/').pop()} (${response.status})`);
   // Read as it arrives and stopped past the limit, so a huge file is never held whole.
   const parts: Buffer[] = [];
   let size = 0;
@@ -76,10 +77,11 @@ export async function verifyInstaller(file: string, found: Found, keys: Readonly
 
 /**
  * Whether a failed check is shown to the person. When they asked, always.
- * Otherwise only a refused list (an unknown key, a bad signature): a copy
- * that can no longer trust its updates must say so, or it would stay on its
- * version unseen. A network failure is only logged.
+ * Otherwise only a list this app cannot trust (an unknown key, a bad
+ * signature): a copy that can no longer trust its updates must say so, or
+ * it would stay on its version unseen. A network or server failure, or a
+ * release that lacks a file, is only logged.
  */
 export function tellPerson(error: unknown, asked: boolean): boolean {
-  return asked || error instanceof UpdateRefused;
+  return asked || error instanceof UntrustedList;
 }

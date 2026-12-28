@@ -18,9 +18,10 @@ export interface MenuItem {
 const separator: MenuItem = { type: 'separator' };
 
 /** `update` is the version found, once there is one to install. */
-export function menuTemplate(platform: NodeJS.Platform, { appName, dev, recent = [], update }: { appName: string; dev: boolean; recent?: string[]; update?: string }): MenuItem[] {
+export function menuTemplate(platform: NodeJS.Platform, { appName, dev, recent = [], update, waiting = false }: { appName: string; dev: boolean; recent?: string[]; update?: string; waiting?: boolean }): MenuItem[] {
   const mac = platform === 'darwin';
-  const updates: MenuItem = { label: update ? `Install Update ${update}…` : 'Check for Updates…', action: 'check-updates' };
+  // Waiting: downloaded and ready, it installs once no agent works; the item offers the choice again.
+  const updates: MenuItem = { label: update ? (waiting ? `Update ${update} Installs When Your Agents Finish…` : `Install Update ${update}…`) : 'Check for Updates…', action: 'check-updates' };
   const file: MenuItem = {
     label: 'File',
     submenu: [

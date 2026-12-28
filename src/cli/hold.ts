@@ -1,0 +1,20 @@
+// The desktop app's hold on its server while it installs an update: no
+// worker starts, so no turn begins between the app's last check that no
+// agent works and its restart. The app lets go if it waits instead.
+
+import type { SessionDeps } from '../sessions/service.js';
+
+export function holdable() {
+  let on = false;
+  return {
+    held: () => on,
+    set: (value: boolean) => { on = value; },
+    /** `deps` with a startWorker that refuses while held; every way a turn starts goes through it. */
+    wrap<T extends Pick<SessionDeps, 'startWorker'>>(deps: T): T {
+      return { ...deps, startWorker: (...args: Parameters<SessionDeps['startWorker']>) => {
+        if (on) throw new Error('acp is installing an update and starts again in a moment; send this again then');
+        return deps.startWorker(...args);
+      } };
+    },
+  };
+}

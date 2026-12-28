@@ -21,8 +21,9 @@ Choose a key id: lowercase letters, digits and dashes, such as `acp-2027`.
 
 ## Give the release job the private key
 
-Do this before the first release that should carry updates. The release
-job is to stop with a message if the secret or the variable is missing,
+Do this before the first release that should carry updates. Once it signs
+the list, the release job is to stop with a message if the secret or the
+variable is missing,
 so either add both first or decide to release without in-app updates.
 
 1. In GitHub, open the repository's Settings › Secrets and variables ›
@@ -90,11 +91,11 @@ notes should say so.
 
 ## What the release job must do
 
-This repository has no release job yet: the desktop workflow builds and
-tests the installers but publishes nothing. Until a release job is added,
-no release carries `acp-update.json`, and installed copies find no
-update. The job that publishes a release must, after it gathers the
-installers, run:
+The release job (`.github/workflows/release.yml`) makes a draft release
+with the installers and their checksums, but it does not sign an update
+list yet. Until that step is added, no release carries `acp-update.json`,
+and installed copies find no update. The step must, after the job gathers
+the installers, run:
 
 ```bash
 node desktop/scripts/update-manifest.mjs <folder> <version> "$ACP_UPDATE_KEY_ID"

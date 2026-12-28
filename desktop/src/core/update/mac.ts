@@ -34,8 +34,10 @@ export async function stageMacUpdate(zip: string, appPath: string, version: stri
   try {
     // ditto keeps the bundle's links, modes and extended attributes as the zip holds them.
     await run('ditto', ['-x', '-k', zip, dir]);
-    const staged = path.join(dir, path.basename(appPath));
-    if (!fs.existsSync(staged)) throw new UpdateRefused(`The update holds no ${path.basename(appPath)}`);
+    // The release's zip holds acp.app, whatever the installed copy is
+    // called; placeBesideApp gives it the installed name.
+    const staged = path.join(dir, 'acp.app');
+    if (!fs.existsSync(staged)) throw new UpdateRefused('The update holds no acp.app');
     const plist = path.join(staged, 'Contents', 'Info.plist');
     const read = async (key: string) => (await run('plutil', ['-extract', key, 'raw', '-o', '-', plist])).stdout.trim();
     if (await read('CFBundleIdentifier') !== 'org.runacp.desktop') throw new UpdateRefused('The update is not acp');

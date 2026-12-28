@@ -55,7 +55,8 @@ export async function download(url: string, dir: string, file: UpdateFile, optio
   const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
   try {
     const response = await connect(url, signal, options.signal);
-    if (!response.ok || !response.body) throw new UpdateRefused(`The download failed (${response.status})`);
+    // A server's answer, not the file's contents: a plain error.
+    if (!response.ok || !response.body) throw new Error(`The download failed (${response.status})`);
     for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
       done += chunk.length;
       // Stops as soon as there is more than the list says, rather than filling the disk.
@@ -73,7 +74,9 @@ export async function download(url: string, dir: string, file: UpdateFile, optio
     return final;
   } catch (error) {
     stop.abort();
-    out.destroy();
+    // The stream may not have opened its file yet; removed only once it has
+    // closed, or the file would appear after the removal.
+    if (!out.closed) await new Promise<void>(resolve => { out.once('close', () => resolve()); out.destroy(); });
     fs.rmSync(part, { force: true });
     throw error;
   }
