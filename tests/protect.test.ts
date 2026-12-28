@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { protectAcpFolders } from '../src/cli/protect.js';
+import { initProjectMemory } from '../src/memory/store.js';
+import { lockGitRepository } from '../src/skills/import.js';
+import { replaceFile } from '../src/skills/files.js';
 
 // Real repositories throughout: what matters is what Git itself does.
 
@@ -139,6 +142,52 @@ test('a line another process adds while a write is refused is kept', async t => 
   await protectAcpFolders(root, inside(root));
   const lines = excluded(root).split('\n');
   for (const line of ['/theirs/', '/.data/', '/worktrees/']) assert.equal(lines.filter(candidate => candidate === line).length, 1, line);
+});
+
+test('an edit saved while a write waits is never replaced: .gitignore and AGENTS.md', async t => {
+  const root = repo();
+  const gitignore = path.join(root, '.gitignore');
+  const agents = path.join(root, 'AGENTS.md');
+  fs.writeFileSync(gitignore, 'mine\n');
+  fs.writeFileSync(agents, '# Mine\n');
+  const edited = new Set<string>();
+  refuseRenames(t, to => {
+    if (![gitignore, agents].includes(to) || edited.has(to)) return undefined;
+    edited.add(to);
+    fs.appendFileSync(to, 'saved meanwhile\n');
+    return 'EPERM';
+  });
+  assert.throws(() => initProjectMemory(root), /EPERM/);
+  assert.equal(fs.readFileSync(gitignore, 'utf8'), 'mine\nsaved meanwhile\n');
+  assert.throws(() => replaceFile(agents, '# Mine\nfrom acp\n'), /EPERM/);
+  assert.equal(fs.readFileSync(agents, 'utf8'), '# Mine\nsaved meanwhile\n');
+  assert.deepEqual(leftovers(root), []);
+});
+
+for (const [what, before, act] of [
+  ['appears', null, (file: string) => fs.writeFileSync(file, 'theirs\n')],
+  ['is deleted', 'theirs\n', (file: string) => fs.rmSync(file)],
+] as const) {
+  test(`a file that ${what} while a write waits is left as it is`, t => {
+    const file = path.join(repo(), 'new.txt');
+    if (before) fs.writeFileSync(file, before);
+    let tries = 0;
+    refuseRenames(t, () => { if (++tries > 1) return undefined; act(file); return 'EBUSY'; });
+    assert.throws(() => replaceFile(file, 'acp\n'), /EBUSY/);
+    assert.equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null, before ? null : 'theirs\n');
+  });
+}
+
+test('without the repository lock, a refused write to the shared list is not tried again', async t => {
+  const root = repo();
+  const release = lockGitRepository(root)!;
+  try {
+    let tries = 0;
+    refuseRenames(t, to => path.basename(to) === 'exclude' && ++tries === 1 ? 'EPERM' : undefined);
+    // An import holds the lock and may add its own rule at any moment.
+    await assert.rejects(protectAcpFolders(root, inside(root)), /could not add its folders to Git's ignore list/);
+    assert.equal(tries, 1);
+  } finally { release(); }
 });
 
 test('a write that fails for another reason, such as a full disk, is not tried again', async t => {

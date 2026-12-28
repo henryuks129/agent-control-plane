@@ -184,7 +184,7 @@ export async function protectAcpFolders(root: string, folders: { dataDir: string
   if (lines.some(line => !present().includes(line))) {
     const release = await repositoryLock(root);
     try {
-      for (const line of lines) addIgnoreLine(file, line);
+      for (const line of lines) addIgnoreLine(file, line, release !== null);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(`acp could not add its folders to Git's ignore list, ${file} (${reason}). `
