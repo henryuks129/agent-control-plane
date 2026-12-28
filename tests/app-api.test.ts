@@ -1956,3 +1956,95 @@ test('an event batch already read is kept when closing the log fails', async (t)
   const read = createEventReader(file);
   assert.deepEqual((await read(0)).map(event => event.seq), [1]);
 });
+
+// ---- The secret scan against what risk review found on its first version ----
+
+const scanToken = `ghp_${'q'.repeat(36)}`;
+const scanOf = async (base: string, id: string) => (await get<Review>(base, `/api/app/threads/${id}/review`)).evidence.checks.find(check => check.name === 'Secret scan')!;
+const page = 'plain line of text\n'.repeat(600);
+
+test('a token in a file with a NUL byte is found, wherever the NUL is, and such a file is never approved with it', async () => {
+  for (const body of [`${page}key ${scanToken}\n\0\n`, `\0\nkey ${scanToken}\n`]) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'a.txt'), body), async (base, project, id) => {
+      const scan = await scanOf(base, id);
+      assert.equal(scan.state, 'failed', scan.detail);
+      assert.notEqual((await approve(base, id)).status, 200);
+      assert.equal(fs.existsSync(path.join(project.root, 'a.txt')), false, 'nothing reaches the project');
+    });
+  }
+});
+
+test('git replace cannot show the scan another file than the one the change holds', async () => {
+  await threadThatEdits(() => {}, cwd => {
+    fs.writeFileSync(path.join(cwd, 'a.txt'), `key ${scanToken}\n`);
+    fs.writeFileSync(path.join(cwd, 'clean.txt'), 'clean\n');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git('replace', git('hash-object', '-w', 'a.txt'), git('hash-object', '-w', 'clean.txt'));
+  }, async (base, _project, id) => {
+    assert.equal((await scanOf(base, id)).state, 'failed');
+    assert.notEqual((await approve(base, id)).status, 200);
+  });
+});
+
+test('renaming a file that already held a token adds nothing to scan', async () => {
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'old.txt'), `${page}key ${scanToken}\n`), cwd => fs.renameSync(path.join(cwd, 'old.txt'), path.join(cwd, 'new.txt')), async (base, _project, id) => {
+    const scan = await scanOf(base, id);
+    assert.equal(scan.state, 'passed', scan.detail);
+  });
+});
+
+test('a change to a file larger than 64 MB is still read and scanned', async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  fs.writeFileSync(path.join(project.root, 'big.txt'), `${'x'.repeat(1023)}\n`.repeat(66 * 1024));
+  project.git('add', '-A');
+  project.git('commit', '-qm', 'big');
+  const base = project.git('rev-parse', 'HEAD').trim();
+  fs.appendFileSync(path.join(project.root, 'big.txt'), `key ${scanToken}\n`);
+  const read = await readChanges(project.root, base, 'x');
+  assert.equal(read.changes.added, 1);
+  assert.match(read.scan.text, new RegExp(scanToken));
+});
+
+test('reading the contents of many changed files takes one Git process, not one each', { skip: process.platform === 'win32' }, async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(project.root, `f${i}.txt`), `one ${i}\n`);
+  project.git('add', '-A');
+  project.git('commit', '-qm', 'many');
+  const base = project.git('rev-parse', 'HEAD').trim();
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(project.root, `f${i}.txt`), `two ${i}\n`);
+  // A git in front of the real one that notes each cat-file it is asked for.
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-git-shim-'));
+  const log = path.join(shim, 'calls');
+  const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$1" in cat-file) echo "$*" >> ${JSON.stringify(log)};; esac\nexec ${JSON.stringify(real)} "$@"\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${shim}${path.delimiter}${before}`;
+  try {
+    const read = await readChanges(project.root, base, 'x');
+    assert.equal(read.changes.files.length, 60);
+  } finally {
+    process.env.PATH = before;
+  }
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+  fs.rmSync(shim, { recursive: true, force: true });
+  assert.deepEqual(calls, ['cat-file --batch'], 'one process reads every blob');
+});
+
+test('an edit of the same size made in the same second as the last index write is still in the review', async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  fs.writeFileSync(path.join(project.root, 'a.txt'), 'safe text here\n');
+  project.git('add', '-A');
+  project.git('commit', '-qm', 'a');
+  const base = project.git('rev-parse', 'HEAD').trim();
+  const index = fs.statSync(path.join(project.root, '.git', 'index'));
+  fs.writeFileSync(path.join(project.root, 'a.txt'), `${scanToken.slice(0, 14)}\n`);
+  // The same size, and the index's own time: Git must compare the contents.
+  fs.utimesSync(path.join(project.root, 'a.txt'), index.atime, index.mtime);
+  // The review reads later, as it does when a person opens it.
+  await new Promise(resolve => setTimeout(resolve, 1_100));
+  const read = await readChanges(project.root, base, 'x');
+  assert.deepEqual(read.changes.files.map(file => file.path), ['a.txt']);
+});

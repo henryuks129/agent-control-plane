@@ -122,8 +122,18 @@ export async function readChanges(worktree: string, base: string, branch: string
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-index-'));
   const copy = path.join(temp, 'index');
   try {
-    if (fs.existsSync(index)) fs.copyFileSync(index, copy);
-    const env = { GIT_INDEX_FILE: copy };
+    if (fs.existsSync(index)) {
+      fs.copyFileSync(index, copy);
+      // The copy keeps the index's own time. Git compares the contents of an
+      // entry written in the same second as its index; a copy with a newer
+      // time would make such an entry look unchanged, and a same-size edit
+      // would be missing from the review.
+      const { atime, mtime } = fs.statSync(index);
+      fs.utimesSync(copy, atime, mtime);
+    }
+    // GIT_NO_REPLACE_OBJECTS: a `git replace` the agent made must not show
+    // these reads another object than the one the change holds.
+    const env = { GIT_INDEX_FILE: copy, GIT_NO_REPLACE_OBJECTS: '1' };
     // One snapshot: `add -A` once (it follows .gitignore), then every read
     // below comes from that same index.
     await git(worktree, ['add', '-A', '--', '.', ':(exclude).acp/local/**'], env);
@@ -144,7 +154,7 @@ export async function readChanges(worktree: string, base: string, branch: string
     ]);
     const statusOf = parseNameStatus(names);
     const shape = parseRaw(raw);
-    const contents = await blobContents(worktree, [...shape.before, ...shape.result]);
+    const contents = await blobContents(worktree, [...shape.before, ...shape.result], env);
     const binaryAt = (file: string) => [...shape.before, ...shape.result].some(item => item.path === file && item.sha !== null && contents.get(item.sha)?.includes(0));
     let counted = parseNumstat(numstat);
     let fullDiff = readable;
@@ -186,7 +196,7 @@ export async function readChanges(worktree: string, base: string, branch: string
       patch,
       fullDiff,
       ...shape,
-      scan: addedText(shape, contents),
+      scan: addedText(shape, contents, new Map([...statusOf].filter(([, entry]) => entry.from).map(([to, entry]) => [to, entry.from!]))),
       ignored: utf8Paths(ignoredList).split('\0').filter(Boolean),
     };
   } finally {
@@ -210,32 +220,77 @@ function countLines(text: string): { added: number; removed: number } {
 }
 
 /** The contents of these blobs, read as Git stores them, whatever attributes or diff settings say. */
-async function blobContents(worktree: string, items: Expected[]): Promise<Map<string, Buffer>> {
+async function blobContents(worktree: string, items: Expected[], env: NodeJS.ProcessEnv): Promise<Map<string, Buffer>> {
+  const shas = [...new Set(items.filter(item => item.sha !== null && item.mode !== '160000').map(item => item.sha!))];
   const out = new Map<string, Buffer>();
-  for (const item of items) {
-    if (item.sha === null || item.mode === '160000' || out.has(item.sha)) continue;
-    out.set(item.sha, await gitBytes(worktree, ['cat-file', 'blob', item.sha]));
+  if (!shas.length) return out;
+  // One `cat-file --batch` for all of them, read as it streams: no process
+  // per blob, and no output limit, so a file of any size is read.
+  const child = spawn('git', ['cat-file', '--batch'], { cwd: worktree, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const stderr: Buffer[] = [];
+  child.stderr.on('data', chunk => stderr.push(chunk));
+  const done = new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => (code === 0 ? resolve() : reject(new Error(`git cat-file failed: ${Buffer.concat(stderr).toString('utf8').trim() || `exit ${code}`}`))));
+  });
+  child.stdin.on('error', () => undefined);
+  child.stdin.end(`${shas.join('\n')}\n`);
+  let pending: Buffer = Buffer.alloc(0);
+  let want: { sha: string; size: number } | null = null;
+  const parts: Buffer[] = [];
+  let have = 0;
+  for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    for (;;) {
+      if (!want) {
+        const end = pending.indexOf(0x0a);
+        if (end === -1) break;
+        const [sha, type, size] = pending.subarray(0, end).toString('utf8').split(' ');
+        pending = pending.subarray(end + 1);
+        if (type !== 'blob') throw new Error(`git cat-file: ${sha} is ${type ?? 'missing'}`);
+        want = { sha, size: Number(size) };
+      }
+      // The blob, then one newline.
+      const take = Math.min(want.size - have, pending.length);
+      if (take > 0) { parts.push(pending.subarray(0, take)); have += take; pending = pending.subarray(take); }
+      if (have < want.size || pending.length < 1) break;
+      pending = pending.subarray(1);
+      out.set(want.sha, Buffer.concat(parts));
+      parts.length = 0; have = 0; want = null;
+    }
   }
+  await done;
+  if (out.size !== shas.length) throw new Error('git cat-file did not return every changed file');
   return out;
+}
+
+/** Text as it is stored. UTF-16 with a byte order mark is decoded; other bytes are read one to one, so an ASCII token shows. */
+function storedText(bytes: Buffer): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) { const swapped = Buffer.from(bytes.subarray(2)); swapped.swap16(); return swapped.toString('utf16le'); }
+  return bytes.includes(0) ? bytes.toString('latin1') : bytes.toString('utf8');
 }
 
 /**
  * The lines each changed file gains, from its real contents before and
- * after. A file with a NUL byte is binary: it is listed as not checked,
- * never read as clean.
+ * after. A rename is compared with its old path's contents. A file with a
+ * NUL byte is scanned as its bytes, so a token in it is still found; since
+ * not every encoding can be read that way, it is also listed as not
+ * checked, never as clean.
  */
-function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>): { text: string; notChecked: string[] } {
+function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>, renamedFrom: Map<string, string>): { text: string; notChecked: string[] } {
   const added: string[] = [];
   const notChecked: string[] = [];
   for (const item of shape.result) {
     if (item.sha === null || item.mode === '160000') continue;
     const after = contents.get(item.sha)!;
-    if (after.includes(0)) { notChecked.push(item.path); continue; }
-    const was = shape.before.find(entry => entry.path === item.path);
+    if (after.includes(0)) notChecked.push(item.path);
+    const from = renamedFrom.get(item.path) ?? item.path;
+    const was = shape.before.find(entry => entry.path === from);
     const old = was?.sha ? contents.get(was.sha) : undefined;
     const seen = new Map<string, number>();
-    if (old && !old.includes(0)) for (const line of old.toString('utf8').split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);
-    for (const line of after.toString('utf8').split('\n')) {
+    if (old) for (const line of storedText(old).split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);
+    for (const line of storedText(after).split('\n')) {
       const count = seen.get(line) ?? 0;
       if (count) seen.set(line, count - 1); else added.push(line);
     }
