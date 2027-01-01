@@ -407,18 +407,30 @@ async function gone(pid: number, deps: SessionDeps): Promise<boolean> {
 /** The session after a stop, with the turn the stop was for and how that turn ended. */
 export type StoppedSession = Session & { stop: { turn: number; outcome?: Turn['outcome'] } };
 
-export async function stopSession(where: Where, ref: string, deps: SessionDeps): Promise<StoppedSession> {
+/** `turn`, when given, is the turn the caller meant: a different running turn is refused, not stopped. */
+export async function stopSession(where: Where, ref: string, deps: SessionDeps, options: { turn?: number } = {}): Promise<StoppedSession> {
   const project = await projectOf(where.root);
   const session = withStore(where, store => {
     reconcile(store, deps);
     const { id } = find(store, project, ref);
+    // A different turn running now was not seen by the caller: refused before
+    // anything changes, the queue included.
+    const current = store.get(id)!;
+    if (options.turn !== undefined && current.status === 'working' && options.turn !== current.turns) {
+      throw new Error(`${current.name} is now working on turn ${current.turns}, not turn ${options.turn}, so nothing was stopped. Look at the thread again and stop it if you still want to.`);
+    }
     // The queue is held first: a message about to start is either held here
     // or already the open turn, which is then the one stopped.
     const waiting = store.queue.next(id) !== undefined;
     // With nothing to stop, a queue that is paused already keeps its reason:
-    // it can be the only thing that says a message may have run before.
-    if (waiting || store.get(id)!.status === 'working') store.queue.pause(id, 'stopped');
+    // it can be the only thing that says a message may have run before. So
+    // does one whose stop is not confirmed yet: the turn's end records that.
+    if (waiting || current.status === 'working') store.queue.pause(id, 'stopped', null, { keep: true });
     const found = store.get(id)!;
+    // Another acp may have started a turn between the two reads: still only the turn named.
+    if (options.turn !== undefined && found.status === 'working' && options.turn !== found.turns) {
+      throw new Error(`${found.name} is now working on turn ${found.turns}, not turn ${options.turn}, so nothing was stopped. Its queue is held; resume it when you are ready.`);
+    }
     if (found.status !== 'working') {
       if (waiting) return found;
       throw new Error(`${found.name} is not working (${found.status}), so there is nothing to stop.`);

@@ -1,4 +1,6 @@
-// The Fan direction from the app design (design-library/candidates/app-v3/logos.js), drawn once
-// here as SVG markup. A candidate identity, not an approved mark.
-export const MARK = "<g fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\"><path d=\"M7.5 12C12 12 12.5 5.5 17 5.5M7.5 12H17M7.5 12C12 12 12.5 18.5 17 18.5\"/></g><g fill=\"currentColor\"><circle cx=\"5\" cy=\"12\" r=\"3.1\"/><circle cx=\"19.2\" cy=\"5.5\" r=\"2.3\"/><circle cx=\"19.2\" cy=\"12\" r=\"2.3\"/><circle cx=\"19.2\" cy=\"18.5\" r=\"2.3\"/></g>";
-export const WORD = {"w":57.88502301737349,"body":"<g fill=\"none\" stroke=\"currentColor\" stroke-width=\"3.1\" stroke-linecap=\"round\"><circle cx=\"9\" cy=\"21\" r=\"7.45\"/><path d=\"M16.45 13.55V28.45\"/><path d=\"M35.16 15.46A7.45 7.45 0 1 0 35.16 26.54\"/><path d=\"M41.44 13.55V35.95\"/><circle cx=\"48.89\" cy=\"21\" r=\"7.45\"/></g>"};
+// The chosen identity, drawn once here as SVG markup. MARK is "Message", the
+// letter a as a chat bubble, on a 48-unit grid shown in a 24-unit box. WORD
+// is "Linked name", where each letter holds on to the next; its letters sit
+// centred in the 30-unit box the lockup gives it, level with the mark.
+export const MARK = "<path transform=\"translate(.5 0) scale(0.5)\" fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M23 5a19 19 0 1 0 0 38h16a3 3 0 0 0 3-3V24A19 19 0 0 0 23 5Zm0 11.5a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15Z\"/>";
+export const WORD = {"w": 53.214, "body": "<g transform=\"translate(-0.643 13.429) scale(0.6429)\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"7\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"><circle cx=\"15\" cy=\"18\" r=\"10.5\"/><path d=\"M25.5 6v23.5M50.8 11.4a10.5 10.5 0 1 0 0 13.2M58.5 6.5V42\"/><circle cx=\"69\" cy=\"18\" r=\"10.5\"/></g>"};
