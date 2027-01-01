@@ -11,8 +11,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { lockGitRepository, LockBusy } from '../skills/import.js';
-import { addIgnoreLine } from '../skills/files.js';
+import { lockGitRepository, LockBusy } from '../import/import.js';
+import { addIgnoreLine } from '../import/files.js';
 
 const exec = promisify(execFile);
 

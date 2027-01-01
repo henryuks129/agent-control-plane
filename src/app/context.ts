@@ -14,10 +14,10 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { addIgnoreLine } from '../skills/files.js';
-import { lockGitRepository, LockBusy } from '../skills/import.js';
+import { addIgnoreLine } from '../import/files.js';
+import { lockGitRepository, LockBusy } from '../import/import.js';
 import { attachSkills, availableSkills, CHOSEN_SCOPE, SkillNotAttached, skillFoldersOf, type DesignSkill } from '../design/skills.js';
-import { loadAllMcp } from '../skills/import.js';
+import { loadAllMcp } from '../import/import.js';
 import type { Attachment, AttachmentUpload, MessageContext, TurnContext } from './contracts.js';
 
 const exec = promisify(execFile);

@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { replaceFile } from '../skills/files.js';
+import { replaceFile } from '../import/files.js';
 import { isLink, loadProjectMemory, readMemoryFile, type ProjectMemory } from './store.js';
 
 // 'refused': there was something to write, but the file is a link, could not

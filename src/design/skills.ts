@@ -10,8 +10,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkSkill, writeSkillFile, type SkillFile } from '../skills/import.js';
-import { approvedLink, hasRegularManifest, skillFileFilter, replaceFile } from '../skills/files.js';
+import { checkSkill, writeSkillFile, type SkillFile } from '../import/import.js';
+import { approvedLink, hasRegularManifest, skillFileFilter, replaceFile } from '../import/files.js';
 
 
 export interface DesignSkill {

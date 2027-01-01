@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { detectDesignTask } from '../src/design/detect.js';
 import { attachSkills, availableSkills, catalogDir, loadCatalog, loadDesignSetting, loadProjectSkills, selectSkills, skillsNote, treeDigest, type DesignSkill } from '../src/design/skills.js';
 import { checkDesign, checkFiles } from '../src/design/check.js';
-import { readLinkedSkill, readWithin } from '../src/skills/import.js';
+import { readLinkedSkill, readWithin } from '../src/import/import.js';
 import { runDesignCommand } from '../src/design/cli.js';
 
 // ---- Is this a design task? ----

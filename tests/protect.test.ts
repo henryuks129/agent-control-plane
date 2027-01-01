@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { protectAcpFolders } from '../src/cli/protect.js';
 import { initProjectMemory } from '../src/memory/store.js';
-import { replaceFile } from '../src/skills/files.js';
+import { replaceFile } from '../src/import/files.js';
 
 // Real repositories throughout: what matters is what Git itself does.
 

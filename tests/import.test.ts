@@ -5,13 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { parseToml } from '../src/skills/toml.js';
-import { cleanServer } from '../src/skills/mcp.js';
-import { parseJsonc, scanAgents } from '../src/skills/scan.js';
-import { importItems, loadAllMcp, loadMcp, planImport } from '../src/skills/import.js';
-import { disableHook, enableHook, loadPluginRecord } from '../src/skills/plugins.js';
-import { runImportCommand } from '../src/skills/cli.js';
-import { slashEntries } from '../src/skills/menu.js';
+import { parseToml } from '../src/import/toml.js';
+import { cleanServer } from '../src/import/mcp.js';
+import { parseJsonc, scanAgents } from '../src/import/scan.js';
+import { importItems, loadAllMcp, loadMcp, planImport } from '../src/import/import.js';
+import { disableHook, enableHook, loadPluginRecord } from '../src/import/plugins.js';
+import { runImportCommand } from '../src/import/cli.js';
+import { slashEntries } from '../src/import/menu.js';
 import { attachSkills, loadProjectSkills } from '../src/design/skills.js';
 import { placeContext, saveAttachment } from '../src/app/context.js';
 import { resolveCommand } from '../src/cli/command.js';
@@ -935,7 +935,7 @@ test('skipping a skill in one linked worktree keeps another worktree copy ignore
 
 test('two imports started at once never take over a dead lock', async()=>{
  const {home,root}=fixture();const lock=path.join(root,'.acp/.import.lock');write(lock,'999999999\n');const ino=fs.statSync(lock).ino;
- const module=new URL('../src/skills/import.js',import.meta.url).href,scan=new URL('../src/skills/scan.js',import.meta.url).href;
+ const module=new URL('../src/import/import.js',import.meta.url).href,scan=new URL('../src/import/scan.js',import.meta.url).href;
  const script=`const {importItems}=await import(${JSON.stringify(module)});const {scanAgents}=await import(${JSON.stringify(scan)});`+
   `const r=importItems(scanAgents({home:${JSON.stringify(home)},root:${JSON.stringify(root)}}),['claude:command:standup'],{root:${JSON.stringify(root)},mode:'copy'});process.stdout.write(JSON.stringify(r));`;
  const run=()=>new Promise<{imported:string[];refused:string[]}>((resolve,reject)=>{const child=spawn(process.execPath,['--input-type=module','-e',script]);let out='';child.stdout.on('data',d=>out+=d);child.on('error',reject);child.on('close',()=>{try{resolve(JSON.parse(out))}catch(error){reject(error)}})});
