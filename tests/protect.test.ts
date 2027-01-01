@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { protectAcpFolders } from '../src/cli/protect.js';
+import { initProjectMemory } from '../src/memory/store.js';
+import { replaceFile } from '../src/skills/files.js';
 
 // Real repositories throughout: what matters is what Git itself does.
 
@@ -64,13 +66,150 @@ test('lines already in the exclude file are kept, and no line is added twice', a
 test('two acp processes starting at once both leave their folders excluded', async () => {
   const root = repo();
   const module = new URL('../src/cli/protect.js', import.meta.url).href;
-  const start = (data: string) => new Promise<number | null>(resolve => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { protectAcpFolders } from ${JSON.stringify(module)}; await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`], { stdio: 'ignore' });
-    child.on('close', resolve);
+  const start = (data: string) => new Promise<string>(resolve => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { protectAcpFolders } from ${JSON.stringify(module)}; await protectAcpFolders(${JSON.stringify(root)}, { dataDir: ${JSON.stringify(path.join(root, data))}, worktreeDir: ${JSON.stringify(path.join(root, 'worktrees'))} });`], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let said = '';
+    child.stderr.setEncoding('utf8').on('data', text => { said += text; });
+    // What it said, not only that it failed: this has failed on Windows alone, where no one was watching.
+    child.on('close', code => resolve(code === 0 ? 'started' : `exit ${code}: ${said}`));
   });
-  assert.deepEqual(await Promise.all([start('one'), start('two')]), [0, 0]);
+  assert.deepEqual(await Promise.all([start('one'), start('two')]), ['started', 'started']);
   const lines = fs.readFileSync(exclude(root), 'utf8').split('\n');
   for (const line of ['/one/', '/two/', '/worktrees/']) assert.equal(lines.filter(candidate => candidate === line).length, 1, line);
+});
+
+/**
+ * Windows refuses to rename over a file another program has open. Forced here,
+ * so every system tests it: `refuse` says which error a rename gets, if any.
+ */
+function refuseRenames(t: { mock: { method: Function } }, refuse: (to: string) => string | undefined) {
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    const code = refuse(String(to));
+    if (code) throw Object.assign(new Error(`${code}: refused, rename`), { code });
+    rename(from, to);
+  });
+}
+
+const leftovers = (root: string) => (fs.readdirSync(root, { recursive: true }) as string[]).filter(name => name.endsWith('.tmp'));
+const inside = (root: string) => ({ dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') });
+/** As acp names it: Windows runners give the temporary folder a short name too, which `native` spells out. */
+const ownList = (root: string) => path.join(fs.realpathSync.native(root), 'worktrees', '.gitignore');
+
+for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+  test(`acp's own ignore list, refused for a moment, is written once it is free (${code})`, async t => {
+    const root = repo();
+    let tries = 0;
+    refuseRenames(t, to => to === ownList(root) && ++tries <= 2 ? code : undefined);
+    await protectAcpFolders(root, inside(root));
+    assert.equal(tries, 3);
+    assert.equal(fs.readFileSync(ownList(root), 'utf8'), '*\n');
+    assert.deepEqual(leftovers(root), []);
+  });
+}
+
+test('a refused write is fine when the other process wrote the same list', async t => {
+  const root = repo();
+  let tries = 0;
+  refuseRenames(t, to => {
+    if (to !== ownList(root)) return undefined;
+    tries++;
+    fs.writeFileSync(to, '*\n');
+    return 'EPERM';
+  });
+  await protectAcpFolders(root, inside(root));
+  assert.equal(tries, 1);
+  assert.equal(fs.readFileSync(ownList(root), 'utf8'), '*\n');
+  assert.deepEqual(leftovers(root), []);
+});
+
+test('an own list that stays refused stops acp soon, with the way out and no temporary file', async t => {
+  const root = repo();
+  refuseRenames(t, to => to === ownList(root) ? 'EPERM' : undefined);
+  const started = Date.now();
+  await assert.rejects(protectAcpFolders(root, inside(root)), /acp could not add .*\.gitignore[\s\S]*Make that folder writable/);
+  assert.ok(Date.now() - started < 5000, `it took ${Date.now() - started} ms`);
+  assert.deepEqual(leftovers(root), []);
+});
+
+for (const [when, before] of [['already there', 'mine\n'], ['saved while acp waits', null]] as const) {
+  test(`someone's own lines in that list, ${when}, are never put at risk by a second try`, async t => {
+    const root = repo();
+    fs.mkdirSync(path.join(root, 'worktrees'));
+    if (before) fs.writeFileSync(ownList(root), before);
+    // Listed by an earlier start, so acp takes the folder as its own.
+    fs.appendFileSync(exclude(root), '/worktrees/\n');
+    let tries = 0;
+    refuseRenames(t, to => {
+      if (to !== ownList(root) || ++tries > 1) return undefined;
+      if (!before) fs.writeFileSync(to, 'mine\n');
+      return 'EPERM';
+    });
+    await assert.rejects(protectAcpFolders(root, inside(root)), /acp could not add/);
+    assert.equal(tries, 1);
+    assert.equal(fs.readFileSync(ownList(root), 'utf8'), 'mine\n');
+  });
+}
+
+test('that list is not written again before acp has seen whose lines it holds', async t => {
+  const root = repo();
+  let tries = 0;
+  let unreadable = false;
+  refuseRenames(t, to => {
+    if (to !== ownList(root) || ++tries > 1) return undefined;
+    fs.writeFileSync(to, 'mine\n');
+    unreadable = true;
+    return 'EPERM';
+  });
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    if (unreadable && args[0] === ownList(root)) { unreadable = false; throw Object.assign(new Error('EBUSY: refused, open'), { code: 'EBUSY' }); }
+    return read(...args);
+  });
+  await assert.rejects(protectAcpFolders(root, inside(root)), /acp could not add/);
+  assert.equal(tries, 1);
+  assert.equal(read(ownList(root), 'utf8'), 'mine\n');
+});
+
+test("a refused write to Git's shared list is not tried again, and the list keeps its lines", async t => {
+  const root = repo();
+  let tries = 0;
+  refuseRenames(t, to => {
+    if (to !== exclude(root) || ++tries > 1) return undefined;
+    fs.appendFileSync(to, '/theirs/\n');
+    return 'EPERM';
+  });
+  await assert.rejects(protectAcpFolders(root, inside(root)), /could not add its folders to Git's ignore list/);
+  assert.equal(tries, 1);
+  assert.ok(excluded(root).split('\n').includes('/theirs/'));
+});
+
+test("a refused write to a person's file is not tried again: .gitignore and AGENTS.md", t => {
+  const root = repo();
+  const gitignore = path.join(root, '.gitignore');
+  const agents = path.join(root, 'AGENTS.md');
+  fs.writeFileSync(gitignore, 'mine\n');
+  fs.writeFileSync(agents, '# Mine\n');
+  const tries = new Map<string, number>();
+  refuseRenames(t, to => {
+    if (![gitignore, agents].includes(to)) return undefined;
+    tries.set(to, (tries.get(to) ?? 0) + 1);
+    return tries.get(to) === 1 ? 'EPERM' : undefined;
+  });
+  assert.throws(() => initProjectMemory(root), /EPERM/);
+  assert.throws(() => replaceFile(agents, '# Mine\nfrom acp\n'), /EPERM/);
+  assert.deepEqual([...tries.values()], [1, 1]);
+  assert.equal(fs.readFileSync(gitignore, 'utf8'), 'mine\n');
+  assert.equal(fs.readFileSync(agents, 'utf8'), '# Mine\n');
+  assert.deepEqual(leftovers(root), []);
+});
+
+test('an own list that fails for another reason, such as a full disk, is not tried again', async t => {
+  const root = repo();
+  let tries = 0;
+  refuseRenames(t, to => { if (to !== ownList(root)) return undefined; tries++; return 'ENOSPC'; });
+  await assert.rejects(protectAcpFolders(root, inside(root)), /ENOSPC/);
+  assert.equal(tries, 1);
 });
 
 test('a project opened from a linked worktree is protected in that worktree', async () => {

@@ -7,14 +7,15 @@
 // address's fragment, which browsers send to no server and no Referer.
 import { execFile } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { proofOf } from '../app/access.js';
+import { placeOf, proofOf } from '../app/access.js';
 
 export type Launch = (file: string) => Promise<void>;
 
-export async function openAcp(base: string, token: string, deps: {say: (line: string) => void; launch?: Launch; linger?: number}): Promise<number> {
+export async function openAcp(base: string, token: string, deps: {say: (line: string) => void; launch?: Launch; linger?: number; lookup?: (host: string) => Promise<{address: string; family: number}>}): Promise<number> {
   // The secret is never sent. Another account can listen on this port while
   // acp is not running; it would then learn nothing, and get no proof back.
   const target = new URL(base);
@@ -24,7 +25,21 @@ export async function openAcp(base: string, token: string, deps: {say: (line: st
     return 1;
   }
   const port = target.port || (target.protocol === 'https:' ? '443' : '80');
-  // Never follow a redirect: the answer must come from the port asked, and a redirect is "not your ACP".
+  // The proof names the address asked, so "localhost" is resolved here once
+  // and that address is used throughout: the answer must come from it.
+  if (target.hostname === 'localhost') {
+    const {address, family} = await (deps.lookup ?? lookup)('localhost').catch(() => ({address:'127.0.0.1', family:4}));
+    // The browser gate takes only these two (src/app/access.ts): a code sent
+    // anywhere else would be refused after both proofs passed.
+    if (address !== '127.0.0.1' && address !== '::1') {
+      deps.say(`localhost is ${address} here, where browsers cannot open the workspace. Set ACP_UI_HOST to 127.0.0.1, start acp again, then run \`acp open\`.`);
+      return 1;
+    }
+    target.hostname = family === 6 ? `[${address}]` : address;
+    base = target.origin;
+  }
+  const place = placeOf(target.hostname, port);
+  // Never follow a redirect: the answer must come from the address and port asked, and a redirect is "not your ACP".
   const post = (route: string, headers: Record<string,string>) => fetch(`${base}${route}`, {method:'POST', redirect:'manual', headers:{'content-type':'application/json', ...headers}, body:'{}', signal:AbortSignal.timeout(5000)});
   const mine = randomBytes(24).toString('base64url');
   let challenge: Response;
@@ -35,13 +50,13 @@ export async function openAcp(base: string, token: string, deps: {say: (line: st
   }
   if (challenge.status === 404) { deps.say(`acp at ${base} serves a public address, so it does not open browsers with a code.`); return 1; }
   const offered = challenge.ok ? await challenge.json().catch(() => ({})) as {nonce?: unknown; proof?: unknown} : {};
-  const expected = Buffer.from(proofOf(token, 'server', port, mine));
+  const expected = Buffer.from(proofOf(token, 'server', place, mine));
   const given = Buffer.from(typeof offered.proof === 'string' ? offered.proof : '');
   if (typeof offered.nonce !== 'string' || given.length !== expected.length || !timingSafeEqual(given, expected)) {
     deps.say(`What answers at ${base} is not your ACP (it may be another one, with its own data folder, or another program). Nothing was sent to it and no browser was opened.`);
     return 1;
   }
-  const response = await post('/api/access/code', {'x-acp-nonce':offered.nonce, 'x-acp-proof':proofOf(token, 'client', port, offered.nonce)}).catch(() => undefined);
+  const response = await post('/api/access/code', {'x-acp-nonce':offered.nonce, 'x-acp-proof':proofOf(token, 'client', place, offered.nonce)}).catch(() => undefined);
   if (!response?.ok) { deps.say(`acp at ${base} did not give a code${response ? ` (it answered ${response.status})` : ''}. Run \`acp open\` again.`); return 1; }
   const {code, expiresIn} = await response.json() as {code: string; expiresIn: number};
   const address = `${base}/#acp-code=${code}`;
