@@ -58,7 +58,7 @@ first.
 | Agent | First turn | Follow-up | Where the agent session ID comes from |
 |---|---|---|---|
 | Claude Code | `claude -p --session-id <uuid>` | `claude -p --resume <uuid>` | ACP chooses the UUID before the first turn |
-| Codex | `codex exec --json ... -` | `codex exec resume --json -c sandbox_mode="..." <id> -` | The first JSON event, `{"type":"thread.started","thread_id":...}` |
+| Codex | `codex exec --json ... -` | `codex exec resume --json -c sandbox_mode='...' <id> -` | The first JSON event, `{"type":"thread.started","thread_id":...}` |
 | OpenCode | `opencode run --format json ...` | `opencode run --format json --session <id> ...` | The `sessionID` field on every JSON event |
 
 The request is still sent on standard input, never as an argument (the

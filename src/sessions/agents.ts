@@ -53,9 +53,10 @@ export function sessionTurnArgs(agent: AgentId, turn: TurnArgs): string[] {
     if (turn.firstTurn) return [base[0], '--json', ...extra, ...base.slice(1)];
     // `codex exec resume` takes no --sandbox and no -C. The sandbox is set
     // through the matching configuration key, and the turn is started inside
-    // the worktree, which then is the folder Codex may write in.
+    // the worktree, which then is the folder Codex may write in. Single quotes:
+    // a double quote cannot be passed to codex.cmd on Windows.
     const sandbox = turn.mode === 'edit' ? 'workspace-write' : 'read-only';
-    return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...extra, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
+    return ['exec', 'resume', '--json', '-c', `sandbox_mode='${sandbox}'`, ...extra, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
   }
   // OpenCode
   return [...base, ...extra, '--print-logs', '--log-level', 'ERROR', '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];

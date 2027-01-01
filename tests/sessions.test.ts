@@ -132,7 +132,7 @@ test('Codex and OpenCode name their own sessions, so ACP reads the ID from their
   // `codex exec resume` takes neither --sandbox nor -C: the sandbox is set
   // through configuration and the worktree is the folder it starts in.
   const next = sessionTurnArgs('codex', { mode: 'ask', cwd: '/w', agentSessionId: 'thread-9', firstTurn: false, model: 'gpt-5' });
-  assert.deepEqual(next, ['exec', 'resume', '--json', '-c', 'sandbox_mode="read-only"', '--model', 'gpt-5', 'thread-9', '-']);
+  assert.deepEqual(next, ['exec', 'resume', '--json', '-c', "sandbox_mode='read-only'", '--model', 'gpt-5', 'thread-9', '-']);
 
   assert.deepEqual(sessionTurnArgs('opencode', { mode: 'ask', cwd: '/w', firstTurn: true }).slice(-2), ['--format', 'json']);
   assert.deepEqual(sessionTurnArgs('opencode', { mode: 'ask', cwd: '/w', agentSessionId: 'ses_1', firstTurn: false }).slice(-4), ['--format', 'json', '--session', 'ses_1']);

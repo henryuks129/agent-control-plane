@@ -21,6 +21,9 @@ if(process.argv[2]==='purge-legacy-auth'){
 }
 
 function usage(){console.log(commandList(VERSION))}
+// The desktop app runs `sessions:ask` and `sessions:work` in its main process, where exit does not
+// stop this script at once: wait here, so no later branch runs or prints.
+function exitNow(code:number):Promise<never>{process.exit(code);return new Promise<never>(()=>{})}
 // acp's data and worktree folders are kept out of Git before anything is
 // written there; a list that cannot be written stops the command.
 async function prepared(){const settings=loadSettings();try{for(const line of await protectAcpFolders(process.cwd(),settings))console.error(`acp: ${line}`)}catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1)}return settings}
@@ -42,9 +45,9 @@ if(command.startsWith('agents:')){const config=(await prepared());const usage=co
 if(command.startsWith('usage:')){const [{runUsageCommand},{rpcSession}]=await Promise.all([import('../usage/cli.js'),import('../usage/probes.js')]);const result=await runUsageCommand(command,args,{dataDir:(await prepared()).dataDir},{rpc:rpcSession,now:()=>new Date()});if(result.output)console.log(result.output);process.exit(result.exitCode)}
 if(command.startsWith('runs:')){const result=await runRunsCommand(command,args,{root:process.cwd()});console.log(result.output);process.exit(result.exitCode)}
 // Started by an agent, in its worktree, for one turn: it offers only the tool that asks the person.
-if(command==='sessions:ask'){const [dataDir,sessionId,turn,launch]=args;if(!launch||!Number.isInteger(Number(turn))){console.error('acp: sessions:ask is started by acp itself');process.exit(1)}const {askTool}=await import('../sessions/ask.js');await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir},[askTool({dataDir,sessionId,turn:Number(turn),launch})]);process.exit(0)}
+if(command==='sessions:ask'){const [dataDir,sessionId,turn,launch]=args;if(!launch||!Number.isInteger(Number(turn))){console.error('acp: sessions:ask is started by acp itself');await exitNow(1)}const {askTool}=await import('../sessions/ask.js');await serve(process.stdin,process.stdout,{root:process.cwd(),dataDir},[askTool({dataDir,sessionId,turn:Number(turn),launch})]);await exitNow(0)}
 // Session commands need the database, but no model key.
-if(command.startsWith('sessions:')){const config=(await prepared());const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);process.exit(result.exitCode)}
+if(command.startsWith('sessions:')){const config=(await prepared());const where={root:process.cwd(),worktreeDir:config.worktreeDir,dataDir:config.dataDir};const [{runSessionsCommand},{realSessionDeps}]=await Promise.all([import('../sessions/cli.js'),import('../sessions/process.js')]);const result=await runSessionsCommand(command,args,where,{...realSessionDeps(where),write:text=>process.stdout.write(text)});if(result.output)console.log(result.output);await exitNow(result.exitCode)}
 // Chats read the agents' own files and ACP's database; no model key.
 if(command==='chats:list'){const config=(await prepared());const [{runChatsCommand},{realChatDeps},{projectOf}]=await Promise.all([import('../chats/cli.js'),import('../chats/service.js'),import('../sessions/service.js')]);const root=await projectOf(process.cwd()).catch(()=>process.cwd());const result=await runChatsCommand(args,{root,dataDir:config.dataDir},realChatDeps());console.log(result.output);process.exit(result.exitCode)}
 // The MCP server owns standard output: every line on it is a protocol message.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createAppApi } from '../src/app/api.js';
 import type { ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
 import { handleMessage } from '../src/mcp/server.js';
+import { launchFor } from '../src/process/launch.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
 import { askSetup, askTool } from '../src/sessions/ask.js';
 import { sessionTurnArgs } from '../src/sessions/agents.js';
@@ -380,7 +381,36 @@ test('each agent takes the tool by its address, and reaches it past a proxy', ()
   assert.deepEqual(JSON.parse(askSetup('opencode', tool, at)!.env!.OPENCODE_CONFIG_CONTENT).mcp.acp_session, { type: 'remote', url: tool.url });
   for (const agent of ['claude', 'codex', 'opencode'] as const) {
     assert.equal(askSetup(agent, tool, { ...at, env: { https_proxy: 'http://proxy:1', no_proxy: 'intranet' } })!.env!.NO_PROXY, 'intranet,127.0.0.1');
+    assert.equal(askSetup(agent, tool, { ...at, env: { https_proxy: 'http://proxy:1', NO_PROXY: '*' } })!.env?.NO_PROXY, undefined, 'already past every proxy');
     assert.equal(askSetup(agent, TOOL, { ...at, env: { https_proxy: 'http://proxy:1' } })!.env?.NO_PROXY, undefined);
+  }
+});
+
+// npm installs every agent on Windows as a .cmd file, and cmd.exe cannot be given every character.
+test('on Windows every agent can be started for a first turn and for the answer, with the question tool', () => {
+  const host = { platform: 'win32' as const, env: { PATH: 'C:\\npm', PATHEXT: '.EXE;.CMD' }, exists: (file: string) => file.toLowerCase().endsWith('.cmd') };
+  const at = { configFile: 'C:\\my data\\ask.json', platform: 'win32' as const, env: {} };
+  const started = { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\acp\\main.js', 'sessions:ask', 'C:\\my data', 's-abc', '3', '0123456789abcdef'] };
+  for (const agent of ['claude', 'codex', 'opencode'] as const) for (const mode of ['ask', 'edit'] as const) for (const firstTurn of [true, false]) {
+    for (const tool of [started, { url: 'http://127.0.0.1:4321/abc' }]) {
+      const args = sessionTurnArgs(agent, { mode, cwd: 'C:\\my app', model: 'some/model-1', agentSessionId: 'conversation-1', firstTurn, extra: askSetup(agent, tool, at)!.args });
+      assert.equal(launchFor(agent, args, host).windowsVerbatimArguments, true, `${agent} ${mode} ${firstTurn ? 'first turn' : 'answer'}`);
+    }
+  }
+});
+
+test('the question tool does nothing else when it ends where exit does not stop the script, as in the desktop app', () => {
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-ask-exit-')));
+  roots.push(folder);
+  execFileSync('git', ['init', '-q'], { cwd: folder });
+  const main = fileURLToPath(new URL('../src/cli/main.js', import.meta.url));
+  // Ends the process a moment after exit is called, with the first code given.
+  const late = `data:text/javascript,${encodeURIComponent('const exit = process.exit.bind(process); let asked = false; process.exit = code => { if (!asked) { asked = true; setTimeout(() => exit(code), 1000); } };')}`;
+  const run = (...args: string[]) => spawnSync(process.execPath, ['--import', late, main, 'sessions:ask', ...args], { cwd: folder, input: '', encoding: 'utf8', timeout: 30_000 });
+  for (const [result, code] of [[run(path.join(folder, 'elsewhere'), 's-abc', '1', '0123456789abcdef'), 0], [run('only-one'), 1]] as const) {
+    assert.equal(result.status, code, result.stderr);
+    assert.equal(result.stdout, '', 'standard output carries the protocol only');
+    assert.deepEqual(fs.readdirSync(folder), ['.git'], 'nothing is made in the agent\u2019s worktree');
   }
 });
 

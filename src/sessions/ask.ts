@@ -107,6 +107,8 @@ function pastProxy(env: NodeJS.ProcessEnv): Record<string, string> | undefined {
   const names = Object.keys(env).filter(name => env[name]);
   if (!names.some(name => PROXY.test(name))) return undefined;
   const now = names.find(name => name.toUpperCase() === 'NO_PROXY');
+  // Everything already goes past it, and a list holding * means that to fewer programs than a lone *.
+  if (now && env[now]!.trim() === '*') return undefined;
   const value = [now && env[now], '127.0.0.1'].filter(Boolean).join(',');
   // Both spellings: which one a program reads differs.
   return { NO_PROXY: value, no_proxy: value };
