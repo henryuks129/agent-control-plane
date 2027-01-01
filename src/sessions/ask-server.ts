@@ -43,7 +43,8 @@ export function serveAsk(by: AskedBy): Promise<ServedTool | undefined> {
   // The worker ends when its work does, whoever still holds a connection.
   server.unref();
   return new Promise(resolve => {
-    server.once('error', () => resolve(undefined));
+    // Kept for later errors too, which would otherwise end the worker.
+    server.on('error', () => resolve(undefined));
     server.listen(0, '127.0.0.1', () => resolve({
       url: `http://127.0.0.1:${(server.address() as AddressInfo).port}${secret}`,
       close: () => { server.close(); server.closeAllConnections(); },

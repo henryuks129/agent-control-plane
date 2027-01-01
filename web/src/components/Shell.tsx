@@ -25,7 +25,7 @@ function Sidebar({ open, onClose, onHide }: { open: boolean; onClose: () => void
   return (
     <aside className={`sidebar ${open ? 'open' : ''}`} id="sidebar">
       <div className="row" style={{ paddingRight: 4 }}>
-        <Link className="brand" to="/" aria-label="acp home" style={{ marginBottom: 0 }}><Lockup height={24} /></Link>
+        <Link className="brand" to="/" aria-label="acp home" style={{ marginBottom: 0 }}><Lockup height={18} /></Link>
         <button className="quiet icon-btn spacer" onClick={onHide} aria-label="Hide sidebar" title="Hide sidebar"><Icon name="panel" /></button>
       </div>
       <div style={{ height: 18 }} />
