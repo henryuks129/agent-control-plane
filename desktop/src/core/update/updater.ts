@@ -21,9 +21,16 @@ export interface FindOptions {
   quietWithoutKeys?: boolean;
 }
 
+/** This build has no update key, so it never checks: nothing is fetched or offered. */
+export class NoUpdateKey extends Error { constructor() { super('This copy of acp has no update key built in, so it does not update itself'); } }
+
 /** The update for this install, or null when there is nothing newer. Throws UpdateRefused for anything wrong. */
 export async function findUpdate(options: FindOptions): Promise<Found | null> {
-  if (options.quietWithoutKeys && Object.keys(options.keys).length === 0) return null;
+  // Nothing is fetched without a key, even when the person asks: no list could be trusted.
+  if (Object.keys(options.keys).length === 0) {
+    if (options.quietWithoutKeys) return null;
+    throw new NoUpdateKey();
+  }
   const list = `${options.feed}/latest/download/acp-update.json`;
   const bytes = await options.fetchBytes(list);
   const signature = (await options.fetchBytes(`${list}.sig`)).toString('utf8');

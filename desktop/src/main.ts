@@ -23,7 +23,7 @@ import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.j
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer, switchFailure } from './core/switch.js';
 import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
-import { fetchSmall, findUpdate, tellPerson, verifyInstaller, type Found } from './core/update/updater.js';
+import { fetchSmall, findUpdate, NoUpdateKey, tellPerson, verifyInstaller, type Found } from './core/update/updater.js';
 import { download } from './core/update/download.js';
 import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
 import { groupAlive, listWorkers, stopWorkerGroup, type Gate } from './core/update/agents.js';
@@ -351,6 +351,10 @@ async function checkForUpdates(asked: boolean) {
     logUpdate(`found ${found.manifest.version}`);
     await offerUpdate(found);
   } catch (error) {
+    if (error instanceof NoUpdateKey) {
+      if (asked) await dialog.showMessageBox({ type: 'info', message: 'This copy of acp cannot update itself yet', detail: 'Download a newer version from the releases page when there is one.' });
+      return;
+    }
     logUpdate(`check failed: ${error instanceof Error ? error.message : String(error)}`);
     // A refused list is shown once a run even unasked: this copy can no longer take updates.
     if (!asked && toldRefusal) return;

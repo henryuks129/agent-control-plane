@@ -13,7 +13,7 @@ import { checkManifest, installerFor, newer, UntrustedList, UpdateRefused } from
 import { download } from '../desktop/src/core/update/download.js';
 import { bundleDigest, expectStart, macStartPattern, macSwapScript, macRefusal, placeBesideApp, reportStart, stageMacUpdate } from '../desktop/src/core/update/mac.js';
 import { debInstallScript, installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from '../desktop/src/core/update/install.js';
-import { fetchSmall, tellPerson, verifyInstaller } from '../desktop/src/core/update/updater.js';
+import { fetchSmall, tellPerson, verifyInstaller, NoUpdateKey } from '../desktop/src/core/update/updater.js';
 import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from '../desktop/src/core/update/restore.js';
 import { UPDATE_KEYS } from '../desktop/src/core/update/keys.js';
 import { busyWords, groupAlive, installGate, listWorkers, parseWorkers, stopForUpdate, stopWorkerGroup, withWorkingThreads } from '../desktop/src/core/update/agents.js';
@@ -298,7 +298,10 @@ test('an update is looked for in the latest release, and its installer fetched f
   assert.equal(found?.file.name, 'acp-mac-intel.zip');
   assert.equal(found?.url, 'https://example.test/releases/download/v0.3.2/acp-mac-intel.zip');
   assert.equal(await findUpdate({ ...base, current: '0.3.2' }), null, 'nothing newer is no update, not an error');
-  await assert.rejects(findUpdate({ ...base, current: '0.3.1', keys: {} }), /key/);
+  // With no key built in nothing is fetched, even when the person asks: the list could not be trusted anyway.
+  const before = asked.length;
+  await assert.rejects(findUpdate({ ...base, current: '0.3.1', keys: {} }), NoUpdateKey);
+  assert.equal(asked.length, before, 'nothing is fetched without a key');
   await assert.rejects(findUpdate({ ...base, current: '0.3.1', platform: 'linux', kind: 'deb' }), /no installer/i, 'the list must hold this install’s file');
   assert.equal(await findUpdate({ ...base, current: '0.3.1', keys: {}, quietWithoutKeys: true }), null, 'an app built with no key never updates, quietly');
 });
