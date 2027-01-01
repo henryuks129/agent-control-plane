@@ -4,6 +4,7 @@
 
 import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
+import type { QueuePause } from '../app/contracts.js';
 import { readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
 import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
@@ -28,9 +29,11 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 const PAUSED = {
   failed: 'the last turn needs you',
   stopped: 'you stopped the agent',
-  restarted: 'acp or this computer restarted',
+  // Also true of a queue made in the terminal before the app was opened.
+  restarted: 'this was queued before acp or this computer last started',
   'not-started': 'the next message could not start',
 };
+const pausedLine = (session: Session, paused: QueuePause) => `Queue paused: ${PAUSED[paused.why]}${paused.detail ? ` (${paused.detail})` : ''}. Carry on with: acp send ${session.name} --resume`;
 const agentName = (session: Session) => agentById(session.agent)?.name ?? session.agent;
 
 function table(sessions: Session[], showProject: boolean): string {
@@ -116,8 +119,15 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
 
   if (command === 'sessions:list') {
     const all = args.includes('--all');
+    // This look may be what records a lost worker's turn as done. With the app
+    // closed nothing else would then start what waited behind it. Waited for,
+    // although it includes asking the agent whether it is ready: the list then
+    // shows what started, and only a thread with a message to start costs it.
+    // Only what was asked about: a look at one project starts no agent in another.
+    const start = (sessions: Session[]) => startQueued(where, deps, undefined, sessions.map(session => session.id)).catch(() => {});
     const ref = args.find(arg => !arg.startsWith('--'));
     if (ref) {
+      await start([(await showSession(where, ref, deps)).session]);
       const { session, turns } = await showSession(where, ref, deps);
       const queue = readQueue(where, session.id);
       return {
@@ -130,12 +140,13 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
           'Turns:',
           ...turns.map(turn => `  ${turn.n}. ${turn.request.split('\n')[0]}${turn.outcome ? `  (${turn.outcome})` : '  (working)'}`),
           ...(queue.messages.length ? ['', 'Queued:', ...queue.messages.map((message, i) => `  ${i + 1}. ${message.text.split('\n')[0]}`)] : []),
-          ...(queue.paused ? [`Queue paused: ${PAUSED[queue.paused.why]}${queue.paused.detail ? ` (${queue.paused.detail})` : ''}. Carry on with: acp send ${session.name} --resume`] : []),
+          ...(queue.paused ? [pausedLine(session, queue.paused)] : []),
           ...(session.checkpoint ? ['', renderCheckpoint(session.checkpoint)] : []),
         ].join('\n'),
         exitCode: 0,
       };
     }
+    await start(await listSessions(where, deps, { all }));
     const list = await listSessions(where, deps, { all });
     if (list.length === 0) return { output: all ? 'No sessions.' : 'No sessions in this project. Start one with: acp new <agent> "<request>"', exitCode: 0 };
     return { output: table(list, all), exitCode: 0 };
@@ -169,7 +180,10 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
   if (command === 'sessions:follow') {
     if (!args[0]) return { output: SESSIONS_USAGE, exitCode: 1 };
     const session = await followSession(where, args[0], deps.write, { ...deps, startNext: () => startQueued(where, deps) });
-    return { output: `\n${ended(session)}`, exitCode: session.status === 'needs you' ? 1 : 0 };
+    // The turn may have ended well and what waited behind it still not start.
+    const { messages, paused } = readQueue(where, session.id);
+    const left = paused ? `\n${plural(messages.length, 'message')} still waiting. ${pausedLine(session, paused)}` : '';
+    return { output: `\n${ended(session)}${left}`, exitCode: session.status === 'needs you' ? 1 : 0 };
   }
 
   if (command === 'sessions:stop') {

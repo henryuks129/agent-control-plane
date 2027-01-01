@@ -53,13 +53,15 @@ export function workerLaunch(sessionId: string, host: { execPath: string; execAr
 }
 
 /** `spawnWorker` stands in for spawn in tests. */
-export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses, spawnWorker: typeof spawn = spawn): SessionDeps {
+export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses, spawnWorker: typeof spawn = spawn, settleWaitMs?: number): SessionDeps {
   return {
     run: runCommand,
-    // On Windows nothing but the worker itself holds the turn (there is no
-    // process group to outlive it), so it keeps checking until its agent's
-    // tree is confirmed gone; acp stop can still end it.
-    settle: agent => process.platform === 'win32' ? holdUntilSettled(() => settleOwnGroup({ agent })) : settleOwnGroup({ agent }),
+    // The worker keeps checking until its agent and all it started are
+    // confirmed gone: with the app closed, nothing else would end the turn
+    // and start what waits behind it. On Windows it is also all that holds
+    // the turn (there is no process group to outlive it). acp stop can still
+    // end it.
+    settle: agent => holdUntilSettled(() => settleOwnGroup({ agent, list }), settleWaitMs),
     startWorker(sessionId, turn, launchId) {
       // The worker's own errors (not the agent's output) go to a file beside
       // the session's log, so a worker that fails can be diagnosed.

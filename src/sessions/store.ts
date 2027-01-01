@@ -12,7 +12,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AgentId, RunMode } from '../providers/registry.js';
 import { nextStep, type SessionCheckpoint } from './checkpoint.js';
-import { NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
+import { keepWarnings, NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
 
@@ -134,6 +134,8 @@ export class SessionStore {
     if (!sessionColumns.includes('placed_session_id')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN placed_session_id TEXT'));
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
+    // Made by SessionQueue, which a file without the table has not met yet.
+    if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => keepWarnings(this.db));
     // Ownership is kept apart from status: an older worker can clear the old
     // PID column before its descendants have released the worktree. Workers
     // recorded before the table existed are copied in once, when it is made.
@@ -261,8 +263,8 @@ export class SessionStore {
       for (const { sessionId, turn, outcome } of this.queue.stranded()) {
         // It ran, or the person stopped it: either way it is not sent again.
         if (outcome === 'done' || outcome === 'stopped') { this.queue.delivered(sessionId, turn); continue; }
-        this.queue.putBack(sessionId, turn);
-        this.queue.hold(sessionId, 'not-started', `An older acp ended turn ${turn}, which was for the first message here. Check whether it ran before you resume`);
+        this.queue.putBackUnsure(sessionId, turn);
+        this.queue.hold(sessionId, 'not-started');
       }
       // After the stranded ones, whose own note says more; before the restart,
       // which says less than why the turn ended.
