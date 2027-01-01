@@ -15,6 +15,7 @@ import { rememberProject } from '../desktop/src/core/recent.js';
 import { secureWebPreferences, windowOptions } from '../desktop/src/core/window.js';
 import { stageAcp } from '../desktop/src/core/stage.js';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -509,4 +510,70 @@ test('without a window, Windows and Linux quit after startup; macOS keeps its me
   assert.equal(quitWithoutWindow('linux', false), true);
   assert.equal(quitWithoutWindow('darwin', false), false);
   assert.equal(quitWithoutWindow('linux', true), false);
+});
+
+// ---- The app's icon ----
+
+// Without these files electron-builder ships Electron's own icon.
+test('the installers carry acp’s own icon, at the sizes each system needs', () => {
+  const icon = (name: string) => fs.readFileSync(path.join(process.cwd(), 'desktop', 'build', name));
+  const png = icon('icon.png');
+  assert.equal(png.toString('latin1', 1, 4), 'PNG');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1024, 1024]);
+  const icns = icon('icon.icns');
+  assert.equal(icns.toString('latin1', 0, 4), 'icns');
+  assert.equal(icns.readUInt32BE(4), icns.length, 'the whole file is there');
+  assert.ok(icns.includes('ic10'), 'holds the 1024-pixel size');
+});
+
+/** The colour at (x, y) of an 8-bit RGBA PNG with no interlace, as [r, g, b, a]. */
+function pngPixel(png: Buffer, x: number, y: number): number[] {
+  const width = png.readUInt32BE(16);
+  assert.deepEqual([png[24], png[25], png[28]], [8, 6, 0], 'an 8-bit RGBA PNG without interlace');
+  const chunks: Buffer[] = [];
+  for (let at = 8; at < png.length;) {
+    const length = png.readUInt32BE(at);
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') chunks.push(png.subarray(at + 8, at + 8 + length));
+    at += 12 + length;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(chunks));
+  const stride = width * 4;
+  const rows: Buffer[] = [];
+  for (let row = 0; row <= y; row++) {
+    const filter = raw[row * (stride + 1)];
+    const line = Buffer.from(raw.subarray(row * (stride + 1) + 1, (row + 1) * (stride + 1)));
+    const up = rows[row - 1];
+    for (let i = 0; i < stride; i++) {
+      const a = i >= 4 ? line[i - 4] : 0, b = up ? up[i] : 0, c = up && i >= 4 ? up[i - 4] : 0;
+      const paeth = () => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
+      line[i] = (line[i] + [0, a, b, (a + b) >> 1, paeth()][filter]) & 255;
+    }
+    rows.push(line);
+  }
+  return [...rows[y].subarray(x * 4, x * 4 + 4)];
+}
+
+// The chosen mark is the letter a as a chat bubble: its middle is the a's
+// hole, in the tile's colour, ringed by the mark's green.
+test('the icon is the chosen mark: the bowl of the a, with its hole in the middle', () => {
+  const png = fs.readFileSync(path.join(process.cwd(), 'desktop', 'build', 'icon.png'));
+  const green = (p: number[]) => p[1] > 180 && p[1] > p[0] + 20;
+  assert.equal(green(pngPixel(png, 512, 512)), false, 'the hole');
+  assert.equal(green(pngPixel(png, 512, 300)), true, 'the bowl above it');
+  assert.equal(green(pngPixel(png, 700, 700)), true, 'the bubble\u2019s square corner');
+  assert.equal(green(pngPixel(png, 330, 700)), false, 'beside the round side, the tile');
+});
+
+// Windows takes the icon from acp.exe's own resources, and an AppImage run
+// without desktop integration has no .desktop file to take one from.
+test('acp.exe gets acp’s icon while unsigned, and Linux windows carry the icon themselves', () => {
+  // Git on Windows checks the file out with CRLF line endings.
+  const config = fs.readFileSync(path.join(process.cwd(), 'desktop', 'electron-builder.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const win = config.slice(config.indexOf('\nwin:'), config.indexOf('\nnsis:'));
+  assert.doesNotMatch(win, /signAndEditExecutable:\s*false/, 'that skips the icon as well as signing');
+  assert.match(win, /signExecutable:\s*false/);
+  assert.match(config, /- from: build\/icon\.png\n\s+to: icon\.png/, 'the icon ships beside the app for Linux windows');
+  assert.equal((windowOptions('linux', '/p.cjs', '/r/icon.png') as { icon?: string }).icon, '/r/icon.png');
+  assert.equal('icon' in windowOptions('darwin', '/p.cjs', '/r/icon.png'), false, 'macOS and Windows take it from the app');
+  assert.equal('icon' in windowOptions('win32', '/p.cjs', '/r/icon.png'), false);
 });

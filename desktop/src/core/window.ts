@@ -21,7 +21,8 @@ export function secureWebPreferences(preload: string) {
  * The native titlebar on every OS (ADR-0010 §3): the shared web client has
  * no drag regions, so a hidden titlebar would leave nothing to drag by.
  */
-export function windowOptions(platform: NodeJS.Platform, preload: string) {
+/** `icon` is used on Linux only: macOS and Windows take the icon from the app itself. */
+export function windowOptions(platform: NodeJS.Platform, preload: string, icon?: string) {
   return {
     width: 1280,
     height: 820,
@@ -35,6 +36,7 @@ export function windowOptions(platform: NodeJS.Platform, preload: string) {
     backgroundColor: '#111113',
     autoHideMenuBar: false,
     ...(platform === 'darwin' ? { tabbingIdentifier: 'acp' } : {}),
+    ...(platform === 'linux' && icon ? { icon } : {}),
     webPreferences: secureWebPreferences(preload),
   };
 }

@@ -225,7 +225,8 @@ let window: BrowserWindow | undefined;
 
 /** `load` is false when the caller loads the page itself and needs to know whether it loaded. */
 function openWindow(load = true) {
-  window = new BrowserWindow(windowOptions(process.platform, path.join(here, 'preload.cjs')));
+  const icon = app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.resolve(here, '..', 'build', 'icon.png');
+  window = new BrowserWindow(windowOptions(process.platform, path.join(here, 'preload.cjs'), icon));
   window.once('ready-to-show', () => { if (!SMOKE) window?.show(); });
   window.on('closed', () => { window = undefined; });
   if (server && load) void window.loadURL(`${server.origin}/`);
