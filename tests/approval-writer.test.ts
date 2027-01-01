@@ -3,7 +3,7 @@
 // never settles the record while that child can still write, and settles it
 // correctly once the child is gone.
 
-import test from 'node:test';
+import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +19,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const changesModule = pathToFileURL(path.join(here, '../src/app/changes.js')).href;
 const decisionsModule = pathToFileURL(path.join(here, '../src/app/decisions.js')).href;
 const lockModule = pathToFileURL(path.join(here, '../src/app/project-lock.js')).href;
+
+// On Windows acp asks PowerShell when a process started. The first question on
+// a fresh machine, with every other test file running, was measured at 6 to 9
+// seconds and later ones at well under one; the servers below have 30 for all
+// of theirs. So the first is asked here, where no test's clock is running.
+before(() => { processStarted(process.pid); });
 
 interface Fixture { root: string; dataDir: string; patch: string; before: Expected[]; result: Expected[]; shim: string; harness: string; go: string }
 
