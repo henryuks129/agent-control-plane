@@ -242,11 +242,43 @@ test('threads start, list, show, take follow-ups and stop through the app API', 
     assert.equal(detail.decision, null);
 
     assert.equal((await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Again' })).status, 200);
-    const stopped = await (await post(base, `/api/app/threads/${thread.id}/stop`, {})).json() as ThreadSummary;
+    const stopped = await (await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 2 })).json() as ThreadSummary;
     assert.equal(stopped.status, 'stopped');
     assert.equal((await fetch(`${base}/api/app/threads/nobody`)).status, 404);
     const refused = await (await post(base, '/api/app/threads', { agent: 'claude', request: 'x' })).json() as { error: string };
     assert.match(refused.error, /not signed in/);
+  });
+});
+
+test('stop names the turn the person saw, and a different running turn is not stopped', async () => {
+  // A browser can resend a refused Stop after renewing its session. By then
+  // the turn the person meant may have ended and a new one started.
+  const project = tempProject();
+  const run = fakeAgents();
+  const deps = fakeDeps(run);
+  await withApp(project, deps, async base => {
+    const thread = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'Say hello', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, thread.id, { run });
+    assert.equal((await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Again' })).status, 200);
+
+    const stale = await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 1 });
+    assert.equal(stale.status, 409);
+    assert.match((await stale.json() as { error: string }).error, /turn 2/);
+    const unnamed = await post(base, `/api/app/threads/${thread.id}/stop`, {});
+    assert.equal(unnamed.status, 400);
+    const still = await get<ThreadDetail>(base, `/api/app/threads/${thread.id}`);
+    assert.equal(still.status, 'working', 'the newer turn keeps running');
+    // A refused stop changes nothing, the queue included; the one meant holds it.
+    const queued = await (await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Later', queue: true })).json() as { queued: boolean; queue: { paused: unknown } };
+    assert.equal(queued.queued, true);
+    assert.equal((await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 1 })).status, 409);
+    const resent = await (await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'Even later', queue: true })).json() as { queue: { paused: unknown } };
+    assert.equal(resent.queue.paused, null, 'a refused stop does not hold the queue');
+
+    const stopped = await (await post(base, `/api/app/threads/${thread.id}/stop`, { turn: 2 })).json() as ThreadSummary;
+    assert.equal(stopped.status, 'stopped');
+    const held = await (await post(base, `/api/app/threads/${thread.id}/messages`, { text: 'After the stop', queue: true })).json() as { queue: { paused: unknown } };
+    assert.notEqual(held.queue.paused, null, 'the stop the person meant holds the queue');
   });
 });
 
