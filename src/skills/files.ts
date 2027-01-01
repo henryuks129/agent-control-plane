@@ -45,47 +45,12 @@ export function approvedLink(root: string, name: string): boolean {
   }
 }
 
-/** Pauses between tries, about 0.6 seconds in all: far longer than a write or a read of a small file takes. */
-const RENAME_PAUSES_MS = [10, 20, 40, 80, 160, 320];
-/** What Windows answers when another program has the file open. */
-const inUse = (error: unknown) => ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '');
-
-/**
- * Renames over a file, trying again for a moment while the system refuses:
- * Windows does so while another program, such as Git or a second acp, has it
- * open. The new text was made from what `to` held, `before`, so a file that
- * holds anything else after a pause is left alone: it may be a person's edit.
- */
-function renameOver(from: string, to: string, before: Buffer | null) {
-  for (let attempt = 0; ; attempt++) {
-    try { return fs.renameSync(from, to); } catch (error) {
-      if (!inUse(error) || attempt === RENAME_PAUSES_MS.length) throw error;
-      // Callers are synchronous, so the pause is too.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_PAUSES_MS[attempt]);
-      if (!holds(to, before)) throw error;
-    }
-  }
-}
-
-/** A file's bytes, or null when there is none. */
-const bytesOf = (file: string) => { try { return fs.readFileSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } };
-
-/** Whether a file is still what it was. One that cannot be read may have changed. */
-function holds(file: string, before: Buffer | null): boolean {
-  try {
-    const now = bytesOf(file);
-    return now === null || before === null ? now === before : now.equals(before);
-  } catch { return false; }
-}
-
 /**
  * Replaces a file as one step: the new text goes to a file beside it, which
  * is then renamed over it, so a failed write (a full disk, say) never leaves
- * it cut short. The file keeps its permission bits. A write that has to wait
- * for another program fails if the file changed meanwhile. With `wait` false
- * it fails at the first refusal.
+ * it cut short. The file keeps its permission bits.
  */
-export function replaceFile(file: string, text: string | Uint8Array, wait = true) {
+export function replaceFile(file: string, text: string | Uint8Array) {
   // A file that is a link (an ignore list shared with other repositories,
   // say) is never changed: ACP's locks and claims cover one repository, so it
   // cannot know who else depends on the file it points to.
@@ -95,14 +60,13 @@ export function replaceFile(file: string, text: string | Uint8Array, wait = true
   // A rename would replace a file even when it is read-only. A file the
   // person cannot write is left alone, as a write in place would leave it.
   if (mode !== undefined) fs.accessSync(file, fs.constants.W_OK);
-  const before = wait ? bytesOf(file) : null;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // From a secure source, so no one can guess the name and plant a file there first.
   const staged = `${file}.${process.pid}.${randomBytes(16).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(staged, text, { flag: 'wx', mode: mode ?? 0o644 });
     if (mode !== undefined) fs.chmodSync(staged, mode);
-    if (wait) renameOver(staged, file, before); else fs.renameSync(staged, file);
+    fs.renameSync(staged, file);
   } finally {
     fs.rmSync(staged, { force: true });
   }
@@ -115,12 +79,8 @@ const readLines = (file: string) => { try { return fs.readFileSync(file, 'utf8')
  * this call added it. ACP writes that file from more than one place (imports,
  * attachments); each writes the whole file, so the line is checked again
  * afterwards and written once more if a write elsewhere replaced it.
- *
- * `locked` is false for a caller without the repository lock. A refused write
- * is then not tried again: an import may be adding its own rule, and a retry
- * landing just after it would take that rule out.
  */
-export function addIgnoreLine(file: string, line: string, locked = true): boolean {
+export function addIgnoreLine(file: string, line: string): boolean {
   // Refused before a rule already there is accepted: one in a list shared
   // through a link may be another repository's, and not this one's to rely on.
   refuseLink(file);
@@ -128,15 +88,8 @@ export function addIgnoreLine(file: string, line: string, locked = true): boolea
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = readLines(file);
     if (existing.split(/\r?\n/).includes(line)) return added;
-    try {
-      replaceFile(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`, locked);
-      added = true;
-    } catch (error) {
-      // Refused while another process wrote the list: read again, since it may
-      // hold this line now, and its other lines must not be lost.
-      const now = readLines(file);
-      if (!inUse(error) || now === existing || (!locked && !now.split(/\r?\n/).includes(line))) throw error;
-    }
+    replaceFile(file, `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
+    added = true;
   }
   if (!readLines(file).split(/\r?\n/).includes(line)) throw new Error(`could not add ${line} to ${file}`);
   return added;
