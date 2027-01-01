@@ -80,30 +80,17 @@ test('voice is ready when the speech program and a model are found', posix, () =
 test('with no speech program, the setup steps say how to install it and where a model goes', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-voice-none-'));
   try {
-    const mac = whisperEngine({ env: { PATH: home }, home, systemFolders: [], platform: 'darwin', arch: 'arm64' }).status();
+    const mac = whisperEngine({ env: { PATH: home }, home, platform: 'darwin', arch: 'arm64' }).status();
     assert.equal(mac.state, 'no-engine');
     assert.equal(mac.setup[0].command, 'brew install whisper.cpp');
     assert.match(mac.setup[1].text, /\.acp[\\/]models/);
     // Homebrew has no ready-made packages for these, so it would compile for hours.
-    const intelMac = whisperEngine({ env: { PATH: home }, home, systemFolders: [], platform: 'darwin', arch: 'x64' }).status();
+    const intelMac = whisperEngine({ env: { PATH: home }, home, platform: 'darwin', arch: 'x64' }).status();
     assert.equal(intelMac.setup[0].command, undefined);
     assert.match(intelMac.setup[0].text, /docs\/guides\/voice\.md/);
-    const linux = whisperEngine({ env: { PATH: home }, home, systemFolders: [], platform: 'linux' }).status();
+    const linux = whisperEngine({ env: { PATH: home }, home, platform: 'linux' }).status();
     assert.equal(linux.setup[0].command, undefined);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
-});
-
-test('the program is found in the usual folders when PATH is short, as in an app opened from the Dock', posix, () => {
-  const pc = computer(SPEAK);
-  const local = path.join(pc.home, '.local', 'bin');
-  try {
-    fs.mkdirSync(local, { recursive: true });
-    fs.renameSync(pc.program, path.join(local, 'whisper-cli'));
-    const env = { PATH: '/usr/bin:/bin' };
-    assert.equal(whisperEngine({ env, home: pc.home }).status().state, 'ready');
-    // A program the person named is never quietly replaced by one found there.
-    assert.equal(whisperEngine({ env: { ...env, ACP_WHISPER_BIN: '/nowhere/whisper-cli' }, home: pc.home }).status().state, 'no-engine');
-  } finally { pc.remove(); }
 });
 
 test('with the program but no model, only the model step is left', posix, () => {

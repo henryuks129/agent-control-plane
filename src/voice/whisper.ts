@@ -17,8 +17,6 @@ export interface WhisperOptions {
   home?: string;
   platform?: NodeJS.Platform;
   arch?: string;
-  /** Where package managers put programs, looked in after PATH. */
-  systemFolders?: string[];
   /** How long a recording of so many seconds may take. */
   timeoutMs?: (seconds: number) => number;
   /** Where the options file goes while the program runs. */
@@ -27,8 +25,6 @@ export interface WhisperOptions {
 
 // Current builds, then the name older packages used.
 const PROGRAMS = ['whisper-cli', 'whisper-cpp'];
-// Homebrew's two homes; the first also holds most programs a person installs by hand.
-const SYSTEM_FOLDERS = ['/usr/local/bin', '/opt/homebrew/bin'];
 const GUIDE = 'docs/guides/voice.md';
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 // Loading a model takes a while on a cold disk, and a slow computer can need
@@ -52,7 +48,7 @@ export function cleanTranscript(output: string): string {
     .trim();
 }
 
-export function whisperEngine({ env = process.env, home = os.homedir(), platform = process.platform, arch = process.arch, systemFolders = SYSTEM_FOLDERS, timeoutMs = defaultTimeout, temp = os.tmpdir() }: WhisperOptions = {}): SpeechEngine {
+export function whisperEngine({ env = process.env, home = os.homedir(), platform = process.platform, arch = process.arch, timeoutMs = defaultTimeout, temp = os.tmpdir() }: WhisperOptions = {}): SpeechEngine {
   const modelsDir = path.join(home, '.acp', 'models');
   // The program uses every core it is given and gigabytes of memory with a large model.
   let busy = false;
@@ -61,9 +57,6 @@ export function whisperEngine({ env = process.env, home = os.homedir(), platform
   function findProgram(): string | null {
     if (env.ACP_WHISPER_BIN) return isProgram(env.ACP_WHISPER_BIN) ? env.ACP_WHISPER_BIN : null;
     const folders = (env.PATH ?? env.Path ?? '').split(path.delimiter).filter(folder => path.isAbsolute(folder));
-    // An app opened from the Dock can have a PATH without these, when the login
-    // shell was too slow to say what it adds.
-    if (platform !== 'win32') folders.push(path.join(home, '.local', 'bin'), ...systemFolders);
     const names = platform === 'win32' ? PROGRAMS.map(name => `${name}.exe`) : PROGRAMS;
     for (const name of names) for (const folder of folders) if (isProgram(path.join(folder, name))) return path.join(folder, name);
     return null;
