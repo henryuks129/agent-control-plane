@@ -229,8 +229,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       store.setAgentSessionId(session.id, event.sessionId);
     }
     // Claude Code reports a failure as a message and again as the turn's result: show it once.
-    if (event.text === undefined || (event.kind === 'error' && event.text === `error: ${latest}`)) return;
-    append(log, `${event.text}\n`);
+    // The app gets both, so it can tell that the message was the failure.
+    if (event.text === undefined) return;
+    if (!(event.kind === 'error' && event.text === `error: ${latest}`)) append(log, `${event.text}\n`);
     emit(event.kind ?? 'message', event.text);
     if (event.kind === 'message') {
       latest = event.text;

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { AgentInfo } from '../api';
 import { agentState, groupModels } from '../../../src/app/agent-state';
 import { Link } from '../router';
+import { SignIn } from './SignIn';
 import { AgentMark } from './ui';
 
 // Long lists stay quick to open; the search reaches the rest.
@@ -26,7 +27,7 @@ export function AgentMenu({ agents, needs, isNew, selected, onPick }: { agents: 
       {usable.map((agent, i) => (
         <button key={agent.id} role="menuitem" className={i === selected ? 'sel' : ''} onClick={() => onPick(agent)}>
           <AgentMark agent={agent.id} name={agent.name} size="sm" />{agent.name}
-          <span className="k">{agent.notYetTried ? <NotYetTried /> : agentState(agent, needs).label}</span>
+          <span className="k">{agent.notYetTried && !agentState(agent, needs).signIn ? <NotYetTried /> : agentState(agent, needs).label}</span>
         </button>
       ))}
       {blocked.length > 0 && <div className="sub-head">Not available here</div>}
@@ -51,6 +52,15 @@ export function ModelMenu({ agent, model, canClear, onPick, onClose }: { agent: 
   const groups = groupModels(agent.models ?? [], search);
   // An agent that cannot list its models takes the name as typed.
   const first = agent.models ? groups[0]?.models[0]?.id : typed;
+  const current = agent.models?.find(item => item.current);
+  if (agentState(agent).signIn) {
+    return (
+      <div className="popover wide" role="dialog" aria-label={`Sign in to ${agent.name}`}>
+        <div className="why">You’re not signed in to {agent.name}. Sign in to choose its model and use it.</div>
+        <SignIn agent={agent} />
+      </div>
+    );
+  }
   return (
     <div className="popover wide" role="dialog" aria-label={`Choose a model for ${agent.name}`}>
       <input autoFocus value={search} onChange={event => setSearch(event.target.value)} aria-label={agent.models ? 'Search models' : 'Model name'} placeholder={agent.models ? 'Search models' : 'Type a model name'}
@@ -59,17 +69,17 @@ export function ModelMenu({ agent, model, canClear, onPick, onClose }: { agent: 
           if (event.key === 'Escape') onClose();
           if (event.key === 'Enter' && typed && first) { event.preventDefault(); onPick(first); }
         }} />
-      {canClear && !typed && <button className={model === null ? 'sel' : ''} aria-pressed={model === null} onClick={() => onPick(null)}>Default<span className="k">chosen by {agent.name}</span></button>}
+      {canClear && !typed && !current && <button className={model === null ? 'sel' : ''} aria-pressed={model === null} onClick={() => onPick(null)}>Default<span className="k">chosen by {agent.name}</span></button>}
       {!agent.models && (typed
         ? <button onClick={() => onPick(typed)}>Use <span className="mono">{typed}</span></button>
         : <div className="empty-row">{agent.name} does not list its models for acp. Type a name as {agent.name} writes it.</div>)}
       {agent.models && groups.length === 0 && <div className="empty-row">{typed ? `No model matches “${typed}”` : `${agent.name} lists no models`}</div>}
       {groups.map(group => (
         <div key={group.title} role="group" aria-label={group.title}>
-          <div className="sub-head">{group.title}</div>
+          {(groups.length > 1 || group.title !== 'Other models') && <div className="sub-head">{group.title}</div>}
           {group.models.slice(0, SHOWN).map(item => (
             <button key={item.id} className={item.id === model ? 'sel' : ''} aria-pressed={item.id === model} onClick={() => onPick(item.id)} title={item.id}>
-              <span className="mono name">{item.id}</span>{(item.local || item.free) && <span className="k">{item.local ? 'local' : 'free'}</span>}
+              <span className={`name ${item.name ? '' : 'mono'}`}>{item.name ?? item.id}</span>{(item.current || item.local || item.free) && <span className="k">{item.current ? `your ${agent.name} model` : item.local ? 'local' : 'free'}</span>}
             </button>
           ))}
           {group.models.length > SHOWN && <div className="empty-row">{group.models.length - SHOWN} more. Search to find them.</div>}

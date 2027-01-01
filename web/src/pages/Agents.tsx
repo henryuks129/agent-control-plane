@@ -1,8 +1,9 @@
 // The agents on this computer: installed, signed in, models, and each plan's
-// own usage readings. Sign-in happens in the person's terminal, in the
-// maker's own tool; the app hands over the command.
+// own usage readings. Sign-in is the maker's own, opened from here or from a
+// terminal.
 import { useState } from 'react';
-import { agentState, groupModels } from '../../../src/app/agent-state';
+import { agentState, groupModels, modelName } from '../../../src/app/agent-state';
+import { SignIn } from '../components/SignIn';
 import { api, type AgentInfo, type LocalModels } from '../api';
 import { NotYetTried } from '../components/Pickers';
 import { Page } from '../components/Shell';
@@ -11,7 +12,7 @@ import { Icon } from '../icons';
 import { useApp } from '../state';
 
 const PILL: Record<AgentInfo['readiness'], [string, string]> = {
-  ready: ['ok', 'Ready'], 'signed-out': ['warn', 'Signed out'], 'not-installed': ['', 'Not installed'], unchecked: ['', 'Sign-in not checked'],
+  ready: ['ok', 'Ready'], 'signed-out': ['', 'Not signed in'], 'not-installed': ['', 'Not installed'], unchecked: ['', 'Sign-in not checked'],
 };
 
 function Usage({ agent }: { agent: AgentInfo }) {
@@ -31,10 +32,10 @@ function Usage({ agent }: { agent: AgentInfo }) {
 }
 
 function Card({ agent }: { agent: AgentInfo }) {
-  const [connect, setConnect] = useState<{ command: string; steps: string | null } | null>(null);
   const state = agentState(agent);
+  // Stays after the sign-in, to say it worked.
+  const [asks] = useState(agent.installed && (state.signIn || agent.readiness === 'unchecked'));
   const [pill, label] = PILL[agent.readiness];
-  const ask = async () => { try { setConnect(await api.connect(agent.id)); } catch { setConnect({ command: agent.connectCommand, steps: null }); } };
   return (
     <div className="card">
       <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -43,21 +44,13 @@ function Card({ agent }: { agent: AgentInfo }) {
           <div className="xs muted">{agent.installed ? <>{agent.detail}{agent.version && <> · <span className="mono">{agent.version}</span></>}</> : 'Not on this computer'}</div></div>
         {agent.notYetTried && <NotYetTried />}
         <span className={`pill ${pill}`}>{label}</span>
-        {agent.installed && agent.readiness !== 'ready' && <button className="quiet" style={{ fontSize: 12 }} onClick={() => void ask()}>Connect</button>}
       </div>
-      {!state.usable && !connect && <p className="xs muted" style={{ margin: '8px 0 0' }}>{state.fix} {state.command && <code className="cmd">{state.command}</code>}</p>}
+      {!state.usable && <p className="xs muted" style={{ margin: '8px 0 0' }}>{state.fix} {state.command && <code className="cmd">{state.command}</code>}</p>}
       {state.usable && !agent.threadModes.includes('ask') && <p className="xs muted" style={{ margin: '8px 0 0' }}>No read-only mode: in a thread it may change files in its own worktree.</p>}
-      {connect && (
-        <div className="coord" style={{ marginTop: 10, flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-          <span className="sm">Run this in your terminal. It opens {agent.name}'s own sign-in; acp never sees your password.</span>
-          <code className="cmd">{connect.command}</code>
-          {connect.steps && <span className="xs muted">{connect.steps}</span>}
-          <span className="xs muted">Then press Check again.</span>
-        </div>
-      )}
+      {asks && <SignIn agent={agent} />}
       {agent.models && agent.models.length > 0 && (
         <div style={{ marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {groupModels(agent.models, '').flatMap(group => group.models).slice(0, 12).map(model => <span className="pill" key={model.id}>{model.id}{model.local ? ' · local' : model.free ? ' · free' : ''}</span>)}
+          {groupModels(agent.models, '').flatMap(group => group.models).slice(0, 12).map(model => <span className="pill" key={model.id} title={model.id}>{modelName(agent, model.id)}{model.local ? ' · local' : model.free ? ' · free' : ''}</span>)}
           {agent.models.length > 12 && <span className="pill">+{agent.models.length - 12} more</span>}
         </div>
       )}

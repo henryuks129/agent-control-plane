@@ -7,6 +7,7 @@
 //   - The agent receives ACP's memory for the files involved (rule 2: the
 //     task and what is relevant to it, not the whole repository).
 
+import { SIGN_IN_REFUSED } from '../app/failures.js';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -76,7 +77,7 @@ export function defaultTimeoutMinutes(mode: RunMode): number {
 // A tool can report "signed in" from a saved token that its service has since
 // refused. The status check cannot see that; only a real run does.
 // "authentication required" is what Antigravity prints when it has no sign-in.
-export const SIGN_IN_REFUSED = /\b401\b|failed to authenticate|authentication required|token has been revoked|unauthori[sz]ed|not logged in/i;
+export { SIGN_IN_REFUSED };
 
 /**
  * Memory goes first and the request last: the request is the thing to act

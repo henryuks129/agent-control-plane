@@ -49,6 +49,14 @@ for sign-in, ACP says so.
 
 ## Sign in
 
+In the app, pick the agent and press **Sign in**. For Claude Code and Codex, ACP
+opens the agent's own sign-in in your browser and waits for it to finish. The
+other agents sign in from a terminal, so the app shows their command. A
+signed-out agent can still be picked; ACP asks for the sign-in when you use it.
+The button works when you are at the computer ACP runs on.
+
+In a terminal, any agent:
+
 ```bash
 acp connect codex
 ```

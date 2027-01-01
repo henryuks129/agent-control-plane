@@ -31,10 +31,25 @@ export interface SignIn {
 export interface Model {
   /** The name the agent takes with --model. */
   id: string;
+  /** What its maker calls it, such as "Opus 5.6", when the agent says. */
+  name?: string;
   /** True when the tool's own price list says it costs nothing. */
   free: boolean;
   /** True when the model runs on this computer. */
   local?: boolean;
+  /** True for the one the agent uses when none is asked for. */
+  current?: boolean;
+}
+
+/** One line an agent printed in a conversation of JSON lines. */
+type Answer = Record<string, any>;
+
+/** For a tool that gives its models in a conversation, not from a command that prints them. */
+export interface ModelQuestion {
+  args: string[];
+  requests: object[];
+  /** Undefined while answers are missing. `last` is true when no more will come. */
+  read(answers: Answer[], last: boolean): Model[] | undefined;
 }
 
 export interface AgentDefinition {
@@ -58,12 +73,15 @@ export interface AgentDefinition {
   /** Arguments that list the models the tool can use now, and how to read them. */
   modelsArgs?: string[];
   parseModels?(output: string): Model[];
+  askModels?: ModelQuestion;
   /**
    * What `acp connect` starts: the tool's own sign-in, in the user's terminal.
    * Missing when the tool has none (it reads API keys only): `signInSteps`
    * then says what to set.
    */
   signInArgs?: string[];
+  /** True when that sign-in happens in the browser and needs nothing typed in a terminal, so the app can open it. */
+  signInByBrowser?: boolean;
   /** What the user does once the sign-in opens, when it is not obvious. */
   signInSteps?: string;
   /** True when the tool has a documented mode that reads without changing files. */
@@ -123,6 +141,73 @@ function runsLocally(id: string, address: string | undefined): boolean {
 
 const withModel = (model?: string) => (model ? ['--model', checkModelName(model)] : []);
 
+const isModelName = (value: unknown): value is string => {
+  try { return typeof value === 'string' && Boolean(checkModelName(value)); } catch { return false; }
+};
+
+/** Marks the model in use. One the tool does not list is added, so it can still be seen and kept. */
+function withCurrent(models: Model[], current: unknown): Model[] {
+  if (!isModelName(current)) return models;
+  if (!models.some(model => model.id === current)) return [...models, { id: current, free: false, current: true }];
+  return models.map(model => (model.id === current ? { ...model, current: true } : model));
+}
+
+// Its answers also hold the account and the person's settings. Only the
+// models and the name of the one in use are read from them.
+const claudeModels: ModelQuestion = {
+  // Hooks and MCP servers are the person's own programs; asking for a list
+  // must not start them, nor leave a saved conversation behind.
+  args: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--strict-mcp-config', '--settings', '{"disableAllHooks":true}'],
+  requests: [
+    { type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } },
+    { type: 'control_request', request_id: 'settings', request: { subtype: 'get_settings' } },
+  ],
+  read(answers, last) {
+    const reply = (id: string) => answers.find(answer => answer.type === 'control_response' && answer.response?.request_id === id)?.response;
+    const listed = reply('models')?.response?.models;
+    const settings = reply('settings');
+    if (!Array.isArray(listed) || (!settings && !last)) return undefined;
+    const models = new Map<string, Model>();
+    let suggested: string | undefined;
+    for (const entry of listed) {
+      // "opus" means another model after an update; the full name does not.
+      const id = [entry?.resolvedModel, entry?.value].find(isModelName);
+      if (!id) continue;
+      const isDefault = entry.value === 'default';
+      if (isDefault) suggested = id;
+      // The default's own name is only "Default"; its description opens with the model's.
+      const name = isDefault ? String(entry.description ?? '').split(' · ')[0] : entry.displayName;
+      if (!models.has(id) || !isDefault) models.set(id, { id, ...(typeof name === 'string' && name ? { name } : {}), free: false });
+    }
+    const applied = settings?.response?.applied?.model;
+    const byAlias = listed.find(entry => entry?.value === applied)?.resolvedModel;
+    return withCurrent([...models.values()], byAlias ?? applied ?? suggested);
+  },
+};
+
+const codexModels: ModelQuestion = {
+  args: ['app-server'],
+  requests: [
+    { id: 1, method: 'initialize', params: { clientInfo: { name: 'acp', title: 'ACP', version: '0.3.1' } } },
+    { method: 'initialized' },
+    { id: 2, method: 'model/list', params: { limit: 100 } },
+    { id: 3, method: 'config/read', params: { includeLayers: false } },
+  ],
+  read(answers, last) {
+    const listed = answers.find(answer => answer.id === 2)?.result?.data;
+    const config = answers.find(answer => answer.id === 3);
+    if (!Array.isArray(listed) || (!config && !last)) return undefined;
+    const shown = listed.filter(entry => !entry?.hidden && isModelName(entry?.model));
+    const models = shown.map((entry): Model => ({ id: entry.model, ...(typeof entry.displayName === 'string' && entry.displayName ? { name: entry.displayName } : {}), free: false }));
+    const { model, model_provider: provider } = config?.result?.config ?? {};
+    // Codex lists what the account can use. A model in its settings that is
+    // not there would only fail, unless it comes from a provider of the
+    // person's own, which Codex does not list.
+    const usable = models.some(known => known.id === model) || (provider && provider !== 'openai');
+    return withCurrent(models, usable ? model : shown.find(entry => entry.isDefault)?.model);
+  },
+};
+
 const claude: AgentDefinition = {
   id: 'claude',
   name: 'Claude Code',
@@ -132,6 +217,8 @@ const claude: AgentDefinition = {
   docs: 'https://code.claude.com/docs/en/setup',
   statusArgs: ['auth', 'status'],
   signInArgs: ['auth', 'login'],
+  signInByBrowser: true,
+  askModels: claudeModels,
   readOnly: true,
   parseStatus(output) {
     try {
@@ -164,6 +251,8 @@ const codex: AgentDefinition = {
   docs: 'https://github.com/openai/codex',
   statusArgs: ['login', 'status'],
   signInArgs: ['login'],
+  signInByBrowser: true,
+  askModels: codexModels,
   readOnly: true,
   parseStatus(output) {
     const using = /logged in using (.+)/i.exec(output);

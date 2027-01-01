@@ -69,9 +69,13 @@ export interface UsageWindow {
 
 export interface ModelInfo {
   id: string;
+  /** What its maker calls it, when the agent says. */
+  name?: string;
   free: boolean;
   /** Set when the model runs on this computer. */
   local?: boolean;
+  /** Set on the one the agent uses when none is picked. */
+  current?: boolean;
 }
 
 export interface AgentInfo {
@@ -95,8 +99,10 @@ export interface AgentInfo {
   /** What the person should do next, as text, when something is missing. */
   next: string | null;
   install: string;
-  /** The terminal command that opens this tool's own sign-in. Never run by the app. */
+  /** The terminal command that opens this tool's own sign-in, for people who work there. */
   connectCommand: string;
+  /** True when the app can open this tool's sign-in, which the person finishes in their browser. */
+  signInHere: boolean;
   usage: {
     /** null when the agent has reported nothing. */
     remainingPercent: number | null;
@@ -118,8 +124,15 @@ export interface AgentsResponse {
   local: LocalModels;
 }
 
+/** A sign-in the app opened. It belongs to the person: acp only waits for the tool to say it ended. */
+export interface SignInProgress {
+  state: 'idle' | 'waiting' | 'signed-in' | 'failed';
+  /** Why it failed, in words for the person. */
+  message: string | null;
+}
+
 export interface ConnectResponse {
-  /** Signing in opens a browser and belongs to the person, so the app hands back the command. */
+  /** The command that signs in from a terminal. */
   command: string;
   steps: string | null;
 }

@@ -354,3 +354,16 @@ dialog.modal::backdrop{background:#0007}
 .queue-note{padding:8px 12px;margin:0;border-top:1px solid var(--line);overflow-y:auto}
 .flip{transform:rotate(180deg)}
 @media (max-width:650px){.queue{width:calc(100% - 20px)}.queued-actions .icon-btn{min-width:30px;padding:6px 4px}}
+
+/* Signing in, and what went wrong */
+.sign-in{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px}
+.popover .sign-in{padding:4px 10px 10px;margin-top:0}
+.ask-sign-in{padding:10px 12px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.more{flex-basis:100%;font-size:var(--text-xs);color:var(--muted)}
+.more summary{cursor:pointer;width:fit-content}
+.more summary:hover{color:var(--ink)}
+.more .cmd{margin-top:6px;display:inline-block}
+.problem{align-items:flex-start}
+.problem p{margin:4px 0 0;color:var(--secondary)}
+.problem .more{margin-top:10px}
+.raw{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-md);padding:8px 10px;margin:6px 0 0;max-height:240px;overflow:auto}

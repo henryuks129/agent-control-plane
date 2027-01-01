@@ -8,7 +8,7 @@ import { agentById } from '../src/providers/registry.js';
 
 const agent = (change: Partial<AgentInfo>): AgentInfo => ({
   id: 'x', name: 'Agent X', readiness: 'ready', installed: true, version: null, signedIn: true, detail: 'Signed in', models: null, canStartThreads: true,
-  threadModes: ['ask', 'edit'], notYetTried: false, next: null, install: 'npm install -g x', connectCommand: 'acp connect x', usage: { remainingPercent: null, windows: [] }, ...change,
+  threadModes: ['ask', 'edit'], notYetTried: false, next: null, install: 'npm install -g x', connectCommand: 'acp connect x', signInHere: false, usage: { remainingPercent: null, windows: [] }, ...change,
 });
 
 // ---- Why an agent can or cannot be picked ----
@@ -23,10 +23,16 @@ test('an agent whose sign-in cannot be checked can be picked, and says so', () =
 
 test('an agent that cannot be picked gives the reason and the fix', () => {
   assert.deepEqual(agentState(agent({ readiness: 'not-installed', installed: false, canStartThreads: false })), { usable: false, label: 'Not installed', fix: 'Install it:', command: 'npm install -g x' });
-  assert.deepEqual(agentState(agent({ readiness: 'signed-out', signedIn: false, canStartThreads: false })), { usable: false, label: 'Signed out', fix: 'Sign in from your terminal:', command: 'acp connect x' });
   assert.deepEqual(agentState(agent({ canStartThreads: false, threadModes: [] })), { usable: false, label: 'Single runs only', fix: 'Threads do not work with this agent yet. Use it from your terminal:', command: 'acp run x' });
   // Found, but refused, such as an unsafe path on Windows: the reason is in the detail.
   assert.deepEqual(agentState(agent({ readiness: 'unchecked', signedIn: null, canStartThreads: false, detail: 'its path is unsafe' })), { usable: false, label: 'Cannot be started', fix: 'its path is unsafe' });
+});
+
+test('a signed-out agent can be picked, and says it needs a sign-in to work', () => {
+  const out = agent({ readiness: 'signed-out', signedIn: false, canStartThreads: false });
+  assert.deepEqual(agentState(out), { usable: true, signIn: true, label: 'Not signed in' });
+  assert.equal(agentState({ ...out, threadModes: [] }).usable, false, 'signing in would not help');
+  assert.equal(agentState({ ...out, threadModes: ['edit'] }, 'ask').usable, false);
 });
 
 test('an agent with no read-only mode cannot take over a read-only thread', () => {
@@ -48,7 +54,9 @@ test('a new thread never gets an agent that would turn read-only into editing', 
   assert.equal(pick([editOnly, both], null, 'ask'), 'both');
   assert.equal(pick([editOnly, both], 'edits', 'ask'), 'both', 'the remembered agent does not change the mode');
   assert.equal(pick([editOnly, both], 'edits', 'edit'), 'edits');
-  assert.equal(pick([out, editOnly, both], 'out', 'edit'), 'edits', 'one that signed out since gives way');
+  assert.equal(pick([out, editOnly, both], 'out', 'edit'), 'out', 'the person\'s choice stands; acp asks for the sign-in when it is used');
+  assert.equal(pick([out, editOnly, both], null, 'edit'), 'edits', 'without a choice, one that is signed in');
+  assert.equal(pick([out], null, 'edit'), 'out');
   assert.equal(pick([editOnly], 'edits', 'ask'), undefined, 'none, rather than one that may edit');
 });
 

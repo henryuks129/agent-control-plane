@@ -8,6 +8,7 @@
 //   /healthz        for container health checks
 //   anything else   the web app's page, so its own addresses work on reload
 
+import { openProgram } from '../providers/open.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -75,7 +76,7 @@ export function startUi(settings: Pick<Settings, 'dataDir' | 'worktreeDir'>, por
   let sessions:ReturnType<typeof createSessionsApi>|undefined;
   const sessionsApi:ReturnType<typeof createSessionsApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/sessions'))return Promise.resolve(false);if(!sessions){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir};sessions=createSessionsApi(where,sessionDeps(where),{token,trusted:origins,authorized:authorize.authorized});}return sessions(request,response,url);};
   let app:ReturnType<typeof createAppApi>|undefined;
-  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir,version:version()};app=createAppApi(where,sessionDeps(where),origins);}return app(request,response,url);};
+  const appApi:ReturnType<typeof createAppApi>=(request,response,url)=>{if(!url.pathname.startsWith('/api/app/'))return Promise.resolve(false);if(!app){const where={root:process.cwd(),worktreeDir:settings.worktreeDir,dataDir:settings.dataDir,version:version()};app=createAppApi(where,sessionDeps(where),origins,undefined,{rpc:rpcSession,open:openProgram});}return app(request,response,url);};
 
   const allowedHosts=allowedHostNames(env,host);
   const server = http.createServer(async (request, response) => {

@@ -1,6 +1,8 @@
 // The message box. `/` lists acp's words and the project's skills (real,
 // from the server); `@` picks the agent for a new thread. Controls the
 // design shows but acp cannot do yet are visible, disabled and marked "soon".
+import { agentState, modelName } from '../../../src/app/agent-state';
+import { SignIn } from './SignIn';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
@@ -80,6 +82,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
   }, [menu, slash]);
 
   const current = agents.find(candidate => candidate.id === agent);
+  const needsSignIn = Boolean(current && agentState(current, needs, Boolean(onMode)).signIn);
+  // Asked for only when the person tries to use the agent, and gone once they send or pick another.
+  const [askSignIn, setAskSignIn] = useState<string | null>(null);
   const query = menu === 'slash' && text.startsWith('/') ? text.slice(1).split(/\s/)[0].toLowerCase() : '';
   const slashItems = useMemo(() => (slash ?? []).filter(entry => entry.label.slice(1).toLowerCase().startsWith(query)).slice(0, 40), [slash, query]);
   const atItems = usableAgents(agents, needs);
@@ -122,7 +127,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
   const send = async () => {
     const message = text.trim();
     if (!message || sending || blocked || uploading) return;
+    if (needsSignIn && current) { setMenu(''); setAskSignIn(current.id); return; }
     setSending(true);
+    setAskSignIn(null);
     try {
       if (await onSend(message, context())) { setText(''); setFiles([]); setFolders([]); setSkills([]); setMcp([]); }
     } finally {
@@ -215,6 +222,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
         {menu === 'model' && current && onModel && (
           <ModelMenu agent={current} model={model} canClear={canClearModel} onPick={next => { onModel(next); setMenu(''); area.current?.focus(); }} onClose={() => { setMenu(''); area.current?.focus(); }} />
         )}
+        {current && askSignIn === current.id && (
+          <div className="ask-sign-in">{needsSignIn && <span className="sm">You’re not signed in to {current.name}. Sign in, then send your message: it stays here.</span>}<SignIn agent={current} /></div>
+        )}
         {(chips.length > 0 || uploading > 0) && (
           <div className="chips">
             {chips.map(chip => <span className="chip-x" key={chip.key}><Icon name={chip.icon} /><span>{chip.label}</span><button onClick={chip.remove} aria-label={`Remove ${chip.label}`}><Icon name="close" /></button></span>)}
@@ -235,9 +245,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
           ) : current ? (
             <span className="row xs secondary" style={{ padding: '0 6px' }}><AgentMark agent={current.id} name={current.name} size="sm" /><span className="lbl">{current.name}</span></span>
           ) : null}
-          {onModel && current?.canStartThreads && (
-            <button className="quiet" aria-label={`Choose the model. Now: ${model ?? 'default'}`} aria-haspopup="dialog" aria-expanded={menu === 'model'} onClick={() => setMenu(menu === 'model' ? '' : 'model')}>
-              <span className="model-name">{model ?? 'Default model'}</span><Icon name="down" />
+          {onModel && current && (current.canStartThreads || needsSignIn) && (
+            <button className="quiet" aria-label={`Choose the model. Now: ${model ? modelName(current, model) : 'default'}`} aria-haspopup="dialog" aria-expanded={menu === 'model'} onClick={() => setMenu(menu === 'model' ? '' : 'model')}>
+              <span className="model-name">{model ? modelName(current, model) : 'Default model'}</span><Icon name="down" />
             </button>
           )}
           {onMode && mode && (
