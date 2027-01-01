@@ -120,6 +120,40 @@ const tokenWarning = (token: string) => `Git tracks acp's API token (${token}). 
 
 const quoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
+/** Pauses between tries, about 0.6 seconds in all: far longer than a write or a read of a small file takes. */
+const PAUSES_MS = [10, 20, 40, 80, 160, 320];
+/** What Windows answers when another program has the file open. */
+const inUse = (error: unknown) => ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '');
+
+/**
+ * Writes the ignore list in acp's own folder. Two acp processes starting at
+ * once both write it, outside the repository lock, and Windows refuses to
+ * replace a file the other one, or its Git, has open. So a refused write is
+ * tried again for a moment, here only: every other list and file acp writes
+ * may hold lines that are not acp's, which a second try could replace. For the
+ * same reason it stops when this list holds anything but acp's line.
+ */
+async function writeOwnList(file: string) {
+  let refused: unknown;
+  for (const ms of [0, ...PAUSES_MS]) {
+    if (refused) {
+      await new Promise(resolve => setTimeout(resolve, ms));
+      try {
+        if (!fs.readFileSync(file, 'utf8').split(/\r?\n/).includes('*')) throw refused;
+      } catch (error) {
+        if (error === refused) throw error;
+        // Not written until acp has seen whose lines the list holds; a missing one holds none.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+      }
+    }
+    try { addIgnoreLine(file, '*'); return; } catch (error) {
+      if (!inUse(error)) throw error;
+      refused = error;
+    }
+  }
+  throw refused;
+}
+
 /**
  * Adds acp's data and worktree folders to Git's ignore list when they are
  * inside the repository `root` belongs to. Returns warnings for the person:
@@ -205,7 +239,7 @@ export async function protectAcpFolders(root: string, folders: { dataDir: string
     const own = path.join(top, relative, '.gitignore');
     try {
       fs.mkdirSync(path.dirname(own), { recursive: true });
-      addIgnoreLine(own, '*');
+      await writeOwnList(own);
     } catch (error) {
       throw new Error(`acp could not add ${own} (${error instanceof Error ? error.message : String(error)}), which keeps Git from offering acp's API token, logs and worktrees as files to commit, so acp did not start.\n`
         + 'Make that folder writable, or set ACP_DATA_DIR and ACP_WORKTREE_DIR to folders outside this project.');

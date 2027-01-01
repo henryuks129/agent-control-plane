@@ -15,11 +15,11 @@ It can reach everything they can.
 | Repositories | Agents edit code in worktrees, and approved patches are applied to them. A bad patch can change CI, `.acp/rules/` or anything else. |
 | Shared memory (`.acp/`) | Every agent reads it and Git shares it with everyone on the project. A secret or a hostile instruction in it spreads widely. |
 | Local data (`.data/`) | SQLite (`acp.sqlite`: sessions, tasks, checkpoints and possibly legacy encrypted GitHub records until explicit cleanup) and agent output logs. |
-| The web server (`acp ui`, port 4317) | Lists tasks and output, starts agents, and approves and applies patches. Its APIs require the instance bearer token; there is no ACP account sign-in. |
+| The web server (`acp ui`, port 4317) | Lists tasks and output, starts agents, and approves and applies patches. A browser run by this user connects automatically with a private session cookie; there is no ACP account sign-in. |
 | The MCP server (`acp mcp`) | Lets agents read memory, propose rules and write checkpoints. It runs over stdio. |
 | Imported configs (`acp import`) | Copies skills and MCP servers from other agents' folders into the project. |
 | Imported chats (`acp chats`) | Reads Claude Code transcripts and Codex threads for this repository, and copies the ones the user picks into `acp.sqlite`. The agents' own files are only read. |
-| Instance access token | Possession grants access to that ACP instance's projects and agent controls. It is an operator secret, not a separate user's account. |
+| Instance secret (`api-token` in the data folder, private to this user) | Stops another web page, or another account on the computer, from driving the agents. Only acp's own programs use it: `acp open`, and the desktop app, which adds it to its window's requests in its main process where the page cannot read it. No person is ever shown it, or asked to find, copy, paste or set it. Possession grants that instance's projects and agent controls. |
 | CI and releases | GitHub Actions with write tokens on some events. |
 
 ## Who might attack it
@@ -44,7 +44,7 @@ is missing from your copy, your copy predates the protection.
 
 | Attack | Protection | Where |
 |---|---|---|
-| Web page reads or drives the server | Every `/api/` request, including streams, requires the instance bearer token. Host checks and same-origin JSON write checks remain additional protections; they do not replace authentication. The static app shell and health check contain no project data. | `src/app/access.ts`, `src/cli/guard.ts` |
+| Web page reads or drives the server | Every `/api/` request, including streams, requires a valid browser session or instance bearer token. A browser session opens only for a POST from this server's own page: loopback Host, exact same Origin, no forwarding headers. On a loopback-bound server ACP then checks which system user owns the other end of that exact connection (both addresses and ports; `/proc/net/tcp` on Linux, `lsof` on macOS). This user is let in. Another user is refused. Where the owner cannot be shown (Windows for now, Docker, a check that fails or times out, a connection that closes during the check) only a single-use code opens the session. `acp start` prints a link holding one, valid for 15 minutes, where it cannot check (Windows, a container; not inside the desktop app); `acp open` makes a fresh one, valid for two minutes. Codes are minted only for a holder of the instance secret, which `acp open` proves by answering a fresh, single-use challenge (HMAC-SHA256), never by sending it, after the server has proved the same; a program listening on the port in acp's place learns nothing and opens no browser. Both proofs name the address and port the exchange happened on, and `acp open` follows no redirect, so such a program cannot pass the exchange on to an acp at another port, or at another address on the same port (acp on 0.0.0.0, reached through a LAN address). Any good code that arrives is spent, needed or not. Codes are compared in constant time, and five wrong guesses spend them all. `acp open` hands the browser a page only this user can read, not a command line, and the code travels in the address fragment, which reaches no server log or Referer. Cookies are HttpOnly, SameSite Strict and expire after eight hours. Remote visitors receive a labelled sample preview, not the owner's data. Host checks and same-origin JSON write checks remain additional protections. | `src/app/access.ts`, `src/cli/guard.ts` |
 | Web page or other machine reaches the server | Binds to `127.0.0.1` by default. Docker publishes on `127.0.0.1` only. | `src/cli/config.ts`, `compose.yaml` |
 | Shell injection through a request | Agents start without a shell. The request goes on standard input, never the command line. Windows `.cmd` arguments are quoted, or refused if they cannot be quoted safely. | `src/providers/detect.ts`, `src/process/launch.ts` |
 | A flag smuggled in as a model name | Model names must start with a letter or digit. | `checkModelName` in `src/providers/registry.ts` |
@@ -62,11 +62,26 @@ is missing from your copy, your copy predates the protection.
 These need a design decision and are tracked in the security review, not
 fixed by default:
 
-- **One token controls one instance.** The instance bearer token protects API
-  reads and writes; there are no separate users or per-project permissions.
-  Anyone given this token can use the agents signed in on that machine.
-  Loopback blocks other machines, not other local accounts. Keep the token,
-  data and worktree folders private and use HTTPS or a private tunnel remotely.
+- **One local machine is one workspace trust boundary.** There are no separate
+  users or per-project permissions. Another OS account on the same computer
+  cannot open a browser session: the owner check refuses it, and it cannot
+  read the token that mints `acp open` codes. Any program run by this same
+  user can, including a TCP forwarder (such as an SSH tunnel) that this user
+  runs for other people: ACP sees the forwarder, not the people behind it, so
+  do not forward ACP's port. Forwarding headers are still refused.
+  Not yet checked: a browser on Windows reaching acp in WSL2 may arrive
+  through a relay owned by another user and be refused even with a code,
+  and a sandboxed Linux browser (such as a snap) may not be able to read
+  the page `acp open` writes to the temporary folder; there, open the
+  link `acp start` printed. Bearer
+  credentials still grant programmatic control of one instance and must stay
+  private. Browser sessions are held in memory and end when ACP restarts.
+  A reverse proxy or public bind does not automatically grant browser access.
+  Set `ACP_PUBLIC_BASE_URL` before exposing a loopback listener through any
+  proxy. That setting disables automatic local browser sessions. ACP cannot
+  distinguish a local caller from an undeclared proxy that rewrites Host and
+  strips every forwarding header; that deployment is unsupported.
+  Keep data and worktree folders private and use HTTPS for remote API clients.
   Running ACP on your own computer uses your own installed agents; opening
   someone else's server does not discover tools on your computer.
 - **A worktree is not a sandbox.** In `edit` mode, and always for agents
