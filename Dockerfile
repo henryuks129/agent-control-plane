@@ -23,7 +23,9 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/web/dist ./web/dist
 # The shipped design skills are read at run time, next to the built code.
 COPY design-library/skills ./design-library/skills
-RUN mkdir -p /var/lib/acp/artifacts && chown -R node:node /app /var/lib/acp
+# `docker compose exec acp acp open` signs a browser in, so `acp` must be a command here.
+RUN printf '#!/bin/sh\nexec node /app/dist/src/cli/main.js "$@"\n' > /usr/local/bin/acp && chmod 755 /usr/local/bin/acp \
+ && mkdir -p /var/lib/acp/artifacts && chown -R node:node /app /var/lib/acp
 USER node
 EXPOSE 4317
 # Docker marks the container unhealthy if the web interface stops answering.

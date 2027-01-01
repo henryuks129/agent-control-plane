@@ -186,7 +186,12 @@ and leaves the queue paused.
 when they added it, or pressed Resume. A queue holding a message agreed to
 before the restart is paused by the first command, request or worker that
 looks at the sessions, before it can start anything. Only that time counts: a
-turn run since, or an edit, is not a Resume.
+turn run since, or an edit, is not a Resume. Opening the app counts as a
+restart even if only the terminal was used before, so the message shown says
+that the work was queued before acp or the computer last started.
+
+A pause keeps its reason until a turn is stopped: a stop that finds nothing
+running, or cannot be confirmed, does not replace what the person was told.
 
 **Stop.** Stop cancels the turn that is open. If that turn came from the queue
 and its worker had not yet taken it, the message is cancelled with it: it
@@ -208,7 +213,11 @@ again.
 **Who starts the next message.** The worker, after its own turn, so a queue
 moves on with the app closed, as a turn does. The server also looks every two
 seconds, for a slot freed by a stop or a lost worker, and so does
-`acp follow` while the session it follows is idle with messages waiting. When
+`acp follow` while the session it follows is idle with messages waiting. With
+the app closed, the worker stays until its agent is confirmed gone; if it is
+lost before that, `acp follow` and `acp sessions` start what waits. `acp
+sessions` starts only what it lists, or the one session it is asked about: a
+look at one project starts no agent in another. When
 several sessions wait for a slot, the one idle longest goes first.
 
 **Approval.** A turn is opened only if the session has no decision, checked
@@ -233,7 +242,10 @@ it starts.
 **Going back to an older version.** An ACP from before the queue neither shows
 nor starts queued messages; they are there again after the next upgrade. If it
 ended a turn that was opened for a queued message, the message comes back
-paused, with a note to check whether it ran. A turn it finished or stopped is
+paused, with a note to check whether it ran. That note is kept with the
+message: it stays beside any newer reason for the pause until the person
+resumes the queue or removes the message. The pause's reason repeats it, for an
+ACP that has the queue but does not know of notes kept with messages. A turn it finished or stopped is
 not sent again. If it stopped a turn, or ended one that needed the person,
 what waited behind that turn stays paused until Resume.
 

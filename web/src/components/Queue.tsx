@@ -9,7 +9,7 @@ import { AgentMark, ContextChips } from './ui';
 const PAUSED = {
   failed: 'Paused: the last turn needs you.',
   stopped: 'Paused because you stopped the agent.',
-  restarted: 'Paused because acp or this computer restarted.',
+  restarted: 'Paused: this was queued before acp or this computer last started.',
   'not-started': 'Paused: the next message could not start.',
 };
 
