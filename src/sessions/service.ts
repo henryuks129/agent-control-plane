@@ -34,7 +34,7 @@ export interface SessionDeps {
   /** Used by the worker: true once its agent (`agent`, when known) and whatever that started have exited. */
   settle?: (agent?: number) => Promise<boolean>;
   /** Used by the worker: how to start the tool its agent asks the person with. */
-  askTool?: (sessionId: string, turn: number, launch: string) => AskTool | undefined;
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool | undefined | Promise<AskTool | undefined>;
   /** How often to check on a worker, in ms. */
   pollMs?: number;
   /** How long a worker gets to end after each request to stop, in ms. */

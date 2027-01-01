@@ -147,7 +147,7 @@ export interface TurnDeps {
   /** How long `settle` may take before the log says what is being waited for, in ms. */
   settleNoteMs?: number;
   /** How to start the tool the agent asks the person with. Without it, the agent has none. */
-  askTool?: (sessionId: string, turn: number, launch: string) => AskTool | undefined;
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool | undefined | Promise<AskTool | undefined>;
 }
 
 const SETTLE_TRIES = 3;
@@ -189,12 +189,14 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     if (!store.adopt(sessionId, turn.n, process.pid, session.launch)) return;
     const log = outputFile(where.dataDir, sessionId);
     let emit: ReturnType<typeof eventWriter> | undefined;
+    let tool: AskTool | undefined;
 
     try {
       emit = eventWriter(where.dataDir, sessionId, turn.n);
       append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
       emit('request', turn.request);
-      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, deps);
+      tool = session.launch ? await deps.askTool?.(session.id, turn.n, session.launch) : undefined;
+      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, deps, tool);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (store.turnOpen(sessionId, turn.n)) {
@@ -207,20 +209,21 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
 
       }
 
+    } finally {
+      if (tool && 'url' in tool) tool.close?.();
     }
   } finally {
     store.close();
   }
 }
 
-async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, emit: ReturnType<typeof eventWriter>, deps: TurnDeps) {
+async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, emit: ReturnType<typeof eventWriter>, deps: TurnDeps, tool: AskTool | undefined) {
   const agent = agentById(session.agent)!;
   // No conversation yet: this turn starts one. Claude Code takes an ID chosen
   // here; it is recorded once the turn shows the conversation exists.
   const firstTurn = !session.agentSessionId;
   const chosenId = firstTurn ? newAgentSessionId(session.agent) : session.agentSessionId;
   const configFile = path.resolve(dataDir, 'sessions', session.id, 'ask-tool.json');
-  const tool = session.launch ? deps.askTool?.(session.id, n, session.launch) : undefined;
   const ask = tool ? askSetup(session.agent, tool, { configFile, platform: process.platform, env: process.env }) : undefined;
   const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier, ask !== undefined) : request;
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);

@@ -281,8 +281,14 @@ An agent that outlives its turn can no longer ask.
 and control characters are removed from its text, which is shown as plain
 text. It is added to the turn's own settings and never to the person's. Where
 it cannot be passed safely (some paths on Windows), the agent runs without it,
-and is not told about it. So it does in the desktop app on Windows, whose
-binary passes nothing over standard input and output.
+and is not told about it.
+
+The agent starts the tool as a program. The desktop app's binary passes nothing
+over standard input and output on Windows, so there the turn's worker serves
+the same tool on `127.0.0.1` while the turn goes on. The address is random and
+new each turn, a request from a web page is refused, and all it can do is ask a
+question in that turn. Serving it everywhere was not chosen: a started program
+opens no port.
 
 **In the terminal.** `acp sessions <session>` shows the questions and
 `acp answer <session> "<answer>"...` answers them, in order. The number of a

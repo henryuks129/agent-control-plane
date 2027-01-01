@@ -14,7 +14,7 @@ import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
 import { askSetup, askTool } from '../src/sessions/ask.js';
 import { sessionTurnArgs } from '../src/sessions/agents.js';
 import { runSessionsCommand } from '../src/sessions/cli.js';
-import { askLaunch } from '../src/sessions/process.js';
+import { askLaunch, askToolFor } from '../src/sessions/process.js';
 import { answerQuestion, readQueue, sendOrQueue, startQueued } from '../src/sessions/queue.js';
 import { followSession, sendFollowUp, showSession, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore, type Session } from '../src/sessions/store.js';
@@ -335,6 +335,63 @@ test('on Linux the desktop app is given the display it cannot start without, by 
   assert.ok(askSetup('codex', tool, at)!.args.includes("mcp_servers.acp_session.env={DISPLAY=':0',XDG_RUNTIME_DIR='/run/user/1'}"));
   assert.deepEqual(JSON.parse(askSetup('opencode', tool, at)!.env!.OPENCODE_CONFIG_CONTENT).mcp.acp_session.environment, env);
   assert.equal(askSetup('codex', { ...tool, env: { DISPLAY: "it's" } }, at), undefined);
+});
+
+/** What the desktop app on Windows is: its binary passes nothing over standard input and output. */
+const WINDOWS_APP = { execPath: 'C:\\acp\\acp.exe', execArgv: [], entry: 'main.js', env: {}, electron: true, platform: 'win32' as NodeJS.Platform };
+
+test('where the app cannot be started as the tool, the worker serves it on this computer for its own turn', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  const turn = p.get(id);
+  const tool = (await askToolFor({ dataDir: p.where.dataDir, sessionId: id, turn: turn.turns, launch: turn.launch! }, WINDOWS_APP))!;
+  assert.ok('url' in tool);
+  const post = (body: unknown, url = tool.url, headers = {}) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  try {
+    assert.match(tool.url, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}$/);
+    const opened = await post({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+    assert.match(opened.headers.get('content-type')!, /application\/json/);
+    assert.equal((await opened.json()).result.protocolVersion, '2025-06-18');
+    assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
+    assert.equal((await fetch(tool.url)).status, 405, 'it sends nothing on its own');
+    // Another program, or a web page, that does not have the address or comes from a browser.
+    const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_user', arguments: { questions: [COLOUR] } } };
+    assert.equal((await post(call, new URL('/', tool.url).href)).status, 404);
+    assert.equal((await post(call, `${tool.url}0`)).status, 404);
+    assert.equal((await post(call, tool.url, { origin: 'https://example.com' })).status, 403);
+    assert.equal((await post('{')).status, 400);
+    assert.equal((await post('x'.repeat(300_000))).status, 413);
+    assert.equal(p.get(id).question, undefined);
+    assert.match((await (await post(call)).json()).result.content[0].text, /End your turn/);
+    assert.deepEqual(p.get(id).question!.questions, [COLOUR]);
+  } finally { tool.close!(); }
+  await assert.rejects(post({ jsonrpc: '2.0', id: 2, method: 'ping' }));
+});
+
+test('each agent takes the tool by its address, and reaches it past a proxy', () => {
+  const tool = { url: 'http://127.0.0.1:4321/abc' };
+  const at = { configFile: 'C:\\data\\ask.json', platform: 'win32' as const, env: {} };
+  assert.deepEqual(JSON.parse(askSetup('claude', tool, at)!.config!), { mcpServers: { acp_session: { type: 'http', url: tool.url } } });
+  const codex = askSetup('codex', tool, at)!;
+  assert.ok(codex.args.includes(`mcp_servers.acp_session.url='${tool.url}'`));
+  assert.ok(codex.args.includes("mcp_servers.acp_session.tools.ask_user.approval_mode='approve'"));
+  assert.ok(!codex.args.some(arg => arg.includes('.command=')));
+  assert.equal(codex.env, undefined);
+  assert.deepEqual(JSON.parse(askSetup('opencode', tool, at)!.env!.OPENCODE_CONFIG_CONTENT).mcp.acp_session, { type: 'remote', url: tool.url });
+  for (const agent of ['claude', 'codex', 'opencode'] as const) {
+    assert.equal(askSetup(agent, tool, { ...at, env: { https_proxy: 'http://proxy:1', no_proxy: 'intranet' } })!.env!.NO_PROXY, 'intranet,127.0.0.1');
+    assert.equal(askSetup(agent, TOOL, { ...at, env: { https_proxy: 'http://proxy:1' } })!.env?.NO_PROXY, undefined);
+  }
+});
+
+test('the worker closes what it served when its turn ends, also when the turn fails', async () => {
+  const p = setup();
+  const { id } = await p.start();
+  let closed = 0;
+  const serving = { ...p.deps, askTool: async () => ({ url: 'http://127.0.0.1:1/x', close: () => { closed++; } }) };
+  await runTurn(p.where, id, { run: async () => { throw new Error('broken'); }, askTool: serving.askTool });
+  assert.equal(closed, 1);
+  assert.equal(p.get(id).status, 'needs you');
 });
 
 test('an agent that is not given the tool is not told to use it', async () => {

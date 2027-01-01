@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentEnv, runCommand } from '../providers/detect.js';
-import type { AskedBy, AskTool } from './ask.js';
+import type { AskedBy, AskTool, StartedTool } from './ask.js';
+import { serveAsk } from './ask-server.js';
 import type { SessionDeps } from './service.js';
 
 /** ACP's own entry point, whether it runs built (`.js`) or from the sources (`.ts`). */
@@ -46,10 +47,9 @@ const DISPLAY_VARIABLES = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNT
 /**
  * How an agent starts the tool that asks the person. In the desktop app this
  * too is a mode of the app's own binary. On Windows that binary passes nothing
- * over standard input and output, so there is no tool to give: the agent would
- * be told to use one that never answers.
+ * over standard input and output, so it cannot be started as the tool.
  */
-export function askLaunch(by: AskedBy, host: Host): AskTool | undefined {
+export function askLaunch(by: AskedBy, host: Host): StartedTool | undefined {
   const turn = [by.dataDir, by.sessionId, String(by.turn), by.launch];
   if (!host.electron) return { command: host.execPath, args: [...host.execArgv, host.entry, 'sessions:ask', ...turn] };
   if (host.platform === 'win32') return undefined;
@@ -62,6 +62,9 @@ export function askLaunch(by: AskedBy, host: Host): AskTool | undefined {
   };
 }
 
+/** The tool for one turn: a program the agent starts, or else served by this worker. */
+export const askToolFor = async (by: AskedBy, host: Host): Promise<AskTool | undefined> => askLaunch(by, host) ?? serveAsk(by);
+
 /** `spawnWorker` stands in for spawn in tests. */
 export function realSessionDeps(where: { root: string; dataDir: string }, list: ProcessLister = listProcesses, spawnWorker: typeof spawn = spawn, settleWaitMs?: number): SessionDeps {
   return {
@@ -73,7 +76,7 @@ export function realSessionDeps(where: { root: string; dataDir: string }, list: 
     // end it.
     settle: agent => holdUntilSettled(() => settleOwnGroup({ agent, list }), settleWaitMs),
     // The agent starts it in the session's worktree, so the data folder is given in full.
-    askTool: (sessionId, turn, launch) => askLaunch({ dataDir: path.resolve(where.dataDir), sessionId, turn, launch },
+    askTool: (sessionId, turn, launch) => askToolFor({ dataDir: path.resolve(where.dataDir), sessionId, turn, launch },
       { execPath: process.execPath, execArgv: process.execArgv, entry: entryPoint(), env: process.env, electron: Boolean(process.versions.electron), platform: process.platform }),
     startWorker(sessionId, turn, launchId) {
       // The worker's own errors (not the agent's output) go to a file beside

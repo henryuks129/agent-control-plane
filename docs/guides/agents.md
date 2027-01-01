@@ -253,6 +253,3 @@ acp answer fix-login 2 "240 px"
 ```
 
 What is queued waits until you have answered. Stop cancels the question.
-
-In the desktop app on Windows agents cannot ask this way yet. Look for a question
-in their reply instead, and answer it with your next message.
