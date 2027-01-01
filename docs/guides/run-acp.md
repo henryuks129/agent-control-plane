@@ -58,7 +58,10 @@ do if it is not. To sign in to one, run `acp connect <agent>`, for example
 ## The desktop app
 
 The desktop app is acp in its own window, with acp's server running inside
-it. From the `agent-control-plane` folder (after step 1):
+it. Once a release is published, you can download an installer instead of
+building it: [The desktop app](desktop.md) says which file to pick and how to
+open it the first time. To run it from the code, from the
+`agent-control-plane` folder (after step 1):
 
 ```bash
 cd desktop
@@ -88,7 +91,10 @@ From your project folder:
 acp start
 ```
 
-acp prints its address, `http://127.0.0.1:4317`. Open it in your browser.
+acp prints its address, `http://127.0.0.1:4317`. Open it in your browser,
+or run `acp open` in another terminal to open it for you. A browser run by
+your own user account connects by itself. On Windows, for now, click the link
+`acp start` prints instead; it works once, and `acp open` gives a new one.
 Then:
 
 1. Click **New thread**. Your project is already selected.

@@ -12,6 +12,7 @@ Start here. Every page in `docs/` is listed below with one line on what it is fo
 - [MCP server](guides/mcp.md): run acp as an MCP server for another agent
 - [Design skills](guides/design-skills.md): the built-in design skills
 - [Docker](guides/docker.md): run acp in Docker, and every setting
+- [The desktop app](guides/desktop.md): which installer to download, and opening it the first time
 - [Desktop app, for developers](../desktop/README.md): build and check the installers
 
 ## Decisions (ADRs)
