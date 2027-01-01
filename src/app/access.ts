@@ -16,11 +16,18 @@ const codeLifetime = 120;
 const challengeLifetime = 60;
 
 /** Both sides prove they hold the secret without sending it: a program
- * listening on the port in acp's place learns nothing it can use. The port
- * is part of the proof, so such a program cannot pass the exchange on to an
- * acp listening on another port. */
-export function proofOf(secret: string, side: 'server' | 'client', port: number | string, nonce: string): string {
-  return createHmac('sha256', secret).update(`acp-${side}\n${port}\n${nonce}`).digest('base64url');
+ * listening on the port in acp's place learns nothing it can use. The address
+ * and port are part of the proof, so such a program cannot pass the exchange
+ * on to an acp at another port, or at another address on the same port (acp
+ * on 0.0.0.0, reached through a LAN address). */
+export function proofOf(secret: string, side: 'server' | 'client', place: string, nonce: string): string {
+  return createHmac('sha256', secret).update(`acp-${side}\n${place}\n${nonce}`).digest('base64url');
+}
+
+/** One spelling of an address and port for both sides: an IPv4 address that
+ * reaches an IPv6 socket is written as IPv4, and no brackets. */
+export function placeOf(address: string, port: number | string): string {
+  return `${address.replace(/^\[|\]$/g, '').replace(/^::ffff:(?=\d+\.)/i, '').toLowerCase()} ${port}`;
 }
 const sameText = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 const wrongCodesAllowed = 5;
@@ -129,7 +136,7 @@ export function accessGate(token: string, options: AccessOptions = {}) {
       const nonce = randomBytes(24).toString('base64url');
       challenges.set(nonce, now() + challengeLifetime * 1000);
       response.writeHead(200, {'content-type':'application/json'});
-      response.end(JSON.stringify({nonce, proof:proofOf(token, 'server', request.socket.localPort ?? '', theirs)}));
+      response.end(JSON.stringify({nonce, proof:proofOf(token, 'server', placeOf(request.socket.localAddress ?? '', request.socket.localPort ?? ''), theirs)}));
       return true;
     }
     if (url.pathname === '/api/access/code') {
@@ -142,7 +149,7 @@ export function accessGate(token: string, options: AccessOptions = {}) {
         const expires = challenges.get(nonce);
         // Spent by any answer, right or wrong: each proof is tried once.
         challenges.delete(nonce);
-        proven = expires !== undefined && expires > now() && sameText(proof, proofOf(token, 'client', request.socket.localPort ?? '', nonce));
+        proven = expires !== undefined && expires > now() && sameText(proof, proofOf(token, 'client', placeOf(request.socket.localAddress ?? '', request.socket.localPort ?? ''), nonce));
       }
       if (request.method !== 'POST' || !(proven || bearer(request))) return refuse(response);
       response.writeHead(200, {'content-type':'application/json'});

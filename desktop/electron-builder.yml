@@ -15,6 +15,10 @@ files:
 extraResources:
   - from: acp
     to: acp
+  # For Linux windows: an AppImage run without desktop integration has no
+  # .desktop file to take the icon from (src/core/window.ts).
+  - from: build/icon.png
+    to: icon.png
 asar: true
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 # Electron's switches that cannot be changed after packaging.
@@ -51,8 +55,11 @@ dmg:
   writeUpdateInfo: false
 win:
   target: [nsis]
-  # Unsigned until a code-signing certificate exists.
-  signAndEditExecutable: false
+  # Unsigned until a code-signing certificate exists. Only signing is off:
+  # turning off signAndEditExecutable would also skip writing acp's icon and
+  # version into acp.exe. The edit is done in JavaScript (resedit), so it
+  # needs no Windows tools, and it keeps the exe's archive-integrity record.
+  signExecutable: false
 nsis:
   oneClick: false
   perMachine: false

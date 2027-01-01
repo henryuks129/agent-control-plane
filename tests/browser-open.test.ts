@@ -115,13 +115,20 @@ test('any good code that arrives is spent, even where it was not needed', async 
 });
 
 test('a challenge lasts a minute', async () => {
-  const {proofOf} = await import('../src/app/access.js');
+  const {proofOf, placeOf} = await import('../src/app/access.js');
   let now = 1000;
   const call = harness({local:false, codes:true, owner:owner('unknown'), now:() => now});
   const asked = await call({path:'/api/access/challenge', headers:{'x-acp-challenge':'c'.repeat(32)}});
   assert.equal(asked.status, 200);
   const nonce = asked.body.nonce as string;
   now += 61_000;
-  const late = await call({path:'/api/access/code', headers:{'x-acp-nonce':nonce, 'x-acp-proof':proofOf(token, 'client', 4317, nonce)}});
+  const late = await call({path:'/api/access/code', headers:{'x-acp-nonce':nonce, 'x-acp-proof':proofOf(token, 'client', placeOf('127.0.0.1', 4317), nonce)}});
   assert.equal(late.status, 401);
+});
+
+test('both sides write an address and port the same way', async () => {
+  const {placeOf} = await import('../src/app/access.js');
+  assert.equal(placeOf('::ffff:127.0.0.1', 4317), placeOf('127.0.0.1', '4317'), 'IPv4 reaching an IPv6 socket');
+  assert.equal(placeOf('[::1]', 4317), placeOf('::1', 4317), 'brackets from an address');
+  assert.notEqual(placeOf('192.168.1.20', 4317), placeOf('127.0.0.1', 4317));
 });
