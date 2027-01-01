@@ -42,8 +42,9 @@ cmake --build build --target whisper-cli -j 3
 mkdir -p ~/.local/bin && cp build/bin/whisper-cli ~/.local/bin/
 ```
 
-If `~/.local/bin` is not on your `PATH`, set `ACP_WHISPER_BIN` to the full path
-of the file.
+acp looks on your `PATH`, then in `~/.local/bin`, `/usr/local/bin` and
+`/opt/homebrew/bin`. If you put the file somewhere else, set `ACP_WHISPER_BIN` to
+its full path.
 
 ### 2. A speech model
 
