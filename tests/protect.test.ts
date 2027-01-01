@@ -93,7 +93,8 @@ function refuseRenames(t: { mock: { method: Function } }, refuse: (to: string) =
 
 const leftovers = (root: string) => (fs.readdirSync(root, { recursive: true }) as string[]).filter(name => name.endsWith('.tmp'));
 const inside = (root: string) => ({ dataDir: path.join(root, '.data'), worktreeDir: path.join(root, 'worktrees') });
-const ownList = (root: string) => path.join(root, 'worktrees', '.gitignore');
+/** As acp names it: Windows runners give the temporary folder a short name too, which `native` spells out. */
+const ownList = (root: string) => path.join(fs.realpathSync.native(root), 'worktrees', '.gitignore');
 
 for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
   test(`acp's own ignore list, refused for a moment, is written once it is free (${code})`, async t => {
