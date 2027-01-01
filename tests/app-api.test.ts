@@ -2112,3 +2112,36 @@ test('a file with a UTF-16 mark counts as read only when it really is UTF-16 tex
     });
   }
 });
+
+test('a change made only of files .gitignore leaves out still names them, and cannot be approved', async () => {
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, '.gitignore'), '*.log\n'), cwd => fs.writeFileSync(path.join(cwd, 'debug.log'), 'trace\n'), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual(review.changes.files, []);
+    const left = review.evidence.checks.find(check => check.name === 'Left out');
+    assert.ok(left, 'a check names what was left out');
+    assert.match(left.detail, /debug\.log/);
+    assert.notEqual((await approve(base, id)).status, 200);
+  });
+});
+
+test('a line already there is not taken as added when the file gains a NUL, whatever its letters', async () => {
+  const line = `café key ${scanToken}\n`;
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), line), cwd => fs.appendFileSync(path.join(cwd, 'notes.txt'), '\0\n'), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.notEqual(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'failed', 'the token was there before');
+    assert.deepEqual(review.evidence.unscanned, ['notes.txt'], 'the NUL still makes it a file the scan cannot fully read');
+  });
+});
+
+test('bytes that are not UTF-8 text and hold no NUL are named as not checked', async () => {
+  const { deflateSync } = await import('node:zlib');
+  // Compressed, with any NUL changed so none is left: data no reading shows, and nothing marks it as binary.
+  const packed = Buffer.from(deflateSync(`key ${scanToken}\nextra0`).map(byte => byte || 1));
+  assert.equal(packed.includes(0), false, 'the case CodeRabbit found: no NUL');
+  assert.throws(() => new TextDecoder('utf-8', { fatal: true }).decode(packed), 'and not UTF-8');
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'packed.bin'), packed), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual(review.evidence.unscanned, ['packed.bin']);
+    assert.notEqual(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'passed');
+  });
+});

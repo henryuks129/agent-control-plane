@@ -279,6 +279,11 @@ function realUtf16(bytes: Buffer): boolean {
   } catch { return false; }
 }
 
+/** Whether the bytes are UTF-8 text; anything else (compressed data, another encoding) may hide what no reading shows. */
+function validUtf8(bytes: Buffer): boolean {
+  try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true; } catch { return false; }
+}
+
 /** The bytes as UTF-16, little or big endian; a last odd byte is dropped. */
 function asUtf16(bytes: Buffer, bigEndian: boolean): string {
   const even = Buffer.from(bytes.subarray(0, bytes.length - (bytes.length % 2)));
@@ -288,13 +293,14 @@ function asUtf16(bytes: Buffer, bigEndian: boolean): string {
 
 /**
  * Every way the scan reads a file. The bytes one to one always (UTF-8, or
- * latin1 when there is a NUL, so an ASCII token shows either way). When the
+ * latin1 when either side of the change has a NUL, so an ASCII token shows
+ * either way and a line both sides share reads the same). When the
  * file starts with a byte order mark or holds a NUL, also as UTF-16 in both
  * byte orders: a mark alone does not make a file UTF-16, and UTF-16 need
  * not have one. A token in any reading counts.
  */
-function readings(bytes: Buffer, wide: boolean): string[] {
-  const out = [bytes.includes(0) ? bytes.toString('latin1') : bytes.toString('utf8')];
+function readings(bytes: Buffer, wide: boolean, latin: boolean): string[] {
+  const out = [latin ? bytes.toString('latin1') : bytes.toString('utf8')];
   if (wide) out.push(asUtf16(bytes, false), asUtf16(bytes, true));
   return out;
 }
@@ -314,13 +320,15 @@ function addedText(shape: { before: Expected[]; result: Expected[] }, contents: 
     const after = contents.get(item.sha)!;
     // A NUL in anything but UTF-16 with a mark, or a mark in front of what
     // is not UTF-16 text, may hold text no reading shows.
-    if (utf16(after) ? !realUtf16(after) : after.includes(0)) notChecked.push(item.path);
+    if (utf16(after) ? !realUtf16(after) : after.includes(0) || !validUtf8(after)) notChecked.push(item.path);
     const from = renamedFrom.get(item.path) ?? item.path;
     const was = shape.before.find(entry => entry.path === from);
     const old = was?.sha ? contents.get(was.sha) : undefined;
     const wide = utf16(after) || after.includes(0);
-    const now = readings(after, wide);
-    const then = old ? readings(old, wide) : [];
+    // One encoding for both sides, so a line they share compares equal.
+    const latin = after.includes(0) || Boolean(old?.includes(0));
+    const now = readings(after, wide, latin);
+    const then = old ? readings(old, wide, latin) : [];
     now.forEach((text, at) => {
       const seen = new Map<string, number>();
       if (then[at] !== undefined) for (const line of then[at].split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);

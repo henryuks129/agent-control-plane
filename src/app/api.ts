@@ -356,13 +356,14 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       checks.push(secrets.length ? { name: 'Secret scan', state: 'failed', detail: `Found in added lines: ${secrets.join(', ')}` }
         : notChecked.length ? { name: 'Secret scan', state: 'unknown', detail: `Not checked, because the scan cannot read them as text: ${notChecked.join(', ')}. No secrets in the rest.` }
         : { name: 'Secret scan', state: 'passed', detail: 'No secrets in added lines' });
-      if (snapshot.ignored.length) checks.push({ name: 'Left out', state: 'unknown', detail: `Not part of this change, because .gitignore covers them: ${listed(snapshot.ignored)}` });
       if (gitlinks.length) checks.push({ name: 'Submodules', state: 'failed', detail: `Moves the submodule pointer of ${gitlinks.join(', ')}` });
       if (!decision) {
         checks.push(overlap.length ? { name: 'Applies to your project', state: 'failed', detail: `You have your own edits in ${overlap.join(', ')}` }
           : applies ? { name: 'Applies to your project', state: 'failed', detail: applies } : { name: 'Applies to your project', state: 'passed', detail: 'Applies cleanly' });
       }
     }
+    // Also when nothing else changed: it says why a file the agent made is not in the change.
+    if (snapshot.ignored.length) checks.push({ name: 'Left out', state: 'unknown', detail: `Not part of this change, because .gitignore covers them: ${listed(snapshot.ignored)}` });
     checks.push({ name: 'Tests', state: 'not-run', detail: "acp has not run this project's tests for this thread" });
 
     const blockedBy = decision ? `Already ${decision.verdict}`
