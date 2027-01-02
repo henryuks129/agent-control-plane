@@ -275,6 +275,8 @@ was given the tool.
 own, and any other message waits in the queue. Stop cancels the question. One
 transaction takes the question and opens the answer's turn, so an answer is
 used once; a turn that never reached the agent leaves the question open again.
+Accepting a question also records the conversation it was asked in, so the
+answer reaches it even if that turn, or its worker, then fails.
 An agent that outlives its turn can no longer ask.
 
 **What the tool may do.** Only ask. It is started for one turn, and secrets

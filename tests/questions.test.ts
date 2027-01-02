@@ -12,7 +12,7 @@ import type { ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
 import { withDecisions } from '../src/app/decisions.js';
 import { handleMessage } from '../src/mcp/server.js';
 import { launchFor } from '../src/process/launch.js';
-import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
+import { commandRunner, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
 import { askSetup, askTool } from '../src/sessions/ask.js';
 import { sessionTurnArgs } from '../src/sessions/agents.js';
 import { runSessionsCommand } from '../src/sessions/cli.js';
@@ -169,6 +169,39 @@ test('an answer whose agent turns out not to be installed leaves the question op
   assert.match(p.inputs.at(-1)!, /Blue/);
 });
 
+test('an answer is not used up by anything that goes wrong before the agent starts', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const question = p.get(id).question!.id;
+  // Found, but not a program this computer can run.
+  const broken = path.join(p.root, 'agent.exe');
+  fs.writeFileSync(broken, 'not a program', { mode: 0o644 });
+  const real = commandRunner();
+  let started = 0;
+  const failures: Array<[Parameters<typeof runTurn>[2], RegExp]> = [
+    [{ run: (_binary, args, options) => real(broken, args, options) }, /could not be started/],
+    [{ run: async () => { started++; return ok(); }, askTool: () => { throw new Error('no tool today'); } }, /no tool today/],
+  ];
+  for (const [deps, reason] of failures) {
+    await answerQuestion(p.where, id, { question, answers: ['Red'] }, p.deps);
+    await runTurn(p.where, id, deps);
+    assert.match(p.get(id).reason!, reason);
+    assert.equal(p.get(id).question?.id, question);
+    assert.match(p.get(id).checkpoint!.next, /answer its question/);
+  }
+  assert.equal(started, 0);
+  // An error after the start says nothing about what the agent read.
+  await answerQuestion(p.where, id, { question, answers: ['Red'] }, p.deps);
+  await runTurn(p.where, id, { run: async () => { throw new Error('lost it'); } });
+  assert.equal(p.get(id).question, undefined);
+});
+
+test('a start that fails at once is a result, not an error', async () => {
+  const result = await commandRunner(() => ({ file: '', args: [] }))('agent', [], { input: 'hi' });
+  assert.equal(result.code, null);
+  assert.ok(result.cannotRun);
+});
+
 test('an answer the agent did get is not asked for again when its turn fails', async () => {
   const p = setup();
   const id = await p.asked();
@@ -200,6 +233,42 @@ test('Claude Code keeps its conversation when its first turn asks and then fails
     await answerQuestion(p.where, id, { question: p.get(id).question!.id, answers: ['Red'] }, deps);
     await runTurn(p.where, id, { run });
     assert.equal(p.calls.at(-1)![p.calls.at(-1)!.indexOf('--resume') + 1], conversation);
+  }
+});
+
+test('Claude Code keeps its conversation when the worker dies after it asked', async () => {
+  const p = setup();
+  const status: CommandRunner = async (_binary, args) => (args[0] === '--version' ? ok('2.1.190 (Claude Code)') : ok(JSON.stringify({ loggedIn: true })));
+  const deps = { ...p.deps, run: status };
+  for (const asks of [true, false]) {
+    const { id } = await startSession(p.where, { agent: 'claude', request: 'First', mode: 'ask' }, deps);
+    let conversation = '';
+    let end!: () => void;
+    const ended = new Promise<void>(resolve => { end = resolve; });
+    let begun!: () => void;
+    const running = new Promise<void>(resolve => { begun = resolve; });
+    const turn = runTurn(p.where, id, { run: async (_binary, args) => {
+      conversation = args[args.indexOf('--session-id') + 1];
+      if (asks) p.ask(id);
+      begun();
+      await ended;
+      return ok();
+    } });
+    await running;
+    p.alive.delete(p.get(id).pid!);
+    const { session } = await showSession(p.where, id, deps);
+    assert.equal(session.status, 'needs you');
+    assert.equal(session.agentSessionId, asks ? conversation : undefined);
+    // A follow-up is refused while the question is open, so it is not suggested.
+    assert.equal(/follow-up/.test(session.reason!), !asks);
+    if (asks) {
+      const args: string[][] = [];
+      await answerQuestion(p.where, id, { question: session.question!.id, answers: ['Red'] }, deps);
+      await runTurn(p.where, id, { run: async (_binary, given) => { args.push(given); return ok(); } });
+      assert.equal(args[0][args[0].indexOf('--resume') + 1], conversation);
+    }
+    end();
+    await turn;
   }
 });
 
@@ -583,7 +652,11 @@ test('the terminal does not ask for an answer in a thread that is closed', async
 // The page itself does not scroll, so a card that keeps its height pushes the message box out of sight.
 test('the question and the queue give way to the message box in a low window', () => {
   const css = fs.readFileSync(path.join(process.cwd(), 'web', 'src', 'app.css'), 'utf8');
-  for (const card of ['queue', 'ask']) assert.doesNotMatch(css.match(new RegExp(`^\\.${card}\\{[^}]*\\}`, 'm'))![0], /flex-shrink:0/);
+  const rule = (name: string) => css.match(new RegExp(`^\\.${name}\\{[^}]*\\}`, 'm'))![0];
+  for (const card of ['queue', 'ask']) assert.doesNotMatch(rule(card), /flex-shrink:0/);
+  // Lower still, the card scrolls as a whole instead of cutting its buttons off.
+  assert.match(rule('queue'), /overflow-y:auto/);
+  for (const part of ['queue ol', 'ask-body']) assert.match(rule(part), /min-height:\d+px/);
 });
 
 test('the log and events say the turn ended with a question, not that something went wrong', async () => {

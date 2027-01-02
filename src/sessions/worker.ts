@@ -190,21 +190,25 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     const log = outputFile(where.dataDir, sessionId);
     let emit: ReturnType<typeof eventWriter> | undefined;
     let tool: AskTool | undefined;
+    // Until then no agent can have read the request, whatever goes wrong.
+    let started = false;
+    const run: CommandRunner = (...call) => { started = true; return deps.run(...call); };
 
     try {
       emit = eventWriter(where.dataDir, sessionId, turn.n);
       append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
       emit('request', turn.request);
       tool = session.launch ? await deps.askTool?.(session.id, turn.n, session.launch) : undefined;
-      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, deps, tool);
+      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, { ...deps, run }, tool);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const notStarted = started ? {} : { notStarted: true as const };
       if (store.turnOpen(sessionId, turn.n)) {
         const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, changed: [], commits: 0, gitInspection: { changed: false, commits: false }, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
         // Kept, so the outcome is not lost if exit cannot be confirmed here.
-        if (deps.settle) store.holdResult(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
+        if (deps.settle) store.holdResult(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint, ...notStarted });
         if (!(await settled(deps, log))) return;
-        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint: { ...checkpoint, ...(await gitState(session)) } });
+        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint: { ...checkpoint, ...(await gitState(session)) }, ...notStarted });
         if (ended) { try { emit?.('status', ended.reason ?? ended.status, ended.status); append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`); } catch { /* The recorded outcome stands if its log cannot be written. */ } }
 
       }
@@ -266,6 +270,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (!store.turnOpen(session.id, n)) return;
 
   if (ask?.config) fs.writeFileSync(configFile, ask.config);
+  if (firstTurn && chosenId) store.chooseSessionId(session.id, n, chosenId);
 
   let agentPid: number | undefined;
   const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn, extra: ask?.args }), {
@@ -298,6 +303,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   } else if (result.missing) {
     status = 'needs you';
     reason = `${agent.name} is not installed. To install it, run: ${agent.install}`;
+  } else if (result.cannotRun) {
+    status = 'needs you';
+    reason = `${agent.name} could not be started: ${result.cannotRun}`;
   } else if (result.timedOut) {
     status = 'needs you';
     reason = `${agent.name} ran out of time after ${minutes} minutes. Its work so far is kept in the worktree`;
@@ -309,11 +317,10 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
       : detail ? `${agent.name} stopped: ${detail}` : `${agent.name} exited with code ${result.code}`;
   }
-  // Claude Code's conversation exists once a turn has gone through, or once it
-  // has asked: then the answer belongs in that conversation even if the turn failed.
-  const exists = status === 'done' || store.get(session.id)?.question !== undefined;
-  if (session.agent === 'claude' && firstTurn && exists && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
-  const agentSessionId = session.agent === 'claude' ? (exists ? chosenId : session.agentSessionId) : reported;
+  // Claude Code's conversation exists once a turn has gone through. One that
+  // asked is recorded already, by the question (SessionStore.ask).
+  if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
+  const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : store.get(session.id)?.agentSessionId) : reported;
 
   const goal = earlier[0] ?? request;
   // Measured once the agent is confirmed gone; until then, unmeasured.
@@ -342,7 +349,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // worktree. The result is kept meanwhile. If exit cannot be confirmed the
   // session stays working, and the next check (acp sessions, acp follow)
   // records the kept result once the worker and everything it started are gone.
-  const notStarted = result.refused || result.missing ? { notStarted: true as const } : {};
+  const notStarted = result.refused || result.missing || result.cannotRun ? { notStarted: true as const } : {};
   if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint, ...notStarted });
   const gone = await settled(deps, log, agentPid);
   if (!gone) {

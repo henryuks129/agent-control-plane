@@ -193,7 +193,7 @@ export function reconcile(store: SessionStore, deps: Checks) {
       if (pending) store.finishTurn(session.id, session.turns, pending, session.pid);
       // A stop is waiting on this worker: it ended because it was asked to.
       else if (session.stopping === session.turns) store.stop(session.id, session.turns, session.pid);
-      else store.needsYou(session.id, "ACP's background worker stopped before the agent finished. Send a follow-up to try again", session.turns, session.pid);
+      else store.needsYou(session.id, `ACP's background worker stopped before the agent finished${session.question ? '' : '. Send a follow-up to try again'}`, session.turns, session.pid);
     }
   }
   store.settleQueues((deps.restartedAt ?? computerStart)());

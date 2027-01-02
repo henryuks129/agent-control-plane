@@ -144,6 +144,8 @@ export class SessionStore {
     if (!sessionColumns.includes('placed_session_id')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN placed_session_id TEXT'));
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
+    // The conversation ID chosen for a turn that starts one (see chooseSessionId).
+    if (!columns('session_turns').includes('chosen_session_id')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN chosen_session_id TEXT'));
     // Made by SessionQueue, which a file without the table has not met yet.
     if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => keepWarnings(this.db));
     // Ownership is kept apart from status: an older worker can clear the old
@@ -303,6 +305,10 @@ export class SessionStore {
       const session = this.get(id);
       if (!session || session.launch !== launch || session.stopping === n || !this.turnOpen(id, n)) throw new Error('This turn is over, so its question cannot be asked.');
       this.questions.add(id, n, questions);
+      // The agent asked from inside the conversation, so it exists: the answer
+      // belongs there, whatever becomes of this turn or its worker.
+      const { chosen } = this.db.prepare('SELECT chosen_session_id AS chosen FROM session_turns WHERE session_id=? AND n=?').get(id, n) as { chosen: string | null };
+      if (chosen) this.setAgentSessionId(id, chosen);
     });
   }
 
@@ -475,6 +481,14 @@ export class SessionStore {
 
   setAgentSessionId(id: string, agentSessionId: string) {
     this.db.prepare('UPDATE sessions SET agent_session_id=?,placed_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, agentSessionId, new Date().toISOString(), id);
+  }
+
+  /**
+   * Keeps the conversation ID turn `n` is about to start with. It is only the
+   * turn's: the session takes it once something shows the conversation exists.
+   */
+  chooseSessionId(id: string, n: number, agentSessionId: string) {
+    this.db.prepare('UPDATE session_turns SET chosen_session_id=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(agentSessionId, id, n);
   }
 
   /** Records that turn `n` is being stopped, so whoever ends it ends it as stopped. */
