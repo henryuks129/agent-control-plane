@@ -37,7 +37,8 @@ function computer(script: string, options: { model?: string | null } = {}) {
   fs.mkdirSync(bin);
   const program = path.join(bin, 'whisper-cli');
   fs.writeFileSync(program, `#!${process.execPath}\nconst fs = require('node:fs');\nconst given = process.argv.slice(2);\nconst args = given.length === 1 && given[0][0] === '@' ? fs.readFileSync(given[0].slice(1), 'utf8').split('\\n') : given;\nconst note = value => fs.writeFileSync(${JSON.stringify(path.join(home, 'seen.json'))}, JSON.stringify(value));\n${script}\n`, { mode: 0o755 });
-  if (script === HANG) fs.writeFileSync(program, `#!/bin/sh\necho "{\\"pid\\":$$}" > '${path.join(home, 'seen.json')}'\nexec /bin/sleep 60\n`);
+  // Moved into place once written, so a test that cancels at once never reads an empty note.
+  if (script === HANG) fs.writeFileSync(program, `#!/bin/sh\necho "{\\"pid\\":$$}" > '${path.join(home, 'writing')}'\n/bin/mv '${path.join(home, 'writing')}' '${path.join(home, 'seen.json')}'\nexec /bin/sleep 60\n`);
   const models = path.join(home, '.acp', 'models');
   fs.mkdirSync(models, { recursive: true });
   const model = options.model === undefined ? 'ggml-small.en.bin' : options.model;
