@@ -62,6 +62,12 @@ async function prompt(id: number, sessionId: string, text: string) {
       // As OpenCode and Kilo Code do: a refusal ends their turn, reported as a normal end.
       if (text.includes('TESTS')) { say(sessionId, 'I will run the tests.'); await permission({ toolCallId: 'x', kind: 'execute', rawInput: { command: 'npm test' } }); return finish(); }
       if (text.includes('CARRY ON')) { await permission({ toolCallId: 'x', kind: 'execute', rawInput: { command: 'npm test' } }); say(sessionId, 'The tests were not run.'); return finish(); }
+      if (text.includes('LATE')) {
+        update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'early', kind: 'execute', status: 'pending', rawInput: {} });
+        await permission({ toolCallId: 'x', kind: 'execute', rawInput: { command: 'npm test' } });
+        update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'early', status: 'failed' });
+        return finish();
+      }
       say(sessionId, 'ok'); return finish();
     case 'asks-vaguely':
       update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'n', kind: 'execute', status: 'pending', rawInput: {} });
@@ -118,19 +124,24 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     cwd = params.cwd;
     const sessionId = `conv-${Object.keys(load().conversations).length + 1}`;
     save(state => { state.conversations[sessionId] = []; });
-    return reply({ sessionId, configOptions: options() });
+    if (scenario === 'mode-moves') mode = 'plan';
+    reply({ sessionId, configOptions: options() });
+    if (scenario === 'mode-moves') { mode = 'build'; update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode }); }
+    return;
   }
   if (method === 'session/resume' || method === 'session/load') {
     cwd = params.cwd;
     save(state => state.log.push({ returned: method }));
     if (!load().conversations[params.sessionId]) return send({ id, error: { code: -32002, message: 'Resource not found' } });
-    if (method === 'session/load') say(params.sessionId, 'replayed history');
+    if (method === 'session/load') { say(params.sessionId, 'replayed history'); update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'build' }); }
     return reply({ configOptions: options() });
   }
   if (method === 'session/set_config_option') {
     if (params.configId === 'mode' && scenario !== 'mode-stuck') mode = params.value;
     if (params.configId === 'model') model = params.value;
-    return reply({ configOptions: options() });
+    reply({ configOptions: options() });
+    if (scenario === 'mode-slips') { mode = 'build'; update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode }); }
+    return;
   }
   if (method === 'session/prompt') { void prompt(id!, params.sessionId, params.prompt[0].text); return; }
   if (method === 'session/cancel') { save(state => state.log.push({ cancelled: true })); cancelled(); }
