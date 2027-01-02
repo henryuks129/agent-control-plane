@@ -97,6 +97,8 @@ export function createRecorder(deps: RecorderDeps) {
     request?.abort();
     request = null;
     parts = [];
+    // The next recording must not wait for this one to be read back.
+    finishing = Promise.resolve();
     unsent = null;
   }
 

@@ -264,15 +264,35 @@ test('a name in the middle of a sentence is a hint; the first word of one is not
   assert.deepEqual(hintWords('demo', 'Always ask Codex first, then Tailscale. Never push.'), ['demo', 'Codex', 'Tailscale']);
 });
 
-test('hints never hold secrets, addresses or paths', () => {
+test('hints never hold addresses or paths', () => {
   const words = hintWords('demo', [
-    'Deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789 on GitHub.',
-    'The password is HunterTwo.',
-    'API_KEY=Zx81Qw92Er73Ty64Ui55',
+    'We keep the code on GitHub for now.',
     'Ask OpsTeam@example.com or see https://Internal.Example.com/PathName and `src/app/api.ts`.',
-    'Session Ab12Cd34Ef56Gh78 is old.',
+    'The old session Ab12Cd34Ef56Gh78 is gone.',
   ].join('\n'));
   assert.deepEqual(words, ['demo', 'GitHub']);
+});
+
+test('no password reaches the speech program, however memory writes it', () => {
+  for (const text of [
+    // Names joined to others, as settings are.
+    'DB_PWD=HunterTwo', 'dbPwd: HunterTwo', 'export const dbPwd = HunterTwo', 'The value of DB_PWD is HunterTwo for now.', 'DB_PASS=HunterTwo', 'db admin login: HunterTwo',
+    // Under a heading, at any distance and below deeper headings.
+    '## Password\nHunterTwo', '## Password\n\nFor the test site use HunterTwo today.\n\nThen also try HunterTwo there.', '## Passwords\n### Staging\nFor the test site use HunterTwo today.', 'Password\n--------\nFor the test site use HunterTwo today.',
+    // In a list below a label, first or later, and with text between.
+    'Password:\n- CorrectHorse\n- HunterTwo', 'Passwords:\n\n- for the site, CorrectHorse\n- for the test site, HunterTwo\n\nFor the old site it was HunterTwo too.',
+    // Above the word that says what it is.
+    '- for the test site, HunterTwo\n- these are the passwords',
+    // Tables and code.
+    '| site | HunterTwo |', '```\nfor the test site use HunterTwo today\n```', '~~~\nfor the test site use HunterTwo today\n~~~',
+    '```\n~~~\nfor the test site use HunterTwo today\n```', '````\n```\nfor the test site use HunterTwo today\n````', '```\n```js\nfor the test site use HunterTwo today\n```',
+    'The password is HunterTwo.', 'Deploy from the server with ghp_abcdefghijklmnopqrstuvwxyz0123456789 as HunterTwo now.',
+  ]) assert.deepEqual(hintWords('demo', text), ['demo'], text);
+});
+
+test('a section about passwords does not cost the other sections their hints', () => {
+  const memory = '# Notes\n\nWe read every CodeRabbit comment.\n\n## Passwords\n\nFor the test site use HunterTwo today.\n\n## Agents\n\nMost of the work is done in OpenCode.';
+  assert.deepEqual(hintWords('demo', memory), ['demo', 'CodeRabbit', 'OpenCode']);
 });
 
 test('hints never hold sign-in headers', () => {
@@ -287,11 +307,10 @@ test('hints never hold a password under another name, or on the line below its l
   for (const text of ['the pwd is HunterTwo', 'passphrase: CorrectHorse', 'pass code CorrectHorse', 'Password:\nHunterTwo', '**Token:**\n\n```\nHunterTwo\n```']) {
     assert.deepEqual(hintWords('demo', text), ['demo'], text);
   }
-  assert.deepEqual(hintWords('demo', 'Never log a password.\nWe use OpenCode.'), ['demo', 'OpenCode']);
 });
 
-test('a very long line does not hold up the server', () => {
-  for (const line of ['x'.repeat(400_000), 'aB '.repeat(130_000), '`'.repeat(200_001) + '/', '`' + '/'.repeat(200_000), 'x@'.repeat(100_000), 'a-'.repeat(200_000), 'basic='.repeat(70_000)]) {
+test('a very long line, or very many lines, do not hold up the server', () => {
+  for (const line of ['x'.repeat(400_000), 'aB '.repeat(130_000), '`'.repeat(200_001) + '/', '`' + '/'.repeat(200_000), 'x@'.repeat(100_000), 'a-'.repeat(200_000), 'basic='.repeat(70_000), 'some more text\n'.repeat(400_000)]) {
     const began = performance.now();
     hintWords('demo', line);
     const took = performance.now() - began;

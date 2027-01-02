@@ -72,6 +72,22 @@ test('click to start, click to stop: the words are inserted, never sent', async 
   assert.deepEqual(s.recorder.state(), { phase: 'idle', notice: null });
 });
 
+test('a recording thrown away does not hold up the next one', async () => {
+  let slow = true;
+  const s = setup({ openMic: async () => ({ loudness: () => (slow ? TALK : HUSH), release: () => {}, finish: () => new Promise(() => {}) }) });
+  await s.recorder.toggle();
+  await s.pass(3, TALK);
+  void s.recorder.toggle();
+  s.recorder.cancel();
+  slow = false;
+  await s.recorder.toggle();
+  await s.pass(3, HUSH);
+  void s.recorder.toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  const state = s.recorder.state();
+  assert.ok(state.phase === 'idle' && /did not hear/.test(state.notice?.text ?? ''), JSON.stringify(state));
+});
+
 test('cancel while listening lets the microphone go and sends nothing', async () => {
   const s = setup();
   await s.recorder.toggle();
