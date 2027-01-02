@@ -26,6 +26,8 @@ export interface McpContext {
   root: string;
   /** ACP's own storage, for the user layer of memory. */
   dataDir: string;
+  /** For an ask turn: no tool that writes is offered or run. */
+  readOnly?: boolean;
 }
 
 // Newest first. A client names the version it wants; the server agrees when
@@ -37,6 +39,8 @@ interface Tool {
   description: string;
   inputSchema: { type: 'object'; properties: Record<string, unknown>; required?: string[] };
   run(args: Record<string, unknown>, ctx: McpContext): string;
+  /** Writes to `.acp/local/`, so is left out of a read-only server. */
+  writes?: true;
 }
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
@@ -99,6 +103,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'memory_propose_rule',
+    writes: true,
     description: 'Propose a rule for future work on certain files, for example after fixing a mistake that could be made again. It is saved for the user to review and does not apply until they accept it. Never include keys, passwords or tokens.',
     inputSchema: {
       type: 'object',
@@ -126,6 +131,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'checkpoint_write',
+    writes: true,
     description: 'Save where a task stands so that you, or another agent, can continue it later without the whole conversation. Write it when you finish a step or are about to stop. Keep it short. Never include keys, passwords or tokens.',
     inputSchema: {
       type: 'object',
@@ -159,6 +165,8 @@ export const TOOLS: Tool[] = [
 
 interface Message { jsonrpc?: string; id?: number | string | null; method?: string; params?: Record<string, unknown> }
 
+const offered = (ctx: McpContext) => ctx.readOnly ? TOOLS.filter(tool => !tool.writes) : TOOLS;
+
 /** Answers one message. Returns nothing for a notification, which expects no reply. */
 export function handleMessage(message: Message, ctx: McpContext): object | undefined {
   // A message without an id is a notification. Replying to one is a protocol error.
@@ -178,11 +186,11 @@ export function handleMessage(message: Message, ctx: McpContext): object | undef
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      return reply({ tools: offered(ctx).map(({ name, description, inputSchema, writes }) => ({ name, description, inputSchema, annotations: { readOnlyHint: !writes } })) });
     case 'tools/call': {
-      const tool = TOOLS.find(candidate => candidate.name === message.params?.name);
+      const tool = offered(ctx).find(candidate => candidate.name === message.params?.name);
       try {
-        if (!tool) throw new Error(`Unknown tool "${String(message.params?.name)}". Tools: ${TOOLS.map(candidate => candidate.name).join(', ')}`);
+        if (!tool) throw new Error(`Unknown tool "${String(message.params?.name)}". Tools: ${offered(ctx).map(candidate => candidate.name).join(', ')}${ctx.readOnly ? '. This turn is read-only.' : ''}`);
         const text = tool.run((message.params?.arguments ?? {}) as Record<string, unknown>, ctx);
         return reply({ content: [{ type: 'text', text }] });
       } catch (error) {

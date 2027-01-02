@@ -20,6 +20,8 @@ export interface TurnArgs {
   /** The agent's own conversation ID. Needed on every turn after the first. */
   agentSessionId?: string;
   firstTurn: boolean;
+  /** Attaches acp's own MCP server for this turn (src/mcp/attach.ts). */
+  mcp?: string[];
 }
 
 /**
@@ -44,15 +46,17 @@ export function sessionTurnArgs(agent: AgentId, turn: TurnArgs): string[] {
     // Plain text arrives only when the whole turn is over; streamed JSON
     // shows each message and tool call as it happens (--verbose is required
     // with stream-json in print mode).
-    return [...base, '--output-format', 'stream-json', '--verbose', turn.firstTurn ? '--session-id' : '--resume', turn.agentSessionId!];
+    return [...base, ...(turn.mcp ?? []), '--output-format', 'stream-json', '--verbose', turn.firstTurn ? '--session-id' : '--resume', turn.agentSessionId!];
   }
   if (agent === 'codex') {
-    if (turn.firstTurn) return [base[0], '--json', ...base.slice(1)];
+    const mcp = turn.mcp ?? [];
+    // Every setting before `-`, which ends the options and reads the prompt.
+    if (turn.firstTurn) return [base[0], '--json', ...base.slice(1, -1), ...mcp, '-'];
     // `codex exec resume` takes no --sandbox and no -C. The sandbox is set
     // through the matching configuration key, and the turn is started inside
     // the worktree, which then is the folder Codex may write in.
     const sandbox = turn.mode === 'edit' ? 'workspace-write' : 'read-only';
-    return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), turn.agentSessionId!, '-'];
+    return ['exec', 'resume', '--json', '-c', `sandbox_mode="${sandbox}"`, ...(turn.model ? ['--model', checkModelName(turn.model)] : []), ...mcp, turn.agentSessionId!, '-'];
   }
   // OpenCode
   return [...base, '--print-logs', '--log-level', 'ERROR', '--format', 'json', ...(turn.firstTurn ? [] : ['--session', turn.agentSessionId!])];

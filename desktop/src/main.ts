@@ -19,7 +19,7 @@ import { rememberProject } from './core/recent.js';
 import { freePort, serverEnvironment, serverLaunch, serverBootstrap, waitForHealth, closeLogWhenDone, errorTail } from './core/server.js';
 import { parseShellPath, shellPathCommand } from './core/shell-path.js';
 import { windowOptions } from './core/window.js';
-import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
+import { parseMcpArgs, parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer, switchFailure } from './core/switch.js';
 
@@ -36,8 +36,12 @@ app.enableSandbox();
 
 // acp's server starts session workers by running this binary again in worker mode.
 const worker = parseWorkerArgs(process.argv);
+// An agent that acp started runs acp's MCP server through this binary.
+const mcp = worker === undefined ? parseMcpArgs(process.argv) : undefined;
 if (worker !== undefined) {
   runWorker(worker);
+} else if (mcp !== undefined) {
+  runMcp(mcp);
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -62,8 +66,27 @@ function runWorker(request: WorkerRequest | 'invalid') {
     return app.exit(2);
   }
   app.dock?.hide();
+  // Agents this worker starts run acp's MCP server through this binary; in
+  // development Electron also needs the app's folder for that.
+  if (!app.isPackaged) process.env.ACP_DESKTOP_APP = app.getAppPath();
   const entry = path.join(acpRoot(), 'dist', 'src', 'cli', 'main.js');
   process.argv = workerArgv(process.execPath, entry, request);
+  import(pathToFileURL(entry).href).catch(error => { console.error(error); app.exit(1); });
+}
+
+/**
+ * acp's MCP server on standard input and output, for an agent acp started
+ * (src/mcp/attach.ts). Like the worker: no window, not the single instance,
+ * and the entry is the app's own.
+ */
+function runMcp(request: { readOnly: boolean } | 'invalid') {
+  if (request === 'invalid') {
+    console.error('acp: refused a malformed MCP server request');
+    return app.exit(2);
+  }
+  app.dock?.hide();
+  const entry = path.join(acpRoot(), 'dist', 'src', 'cli', 'main.js');
+  process.argv = [process.execPath, entry, 'mcp', ...(request.readOnly ? ['--read-only'] : [])];
   import(pathToFileURL(entry).href).catch(error => { console.error(error); app.exit(1); });
 }
 
