@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { RunEvent } from '../src/app/contracts.js';
-import { explainFailure, turnProblem } from '../src/app/failures.js';
+import { explainFailure, pausedDetail, turnProblem } from '../src/app/failures.js';
 import { SIGN_IN_REFUSED } from '../src/providers/run.js';
 
 const event = (seq: number, kind: RunEvent['kind'], text: string, status?: RunEvent['status']): RunEvent => ({ seq, turn: 1, kind, text, at: '2026-01-01T00:00:00.000Z', ...(status ? { status } : {}) });
@@ -63,4 +63,15 @@ test('an unknown error says so plainly and keeps the text', () => {
 test('a turn that did not fail has no problem, and acp\'s own reason stays as it is', () => {
   assert.equal(turnProblem([event(1, 'message', 'The API Error: page is fixed.'), event(2, 'status', 'done', 'done')], 'Codex'), null);
   assert.equal(turnProblem([event(1, 'status', 'needs you: Codex ran out of time after 15 minutes', 'needs-you')], 'Codex'), null);
+});
+
+test('a paused queue says why in plain words, and keeps every warning about a message that may have run', () => {
+  const reason = "Codex's sign-in was refused. Sign in again with: acp connect codex --again";
+  const warning = 'An older acp ended turn 2, which was for "Fix the HTTP 401 response". Check whether it ran before you resume';
+  assert.equal(pausedDetail({ why: 'failed', detail: reason }, reason, 'Codex'), 'Codex has signed out');
+  assert.equal(pausedDetail({ why: 'failed', detail: `${reason}. ${warning}` }, reason, 'Codex'), `Codex has signed out. ${warning}`);
+  // The quoted message is the person's, not an error.
+  assert.equal(pausedDetail({ why: 'not-started', detail: warning }, null, 'Codex'), warning);
+  assert.equal(pausedDetail({ why: 'failed', detail: 'Codex ran out of time' }, 'Codex ran out of time', 'Codex'), 'Codex ran out of time');
+  assert.equal(pausedDetail({ why: 'stopped', detail: null }, null, 'Codex'), null);
 });

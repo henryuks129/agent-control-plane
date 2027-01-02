@@ -33,8 +33,6 @@ function Usage({ agent }: { agent: AgentInfo }) {
 
 function Card({ agent }: { agent: AgentInfo }) {
   const state = agentState(agent);
-  // Stays after the sign-in, to say it worked.
-  const [asks] = useState(agent.installed && (state.signIn || agent.readiness === 'unchecked'));
   const [pill, label] = PILL[agent.readiness];
   return (
     <div className="card">
@@ -47,7 +45,7 @@ function Card({ agent }: { agent: AgentInfo }) {
       </div>
       {!state.usable && <p className="xs muted" style={{ margin: '8px 0 0' }}>{state.fix} {state.command && <code className="cmd">{state.command}</code>}</p>}
       {state.usable && !agent.threadModes.includes('ask') && <p className="xs muted" style={{ margin: '8px 0 0' }}>No read-only mode: in a thread it may change files in its own worktree.</p>}
-      {asks && <SignIn agent={agent} />}
+      {agent.installed && <SignIn agent={agent} />}
       {agent.models && agent.models.length > 0 && (
         <div style={{ marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {groupModels(agent.models, '').flatMap(group => group.models).slice(0, 12).map(model => <span className="pill" key={model.id} title={model.id}>{modelName(agent, model.id)}{model.local ? ' · local' : model.free ? ' · free' : ''}</span>)}

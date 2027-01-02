@@ -268,7 +268,18 @@ function known(id: string): AgentDefinition {
   return agent;
 }
 
-const onThisComputer = (request: http.IncomingMessage) => /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(request.headers.host ?? '');
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1', '::ffff:127.0.0.1']);
+
+/**
+ * Whether the page that sent this is open on this computer. The Host cannot
+ * say: a proxy may put its own address there. So the page's own address has to
+ * be this computer's, and nothing may show that the request was passed on.
+ */
+function onThisComputer(request: http.IncomingMessage): boolean {
+  const { origin = '' } = request.headers;
+  return LOOPBACK.has(request.socket.remoteAddress ?? '') && URL.canParse(origin) && LOOPBACK.has(new URL(origin).hostname)
+    && !Object.keys(request.headers).some(name => name === 'forwarded' || name === 'via' || name === 'x-real-ip' || name.startsWith('x-forwarded-'));
+}
 
 /** The routes of one project: `where.root` is that project's folder. */
 function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
@@ -673,8 +684,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           const agent = known(ref);
           if (input.cancel === true) return json(response, 200, shared.signIns.cancel(agent.id)), true;
           // The browser opens on the computer acp runs on, so it must be the one the person is at.
-          if (!onThisComputer(request)) throw new HttpError(409, `acp is running on another computer. Sign in there, in a terminal: acp connect ${agent.id}`);
-          return json(response, 200, shared.signIns.start(agent)), true;
+          if (!onThisComputer(request)) throw new HttpError(409, `The sign-in opens only from a browser on the computer acp runs on. Or sign in there from a terminal: acp connect ${agent.id}`);
+          return json(response, 200, await shared.signIns.start(agent)), true;
         }
         if (area === 'chats' && ref === 'import' && !action) {
           const ids = input.ids;

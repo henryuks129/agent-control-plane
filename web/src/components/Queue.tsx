@@ -1,6 +1,6 @@
 // The messages waiting for the agent to finish, above the message box: what
 // will start, in what order, and why nothing starts while the queue is paused.
-import { explainFailure } from '../../../src/app/failures';
+import { pausedDetail } from '../../../src/app/failures';
 import { useState } from 'react';
 import { savedDraft, type Draft } from '../../../src/app/queue-view';
 import { api, type QueuedMessage, type ThreadDetail, type ThreadQueue } from '../api';
@@ -99,7 +99,7 @@ export function Queue({ thread, onQueue }: { thread: ThreadDetail; onQueue: (que
       {messages.length > 0 && (
         <div className={`queue-head ${paused && !thread.decided ? 'warn' : ''}`} role="status">
           <strong>Queued {messages.length}</strong>
-          <span className="grow">{state}{paused?.detail && !thread.decided && <small>{explainFailure([paused.detail], thread.agentName)?.title ?? paused.detail}</small>}</span>
+          <span className="grow">{state}{paused?.detail && !thread.decided && <small>{pausedDetail(paused, thread.reason, thread.agentName)}</small>}</span>
           {paused && !thread.decided && <button onClick={() => void act(() => api.resumeQueue(thread.id))} disabled={busy}>Resume</button>}
         </div>
       )}

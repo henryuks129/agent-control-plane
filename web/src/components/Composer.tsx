@@ -220,10 +220,10 @@ export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = 
           <AgentMenu agents={agents} needs={needs} isNew={Boolean(onMode)} selected={selected} onPick={pickAgent} />
         )}
         {menu === 'model' && current && onModel && (
-          <ModelMenu agent={current} model={model} canClear={canClearModel} onPick={next => { onModel(next); setMenu(''); area.current?.focus(); }} onClose={() => { setMenu(''); area.current?.focus(); }} />
+          <ModelMenu key={current.id} agent={current} model={model} canClear={canClearModel} onPick={next => { onModel(next); setMenu(''); area.current?.focus(); }} onClose={() => { setMenu(''); area.current?.focus(); }} />
         )}
         {current && askSignIn === current.id && (
-          <div className="ask-sign-in">{needsSignIn && <span className="sm">You’re not signed in to {current.name}. Sign in, then send your message: it stays here.</span>}<SignIn agent={current} /></div>
+          <div className="ask-sign-in"><SignIn key={current.id} agent={current} why={`You’re not signed in to ${current.name}. Sign in, then send your message: it stays here.`} /></div>
         )}
         {(chips.length > 0 || uploading > 0) && (
           <div className="chips">

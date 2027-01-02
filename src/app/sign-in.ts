@@ -10,32 +10,51 @@ import type { SignInProgress } from './contracts.js';
 
 /** Long enough to find a password; after it, a forgotten sign-in is closed. */
 const LIMIT_MS = 10 * 60_000;
+/** How long a closed sign-in gets to exit before it is forced. */
+const GRACE_MS = 3000;
 
 export interface SignIns {
-  start(agent: AgentDefinition): SignInProgress;
+  /** Waits for an earlier sign-in that is still closing: two at once would take each other's answer. */
+  start(agent: AgentDefinition): Promise<SignInProgress>;
   state(id: string): SignInProgress;
   cancel(id: string): SignInProgress;
 }
 
-export function signIns(deps: { open?: ProgramOpener; run: CommandRunner; onChange(): void; limitMs?: number }): SignIns {
-  const jobs = new Map<string, { progress: SignInProgress; program?: OpenProgram; timer?: NodeJS.Timeout }>();
+export function signIns(deps: { open?: ProgramOpener; run: CommandRunner; onChange(): void; limitMs?: number; graceMs?: number }): SignIns {
+  const graceMs = deps.graceMs ?? GRACE_MS;
+  /** `closing` settles once a closed program has gone: false when even force did not end it. */
+  const jobs = new Map<string, { progress: SignInProgress; program?: OpenProgram; timer?: NodeJS.Timeout; closing?: Promise<boolean> }>();
   const IDLE: SignInProgress = { state: 'idle', message: null };
   const failed = (message: string): SignInProgress => ({ state: 'failed', message });
   const state = (id: string) => jobs.get(id)?.progress ?? IDLE;
+
+  const end = async (program: OpenProgram): Promise<boolean> => {
+    for (const force of [false, true]) {
+      program.stop(force);
+      if (await Promise.race([program.exited.then(() => true), new Promise<false>(resolve => setTimeout(resolve, graceMs, false))])) return true;
+    }
+    return false;
+  };
 
   const close = (id: string, progress: SignInProgress) => {
     const job = jobs.get(id);
     if (job?.progress.state !== 'waiting') return state(id);
     clearTimeout(job.timer);
     job.progress = progress;
-    job.program?.stop();
+    if (job.program) job.closing = end(job.program);
     return progress;
   };
 
   return {
     state,
     cancel: id => close(id, IDLE),
-    start(agent) {
+    async start(agent) {
+      const last = jobs.get(agent.id);
+      if (last?.program && last.closing && !(await last.closing)) {
+        last.progress = failed(`The last sign-in to ${agent.name} is still closing. Try again in a moment.`);
+        last.closing = end(last.program);
+        return last.progress;
+      }
       if (state(agent.id).state === 'waiting') return state(agent.id);
       const refuse = (message: string) => { jobs.set(agent.id, { progress: failed(message) }); return state(agent.id); };
       if (!deps.open || !agent.signInByBrowser || !agent.signInArgs) return refuse(`${agent.name} signs in from a terminal.`);

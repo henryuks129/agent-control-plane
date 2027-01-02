@@ -53,16 +53,18 @@ export function ModelMenu({ agent, model, canClear, onPick, onClose }: { agent: 
   // An agent that cannot list its models takes the name as typed.
   const first = agent.models ? groups[0]?.models[0]?.id : typed;
   const current = agent.models?.find(item => item.current);
+  // In the same place before and after the sign-in, so it can say that it worked above the models.
+  const signIn = agent.readiness !== 'unchecked' && <SignIn key="sign-in" agent={agent} why={`You’re not signed in to ${agent.name}. Sign in to choose its model and use it.`} />;
   if (agentState(agent).signIn) {
     return (
       <div className="popover wide" role="dialog" aria-label={`Sign in to ${agent.name}`}>
-        <div className="why">You’re not signed in to {agent.name}. Sign in to choose its model and use it.</div>
-        <SignIn agent={agent} />
+        {signIn}
       </div>
     );
   }
   return (
     <div className="popover wide" role="dialog" aria-label={`Choose a model for ${agent.name}`}>
+      {signIn}
       <input autoFocus value={search} onChange={event => setSearch(event.target.value)} aria-label={agent.models ? 'Search models' : 'Model name'} placeholder={agent.models ? 'Search models' : 'Type a model name'}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;

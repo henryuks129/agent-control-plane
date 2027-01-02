@@ -62,3 +62,14 @@ export function turnProblem(events: RunEvent[], agent: string): Problem | null {
 
 /** An agent's own error. acp's notes about what it refused the agent are also of the kind "error", but are written for the person. */
 export const isAgentError = (event: RunEvent): boolean => event.kind === 'error' && event.text.startsWith('error: ');
+
+/**
+ * Why a queue is paused, in plain words. Only the turn's own reason is
+ * explained: what follows it warns about messages that may have run already,
+ * and quotes them.
+ */
+export function pausedDetail(paused: { why: string; detail: string | null }, reason: string | null, agent: string): string | null {
+  const { why, detail } = paused;
+  if (why !== 'failed' || !detail || !reason || !detail.startsWith(reason)) return detail;
+  return `${explainFailure([reason], agent)?.title ?? reason}${detail.slice(reason.length)}`;
+}
