@@ -3,7 +3,7 @@
 // downloads a model or changes a settings file.
 
 import type { CommandRunner } from '../providers/detect.js';
-import { isOllamaCloud } from '../providers/registry.js';
+import { isOllamaCloud, type Model } from '../providers/registry.js';
 import type { LocalModels } from './contracts.js';
 
 const OLLAMA = 'http://127.0.0.1:11434';
@@ -22,6 +22,12 @@ export function openCodeConfig(models: string[]): string {
       },
     },
   }, null, 2);
+}
+
+/** OpenCode's list with the models marked that the Ollama on this computer has (`names`), where OpenCode did not say where they are. */
+export function markLocal(models: Model[], names: string[]): Model[] {
+  const here = new Set(names.flatMap(name => [name, name.replace(/:latest$/, '')]).map(name => `ollama/${name}`));
+  return models.map(model => (model.local === undefined && here.has(model.id) ? { ...model, local: true } : model));
 }
 
 export async function localModels(run: CommandRunner, ask: typeof fetch = fetch): Promise<LocalModels> {

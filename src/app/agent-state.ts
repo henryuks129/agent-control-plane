@@ -39,6 +39,9 @@ export function afterQueue(thread: { agent: string; model: string | null }, wait
   return waiting.reduce((last, next) => ({ agent: next.agent, model: next.model ?? (next.agent === last.agent ? last.model : null) }), { agent: thread.agent, model: thread.model });
 }
 
+/** The model the person picked, for the agent they picked it for: another agent has its own model names. */
+export const modelFor = (picked: { agent: string; model: string } | null, agent: string): string | null => (picked?.agent === agent ? picked.model : null);
+
 export interface ModelGroup { title: string; models: ModelInfo[] }
 
 /** Models that match the search, the ones that cost nothing first. */
