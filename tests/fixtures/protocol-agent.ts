@@ -111,6 +111,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (message.method === undefined) { waiting.get(message.id!)?.(message); return; }
   const { id, method, params } = message;
   const reply = (result: unknown) => send({ id, result });
+  // Both in one write: in two, a quick client sends its request in between, which is another case.
+  const replyThenMove = (moves: boolean, sessionId: string, result: unknown) => {
+    if (!moves) return reply(result);
+    mode = 'build';
+    const moved = { method: 'session/update', params: { sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } } };
+    process.stdout.write([{ id, result }, moved].map(message => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`).join(''));
+  };
   if (method === 'initialize') {
     if (scenario === 'silent') return;
     save(state => state.log.push({ initialize: params }));
@@ -123,8 +130,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const sessionId = `conv-${Object.keys(load().conversations).length + 1}`;
     save(state => { state.conversations[sessionId] = []; });
     if (scenario === 'mode-moves') mode = 'plan';
-    reply({ sessionId, configOptions: options() });
-    if (scenario === 'mode-moves') { mode = 'build'; update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode }); }
+    replyThenMove(scenario === 'mode-moves', sessionId, { sessionId, configOptions: options() });
     return;
   }
   if (method === 'session/resume' || method === 'session/load') {
@@ -137,8 +143,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'session/set_config_option') {
     if (params.configId === 'mode' && scenario !== 'mode-stuck') mode = params.value;
     if (params.configId === 'model') model = params.value;
-    reply({ configOptions: options() });
-    if (scenario === 'mode-slips') { mode = 'build'; update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode }); }
+    replyThenMove(scenario === 'mode-slips', params.sessionId, { configOptions: options() });
     return;
   }
   if (method === 'session/prompt') { void prompt(id!, params.sessionId, params.prompt[0].text); return; }
