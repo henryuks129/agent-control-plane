@@ -5,6 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
 import { newerQueue } from '../../../src/app/queue-view';
 import { Composer } from '../components/Composer';
+import { messagePlaceholder } from '../message-box';
 import { Queue } from '../components/Queue';
 import { Top } from '../components/Shell';
 import { AgentMark, AgentText, Banner, ContextChips, Empty, StateLabel, Symbol, timeAgo } from '../components/ui';
@@ -194,7 +195,6 @@ export function ThreadPage({ id }: { id: string }) {
   const waits = working || (queue.messages.length > 0 && !queue.paused);
   // By the time it starts, the thread is with the agent of the message before it.
   const target = nextAgent ?? (waits ? queue.messages.at(-1)?.agent : undefined) ?? thread.agent;
-  const targetName = agents?.agents.find(candidate => candidate.id === target)?.name ?? thread.agentName;
   const setQueue = (next: ThreadQueue) => setThread(current => (current?.id === thread.id ? withQueue(current, current, next) : current));
   const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
@@ -240,7 +240,7 @@ export function ThreadPage({ id }: { id: string }) {
             </div>
           </div>
           <Queue key={thread.id} thread={thread} onQueue={setQueue} />
-          <Composer agents={agents?.agents ?? []} agent={target} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
+          <Composer agents={agents?.agents ?? []} agent={target} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={messagePlaceholder(waits)} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>
