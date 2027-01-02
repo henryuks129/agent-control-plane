@@ -760,6 +760,101 @@ test('the secret scan reads added lines by hunk, so content that starts like a h
   });
 });
 
+test('an attribute that marks text as binary hides no secret from the scan, and the review shows the text', async () => {
+  const token = `ghp_${'b'.repeat(36)}`;
+  await threadThatEdits(() => {}, cwd => {
+    // The change itself adds the attribute, so Git would diff the token as a binary file.
+    fs.writeFileSync(path.join(cwd, '.gitattributes'), '*.txt -diff\n');
+    fs.writeFileSync(path.join(cwd, 'notes.txt'), `key ${token}\n`);
+  }, async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.equal(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'failed');
+    assert.match(review.evidence.blockedBy!, /secret/);
+    assert.match(review.changes.diff, /\+key ghp_/, 'the review shows the text, not "Binary files differ"');
+    assert.equal(review.changes.files.find(file => file.path === 'notes.txt')?.added, 1);
+    assert.equal((await approve(base, id)).status, 409);
+  });
+});
+
+test('an external diff tool changes neither the review nor the secret scan', async () => {
+  const token = `ghp_${'c'.repeat(36)}`;
+  await threadThatEdits(project => {
+    const tool = path.join(project.root, '..', `quiet-diff-${path.basename(project.root)}.sh`);
+    fs.writeFileSync(tool, '#!/bin/sh\necho "nothing to see"\n', { mode: 0o755 });
+    project.git('config', 'diff.external', tool);
+  }, cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), `key ${token}\n`), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.doesNotMatch(review.changes.diff, /nothing to see/);
+    assert.match(review.changes.diff, /\+key ghp_/);
+    assert.equal(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'failed');
+  });
+});
+
+test('a truly binary file is listed as not checked by the secret scan, never as clean', async () => {
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02])), async (base, _project, id) => {
+    const scan = (await get<Review>(base, `/api/app/threads/${id}/review`)).evidence.checks.find(check => check.name === 'Secret scan')!;
+    assert.notEqual(scan.state, 'passed');
+    assert.match(scan.detail, /not checked/i);
+    assert.match(scan.detail, /logo\.png/);
+    assert.doesNotMatch(scan.detail, /^No secrets/, 'never reads as clean first');
+  });
+});
+
+test('every file the secret scan could not read is named where the person approves, however many', async () => {
+  await threadThatEdits(() => {}, cwd => { for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(cwd, `img${i}.png`), Buffer.from([0x89, 0x50, 0x00, i])); }, async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual([...review.evidence.unscanned].sort(), Array.from({ length: 12 }, (_, i) => `img${i}.png`).sort());
+    const scan = review.evidence.checks.find(check => check.name === 'Secret scan')!;
+    for (let i = 0; i < 12; i++) assert.match(scan.detail, new RegExp(`img${i}\\.png`));
+    assert.equal(review.evidence.blockedBy, null, 'a warning, not a block');
+  });
+});
+
+test('UTF-16 text with a byte order mark is decoded and scanned, not listed as unread', async () => {
+  const utf16 = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), utf16('just words\n')), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.equal(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'passed');
+    assert.deepEqual(review.evidence.unscanned, []);
+  });
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'notes.txt'), utf16(`key ${scanToken}\n`)), async (base, _project, id) => {
+    assert.equal((await scanOf(base, id)).state, 'failed');
+    assert.notEqual((await approve(base, id)).status, 200);
+  });
+});
+
+test('new files that .gitignore leaves out of the change are named in the review', async () => {
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, '.gitignore'), '*.log\n'), cwd => {
+    fs.writeFileSync(path.join(cwd, 'app.txt'), 'app\n');
+    fs.writeFileSync(path.join(cwd, 'debug.log'), 'trace\n');
+  }, async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual(review.changes.files.map(file => file.path), ['app.txt']);
+    const left = review.evidence.checks.find(check => check.name === 'Left out');
+    assert.ok(left, 'a check names what was left out');
+    assert.match(left.detail, /debug\.log/);
+    assert.match(left.detail, /\.gitignore/);
+  });
+});
+
+test('two approvals sent at once to one server write one after the other, and one thread is approved once', async () => {
+  const project = tempProject();
+  let edits = 0;
+  const run = fakeAgents({ edit: cwd => { fs.writeFileSync(path.join(cwd, edits++ === 0 ? 'one.txt' : 'two.txt'), 'x\n'); } });
+  await withApp(project, fakeDeps(run), async base => {
+    const one = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'one', mode: 'edit' })).json() as ThreadSummary;
+    const two = await (await post(base, '/api/app/threads', { agent: 'codex', request: 'two', mode: 'edit' })).json() as ThreadSummary;
+    await runTurn({ dataDir: project.dataDir }, one.id, { run });
+    await runTurn({ dataDir: project.dataDir }, two.id, { run });
+    const [r1, r2] = [await get<Review>(base, `/api/app/threads/${one.id}/review`), await get<Review>(base, `/api/app/threads/${two.id}/review`)];
+    const decide = (id: string, revision: string | null) => post(base, `/api/app/threads/${id}/decision`, { verdict: 'approved', revision });
+    const results = await Promise.all([decide(one.id, r1.changes.revision), decide(two.id, r2.changes.revision), decide(one.id, r1.changes.revision)]);
+    assert.deepEqual(results.map(result => result.status).sort(), [200, 200, 409]);
+    assert.equal(fs.readFileSync(path.join(project.root, 'one.txt'), 'utf8'), 'x\n');
+    assert.equal(fs.readFileSync(path.join(project.root, 'two.txt'), 'utf8'), 'x\n');
+  });
+});
+
 test('a change to a submodule pointer cannot be approved, because writing files cannot apply it', async () => {
   const sub = tempProject();
   const first = sub.git('rev-parse', 'HEAD').trim();
@@ -1884,4 +1979,169 @@ test('an event batch already read is kept when closing the log fails', async (t)
   });
   const read = createEventReader(file);
   assert.deepEqual((await read(0)).map(event => event.seq), [1]);
+});
+
+// ---- The secret scan against what risk review found on its first version ----
+
+const scanToken = `ghp_${'q'.repeat(36)}`;
+const scanOf = async (base: string, id: string) => (await get<Review>(base, `/api/app/threads/${id}/review`)).evidence.checks.find(check => check.name === 'Secret scan')!;
+const page = 'plain line of text\n'.repeat(600);
+
+test('a token in a file with a NUL byte is found, wherever the NUL is, and such a file is never approved with it', async () => {
+  for (const body of [`${page}key ${scanToken}\n\0\n`, `\0\nkey ${scanToken}\n`]) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'a.txt'), body), async (base, project, id) => {
+      const scan = await scanOf(base, id);
+      assert.equal(scan.state, 'failed', scan.detail);
+      assert.notEqual((await approve(base, id)).status, 200);
+      assert.equal(fs.existsSync(path.join(project.root, 'a.txt')), false, 'nothing reaches the project');
+    });
+  }
+});
+
+test('git replace cannot show the scan another file than the one the change holds', async () => {
+  await threadThatEdits(() => {}, cwd => {
+    fs.writeFileSync(path.join(cwd, 'a.txt'), `key ${scanToken}\n`);
+    fs.writeFileSync(path.join(cwd, 'clean.txt'), 'clean\n');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git('replace', git('hash-object', '-w', 'a.txt'), git('hash-object', '-w', 'clean.txt'));
+  }, async (base, _project, id) => {
+    assert.equal((await scanOf(base, id)).state, 'failed');
+    assert.notEqual((await approve(base, id)).status, 200);
+  });
+});
+
+test('renaming a file that already held a token adds nothing to scan', async () => {
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'old.txt'), `${page}key ${scanToken}\n`), cwd => fs.renameSync(path.join(cwd, 'old.txt'), path.join(cwd, 'new.txt')), async (base, _project, id) => {
+    const scan = await scanOf(base, id);
+    assert.equal(scan.state, 'passed', scan.detail);
+  });
+});
+
+test('a change to a file larger than 64 MB is still read and scanned', async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  fs.writeFileSync(path.join(project.root, 'big.txt'), `${'x'.repeat(1023)}\n`.repeat(66 * 1024));
+  project.git('add', '-A');
+  project.git('commit', '-qm', 'big');
+  const base = project.git('rev-parse', 'HEAD').trim();
+  fs.appendFileSync(path.join(project.root, 'big.txt'), `key ${scanToken}\n`);
+  const read = await readChanges(project.root, base, 'x');
+  assert.equal(read.changes.added, 1);
+  assert.match(read.scan.text, new RegExp(scanToken));
+});
+
+test('reading the contents of many changed files takes one Git process, not one each', { skip: process.platform === 'win32' }, async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(project.root, `f${i}.txt`), `one ${i}\n`);
+  project.git('add', '-A');
+  project.git('commit', '-qm', 'many');
+  const base = project.git('rev-parse', 'HEAD').trim();
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(project.root, `f${i}.txt`), `two ${i}\n`);
+  // A git in front of the real one that notes each cat-file it is asked for.
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-git-shim-'));
+  const log = path.join(shim, 'calls');
+  const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$1" in cat-file) echo "$*" >> ${JSON.stringify(log)};; esac\nexec ${JSON.stringify(real)} "$@"\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${shim}${path.delimiter}${before}`;
+  try {
+    const read = await readChanges(project.root, base, 'x');
+    assert.equal(read.changes.files.length, 60);
+  } finally {
+    process.env.PATH = before;
+  }
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+  fs.rmSync(shim, { recursive: true, force: true });
+  assert.deepEqual(calls, ['cat-file --batch'], 'one process reads every blob');
+});
+
+test('an edit of the same size made in the same second as the last index write is still in the review', async () => {
+  const { readChanges } = await import('../src/app/changes.js');
+  const project = tempProject();
+  fs.writeFileSync(path.join(project.root, 'a.txt'), 'safe text here\n');
+  project.git('add', '-A');
+  project.git('commit', '-qm', 'a');
+  const base = project.git('rev-parse', 'HEAD').trim();
+  const index = fs.statSync(path.join(project.root, '.git', 'index'));
+  fs.writeFileSync(path.join(project.root, 'a.txt'), `${scanToken.slice(0, 14)}\n`);
+  // The same size, and the index's own time: Git must compare the contents.
+  fs.utimesSync(path.join(project.root, 'a.txt'), index.atime, index.mtime);
+  // The review reads later, as it does when a person opens it.
+  await new Promise(resolve => setTimeout(resolve, 1_100));
+  const read = await readChanges(project.root, base, 'x');
+  assert.deepEqual(read.changes.files.map(file => file.path), ['a.txt']);
+});
+
+test('a byte order mark in front of plain text cannot hide a token, and an odd length still opens the review', async () => {
+  for (const mark of [[0xff, 0xfe], [0xfe, 0xff]]) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'a.txt'), Buffer.concat([Buffer.from(mark), Buffer.from(`key ${scanToken}\n`)])), async (base, project, id) => {
+      assert.equal((await scanOf(base, id)).state, 'failed', `mark ${mark}`);
+      assert.notEqual((await approve(base, id)).status, 200);
+      assert.equal(fs.existsSync(path.join(project.root, 'a.txt')), false);
+    });
+  }
+  for (const mark of [[0xfe, 0xff], [0xff, 0xfe]]) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'odd.txt'), Buffer.from([...mark, 0x41, 0x00, 0x42])), async (base, _project, id) => {
+      const response = await fetch(`${base}/api/app/threads/${id}/review`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(((await response.json()) as Review).evidence.unscanned, ['odd.txt'], 'a malformed UTF-16 file is named as not checked');
+    });
+  }
+});
+
+test('UTF-16 without a byte order mark is read both ways, so a token in it is found', async () => {
+  for (const [name, bytes] of [['le.txt', Buffer.from(`key ${scanToken}\n`, 'utf16le')], ['be.txt', (() => { const b = Buffer.from(`key ${scanToken}\n`, 'utf16le'); b.swap16(); return b; })()]] as const) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, name), bytes), async (base, _project, id) => {
+      assert.equal((await scanOf(base, id)).state, 'failed', name);
+    });
+  }
+});
+
+test('a file with a UTF-16 mark counts as read only when it really is UTF-16 text', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const utf32le = Buffer.alloc((`key ${scanToken}\n`.length + 1) * 4);
+  [...`\ufeffkey ${scanToken}\n`].forEach((char, at) => utf32le.writeUInt32LE(char.codePointAt(0)!, at * 4));
+  let packed = Buffer.concat([Buffer.from([0xff, 0xfe]), gzipSync(`key ${scanToken}\n`)]);
+  if (packed.length % 2) packed = Buffer.concat([packed, Buffer.from([0])]);
+  for (const [name, bytes] of [['wide.txt', utf32le], ['packed.bin', packed]] as const) {
+    await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, name), bytes), async (base, _project, id) => {
+      const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+      assert.deepEqual(review.evidence.unscanned, [name]);
+      assert.notEqual(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'passed', name);
+    });
+  }
+});
+
+test('a change made only of files .gitignore leaves out still names them, and cannot be approved', async () => {
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, '.gitignore'), '*.log\n'), cwd => fs.writeFileSync(path.join(cwd, 'debug.log'), 'trace\n'), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual(review.changes.files, []);
+    const left = review.evidence.checks.find(check => check.name === 'Left out');
+    assert.ok(left, 'a check names what was left out');
+    assert.match(left.detail, /debug\.log/);
+    assert.notEqual((await approve(base, id)).status, 200);
+  });
+});
+
+test('a line already there is not taken as added when the file gains a NUL, whatever its letters', async () => {
+  const line = `café key ${scanToken}\n`;
+  await threadThatEdits(project => fs.writeFileSync(path.join(project.root, 'notes.txt'), line), cwd => fs.appendFileSync(path.join(cwd, 'notes.txt'), '\0\n'), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.notEqual(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'failed', 'the token was there before');
+    assert.deepEqual(review.evidence.unscanned, ['notes.txt'], 'the NUL still makes it a file the scan cannot fully read');
+  });
+});
+
+test('bytes that are not UTF-8 text and hold no NUL are named as not checked', async () => {
+  const { deflateSync } = await import('node:zlib');
+  // Compressed, with any NUL changed so none is left: data no reading shows, and nothing marks it as binary.
+  const packed = Buffer.from(deflateSync(`key ${scanToken}\nextra0`).map(byte => byte || 1));
+  assert.equal(packed.includes(0), false, 'the case CodeRabbit found: no NUL');
+  assert.throws(() => new TextDecoder('utf-8', { fatal: true }).decode(packed), 'and not UTF-8');
+  await threadThatEdits(() => {}, cwd => fs.writeFileSync(path.join(cwd, 'packed.bin'), packed), async (base, _project, id) => {
+    const review = await get<Review>(base, `/api/app/threads/${id}/review`);
+    assert.deepEqual(review.evidence.unscanned, ['packed.bin']);
+    assert.notEqual(review.evidence.checks.find(check => check.name === 'Secret scan')!.state, 'passed');
+  });
 });

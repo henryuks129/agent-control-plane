@@ -341,6 +341,8 @@ export interface Evidence {
   agentSays: string | null;
   /** Why approval is off, or null when it can be approved. */
   blockedBy: string | null;
+  /** Every changed file the secret scan could not read as text, each named where the person approves. */
+  unscanned: string[];
 }
 
 export interface Review {

@@ -136,6 +136,7 @@ export function ReviewDetailPage({ id }: { id: string }) {
           </Banner>
         )}
         {!decision && evidence.blockedBy && <Banner tone={failed.length ? 'bad' : 'warn'} icon="alert">{evidence.blockedBy}. Approval is off until that changes.</Banner>}
+        {!decision && evidence.unscanned.length > 0 && <Banner tone="warn" icon="alert">{`The secret scan could not read ${evidence.unscanned.length === 1 ? 'this file' : `these ${evidence.unscanned.length} files`} as text, so it has not checked ${evidence.unscanned.length === 1 ? 'it' : 'them'}: ${evidence.unscanned.join(', ')}. Look at ${evidence.unscanned.length === 1 ? 'it' : 'them'} yourself before you approve.`}</Banner>}
         {queued > 0 && <Banner tone="warn" icon="alert">{`${queued} queued ${queued === 1 ? 'message' : 'messages'} ${decision ? `${queued === 1 ? 'was' : 'were'} not sent` : 'will not be sent if you approve or reject'}. The text stays in the thread.`}</Banner>}
         {actionError && <Banner tone="bad" icon="alert">{actionError}</Banner>}
         <div className="page-head">

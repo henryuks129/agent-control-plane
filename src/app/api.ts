@@ -66,7 +66,7 @@ import { ContextError, contextBlock, insideReally, placeContext, prepareTurnCont
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
 import { availableSkills } from '../design/skills.js';
 import { loadAllMcp, loadRecord } from '../skills/import.js';
-import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
+import { holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
   API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
@@ -248,6 +248,9 @@ interface Shared {
   trusted: Set<string>;
 }
 
+/** Names for a check's detail: the first ten, then how many more. */
+const listed = (names: string[]) => names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', ');
+
 /** The routes of one project: `where.root` is that project's folder. */
 function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
   const { statuses, trusted } = shared;
@@ -344,7 +347,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     const { changes, patch, gitlinks } = snapshot;
     const decision = withDecisions(where.dataDir, store => store.get(session.id));
     const overlap = await projectEditsIn(session.project, touchedPaths(changes.files));
-    const secrets = patch.length ? findSecrets(addedLines(patch.toString('utf8'))) : [];
+    // Read from the files' real contents, so no attribute or diff setting can hide a secret.
+    const secrets = patch.length ? findSecrets(snapshot.scan.text) : [];
+    const notChecked = patch.length ? snapshot.scan.notChecked : [];
     const applies = patch.length && !decision ? await checkApplies(session.project, patch, snapshot.before) : null;
 
     const checks: Evidence['checks'] = [];
@@ -355,13 +360,17 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       ? { name: 'Changes', state: 'passed', detail: `${plural(changes.files.length, 'file')} · +${changes.added} −${changes.removed}` }
       : { name: 'Changes', state: changes.available ? 'failed' : 'unknown', detail: changes.available ? 'Nothing changed in the worktree' : 'The worktree is gone' });
     if (patch.length) {
-      checks.push(secrets.length ? { name: 'Secret scan', state: 'failed', detail: `Found in added lines: ${secrets.join(', ')}` } : { name: 'Secret scan', state: 'passed', detail: 'No secrets in added lines' });
+      checks.push(secrets.length ? { name: 'Secret scan', state: 'failed', detail: `Found in added lines: ${secrets.join(', ')}` }
+        : notChecked.length ? { name: 'Secret scan', state: 'unknown', detail: `Not checked, because the scan cannot read them as text: ${notChecked.join(', ')}. No secrets in the rest.` }
+        : { name: 'Secret scan', state: 'passed', detail: 'No secrets in added lines' });
       if (gitlinks.length) checks.push({ name: 'Submodules', state: 'failed', detail: `Moves the submodule pointer of ${gitlinks.join(', ')}` });
       if (!decision) {
         checks.push(overlap.length ? { name: 'Applies to your project', state: 'failed', detail: `You have your own edits in ${overlap.join(', ')}` }
           : applies ? { name: 'Applies to your project', state: 'failed', detail: applies } : { name: 'Applies to your project', state: 'passed', detail: 'Applies cleanly' });
       }
     }
+    // Also when nothing else changed: it says why a file the agent made is not in the change.
+    if (snapshot.ignored.length) checks.push({ name: 'Left out', state: 'unknown', detail: `Not part of this change, because .gitignore covers them: ${listed(snapshot.ignored)}` });
     checks.push({ name: 'Tests', state: 'not-run', detail: "acp has not run this project's tests for this thread" });
 
     const blockedBy = decision ? `Already ${decision.verdict}`
@@ -374,7 +383,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       : overlap.length ? `You have your own edits in ${overlap.join(', ')}. Commit or put them aside first`
       : applies ? `It does not apply to your project: ${applies}`
       : null);
-    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy }, decision, queued: readQueue(where, session.id).messages.length, patch, fullDiff: snapshot.fullDiff, result: snapshot.result };
+    return { thread: toSummary(session, decision), changes, evidence: { checks, agentSays: session.checkpoint?.lastMessage || null, blockedBy, unscanned: notChecked }, decision, queued: readQueue(where, session.id).messages.length, patch, fullDiff: snapshot.fullDiff, result: snapshot.result };
   }
 
   const publicReview = ({ patch: _patch, fullDiff: _fullDiff, result: _result, ...rest }: Awaited<ReturnType<typeof review>>): Review => rest;
