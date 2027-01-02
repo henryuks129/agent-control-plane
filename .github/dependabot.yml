@@ -1,0 +1,55 @@
+# Dependabot keeps acp's packages and GitHub Actions up to date.
+# It reads this file from the default branch (dev) and opens its pull requests there.
+#
+# Small updates (minor and patch) share one pull request for each part. A big one
+# (major) gets its own, so one that breaks something does not hold up the rest.
+#
+# Security fixes do not wait for this schedule and do not count towards the limits
+# here. They are switched on in the repository's Advanced Security settings.
+#
+# Docker is left out on purpose: the image follows Node 22 by itself, and moving to
+# a new major version of Node has to change the image and the CI checks together.
+version: 2
+updates:
+  # The main app: the server and the web app.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      small-updates:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+    ignore:
+      # Its major version matches the Node version acp runs on, so it moves with Node.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+
+  # The desktop app.
+  - package-ecosystem: npm
+    directory: /desktop
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      small-updates:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  # The actions used in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      small-updates:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
