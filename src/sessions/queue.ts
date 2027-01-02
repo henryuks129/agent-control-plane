@@ -50,8 +50,8 @@ export async function sendOrQueue(where: Where, ref: string, message: Message, d
   // What is wrong already is said now, while the person is looking; it is
   // checked again when the message starts.
   const context = resolveContext(project, where.dataDir, message.context);
-  const chosen = message.agent ? sessionAgent(message.agent) : undefined;
   const current = withStore(where, store => { reconcile(store, deps); return find(store, project, ref); });
+  const chosen = message.agent ? sessionAgent(message.agent, current.mode) : undefined;
   checkOpen(where.dataDir, current);
   if (chosen && chosen.id !== current.agent) await checkReady(chosen, deps.run);
 

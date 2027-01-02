@@ -41,7 +41,7 @@ function Card({ agent }: { agent: AgentInfo }) {
         <span className={`pill ${pill}`}>{label}</span>
         {agent.installed && agent.readiness !== 'ready' && <button className="quiet" style={{ fontSize: 12 }} onClick={() => void ask()}>Connect</button>}
       </div>
-      {agent.installed && agent.readiness === 'ready' && !agent.canStartThreads && <p className="xs muted" style={{ margin: '8px 0 0' }}>Ready for single runs (<span className="mono">acp run {agent.id}</span>). Threads work with Claude Code, Codex and OpenCode for now.</p>}
+      {agent.installed && agent.readiness === 'ready' && !agent.canStartThreads && <p className="xs muted" style={{ margin: '8px 0 0' }}>Ready for single runs (<span className="mono">acp run {agent.id}</span>). Threads do not work with this agent yet.</p>}
       {!agent.installed && <p className="xs muted" style={{ margin: '8px 0 0' }}>Install with <code className="cmd">{agent.install}</code></p>}
       {connect && (
         <div className="coord" style={{ marginTop: 10, flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>

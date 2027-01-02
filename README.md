@@ -127,8 +127,8 @@ Everyday commands are one word after `acp`; `acp help` lists them all.
 |---|---|
 | `acp agents` | Each agent: installed, signed in, its models, what to fix |
 | `acp connect <agent> [--again]` | Open the agent's own sign-in and check its connection |
-| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree. Agents with no read-only mode (Antigravity CLI, Amp, Cline CLI, Goose) need `--edit`. acp cannot start Grok Build yet, with or without it |
-| `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with Claude, Codex and OpenCode; for other agents use `acp run` |
+| `acp run [agent] [--edit] "<request>"` | Run a request in its own worktree, on a model sized to it (`--size S\|M\|L`, `--why`). Without `--edit` the agent only answers; with it, it may edit files in that worktree. Agents with no read-only mode (Antigravity CLI, Amp, Cline CLI, Goose, Kimi Code) need `--edit`. acp cannot start Grok Build yet, with or without it |
+| `acp new <agent> [--edit] "<request>"` | Start a named session that works in the background. Sessions work with [most agents](docs/guides/agents.md#agents-in-sessions); for the others use `acp run` |
 | `acp sessions` / `acp send` / `acp follow` / `acp stop` | List sessions, send a follow-up (in the same agent conversation once acp has recorded it; otherwise in a new one given the earlier requests; `--queue` lets it wait while the agent works, `--resume` starts a paused queue again), stream a session's output, stop one (its worktree is kept) |
 | `acp usage` | How much of each agent's plan is left |
 | `acp runs` / `acp clean` / `acp remove` | Runs still on this computer; remove ones that changed nothing, or one by name |
