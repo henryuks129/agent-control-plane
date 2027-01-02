@@ -36,6 +36,8 @@ export interface Tool {
   name: string;
   description: string;
   inputSchema: { type: 'object'; properties: Record<string, unknown>; required?: string[] };
+  /** It changes nothing in the project, so an agent that may only read can call it. */
+  readOnly?: true;
   run(args: Record<string, unknown>, ctx: McpContext): string;
 }
 
@@ -178,7 +180,7 @@ export function handleMessage(message: Message, ctx: McpContext, tools: Tool[] =
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      return reply({ tools: tools.map(({ name, description, inputSchema, readOnly }) => ({ name, description, inputSchema, ...(readOnly ? { annotations: { readOnlyHint: true } } : {}) })) });
     case 'tools/call': {
       const tool = tools.find(candidate => candidate.name === message.params?.name);
       try {

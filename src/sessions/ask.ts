@@ -52,6 +52,8 @@ function readQuestions(value: unknown): Question[] {
 export function askTool(by: AskedBy): Tool {
   return {
     name: 'ask_user',
+    // Claude Code refuses a tool without this while it may only read.
+    readOnly: true,
     description: 'Ask the person you work for, when you need a decision or a fact only they can give. Ask everything you need in one call, then end your turn at once: their answer arrives as the next message. Do not use it for what you can find out yourself. Never include keys, passwords or tokens.',
     inputSchema: {
       type: 'object',
@@ -128,8 +130,9 @@ export function askSetup(agent: AgentId, tool: AskTool, at: { configFile: string
     if (!passes(at.configFile)) return undefined;
     // In a file, because JSON is full of the quotes Windows cannot pass. Its
     // own question tool has nobody to ask here, so it would only be tried in vain.
+    // Always loaded, or the model sees only the tool's name and has to search for it first.
     return { args: ['--mcp-config', at.configFile, '--allowedTools', `mcp__${SERVER}__ask_user`, '--disallowedTools', 'AskUserQuestion'], env,
-      config: JSON.stringify({ mcpServers: { [SERVER]: 'url' in tool ? { type: 'http', url: tool.url } : { command: tool.command, args: tool.args, env: tool.env } } }) };
+      config: JSON.stringify({ mcpServers: { [SERVER]: { ...('url' in tool ? { type: 'http', url: tool.url } : { command: tool.command, args: tool.args, env: tool.env }), alwaysLoad: true } } }) };
   }
   if (agent === 'codex') {
     // TOML's single quotes take everything literally, Windows paths included, but cannot hold one themselves.

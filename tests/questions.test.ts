@@ -339,10 +339,17 @@ test('question text is limited, cleaned of control characters and has its secret
 
 const TOOL = { command: '/bin/node', args: ['/acp/main.js', 'sessions:ask', '/data', 's-1', '2', '0123456789abcdef'] };
 
+// Claude Code refuses every other tool while it may only read, whatever it was allowed.
+test('the question tool says that it changes nothing in the project', () => {
+  const list = (tools?: Parameters<typeof handleMessage>[2]) => (handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { root: '/p', dataDir: '/d' }, tools) as { result: { tools: Array<{ annotations?: unknown }> } }).result.tools;
+  assert.deepEqual(list([askTool({ dataDir: '/d', sessionId: 's-1', turn: 1, launch: 'l' })])[0].annotations, { readOnlyHint: true });
+  assert.ok(list().every(tool => tool.annotations === undefined), 'nothing is claimed for tools that were not marked');
+});
+
 test('each agent is given the tool for its own turn only, and may call it when it can only read', () => {
   const claude = askSetup('claude', TOOL, { configFile: '/data/ask.json', platform: 'darwin', env: {} })!;
   assert.deepEqual(claude.args.slice(0, 4), ['--mcp-config', '/data/ask.json', '--allowedTools', 'mcp__acp_session__ask_user']);
-  assert.deepEqual(JSON.parse(claude.config!), { mcpServers: { acp_session: TOOL } });
+  assert.deepEqual(JSON.parse(claude.config!), { mcpServers: { acp_session: { ...TOOL, alwaysLoad: true } } });
   const claudeTurn = sessionTurnArgs('claude', { mode: 'ask', cwd: '/w', agentSessionId: 'id', firstTurn: true, extra: claude.args });
   assert.deepEqual(claudeTurn.slice(-2), ['--session-id', 'id']);
 
@@ -432,7 +439,7 @@ test('where the app cannot be started as the tool, the worker serves it on this 
 test('each agent takes the tool by its address, and reaches it past a proxy', () => {
   const tool = { url: 'http://127.0.0.1:4321/abc' };
   const at = { configFile: 'C:\\data\\ask.json', platform: 'win32' as const, env: {} };
-  assert.deepEqual(JSON.parse(askSetup('claude', tool, at)!.config!), { mcpServers: { acp_session: { type: 'http', url: tool.url } } });
+  assert.deepEqual(JSON.parse(askSetup('claude', tool, at)!.config!), { mcpServers: { acp_session: { type: 'http', url: tool.url, alwaysLoad: true } } });
   const codex = askSetup('codex', tool, at)!;
   assert.ok(codex.args.includes(`mcp_servers.acp_session.url='${tool.url}'`));
   assert.ok(codex.args.includes("mcp_servers.acp_session.tools.ask_user.approval_mode='approve'"));
