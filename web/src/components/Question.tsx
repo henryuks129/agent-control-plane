@@ -29,7 +29,7 @@ export function QuestionCard({ thread, onAnswered, onStop }: { thread: ThreadDet
   };
 
   return (
-    <section className="queue ask" aria-label="Needs your answer">
+    <section className="queue question-card" aria-label="Needs your answer">
       <div className="queue-head warn"><Icon name="alert" /><strong>Needs your answer</strong><span className="grow">{thread.agentName} waits until you reply.</span></div>
       <div className="ask-body">
         {asked.questions.map((item, index) => (

@@ -190,9 +190,8 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     const log = outputFile(where.dataDir, sessionId);
     let emit: ReturnType<typeof eventWriter> | undefined;
     let tool: AskTool | undefined;
-    // Until then no agent can have read the request, whatever goes wrong.
-    let started = false;
-    const run: CommandRunner = (...call) => { started = true; return deps.run(...call); };
+    // Recorded first: if this worker dies, what is left says whether the agent can have read the request.
+    const run: CommandRunner = (...call) => { store.agentStarting(sessionId, turn.n); return deps.run(...call); };
 
     try {
       emit = eventWriter(where.dataDir, sessionId, turn.n);
@@ -202,13 +201,12 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
       await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, { ...deps, run }, tool);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      const notStarted = started ? {} : { notStarted: true as const };
       if (store.turnOpen(sessionId, turn.n)) {
         const checkpoint: SessionCheckpoint = { session: session.id, name: session.name, agent: session.agent, model: session.model, agentSessionId: store.get(sessionId)?.agentSessionId, turn: turn.n, status: 'needs you', goal: turns[0].request, lastRequest: turn.request, worktree: session.worktree, branch: session.branch, changed: [], commits: 0, gitInspection: { changed: false, commits: false }, lastMessage: '', next: nextStep('needs you', reason), at: new Date().toISOString() };
         // Kept, so the outcome is not lost if exit cannot be confirmed here.
-        if (deps.settle) store.holdResult(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint, ...notStarted });
+        if (deps.settle) store.holdResult(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint });
         if (!(await settled(deps, log))) return;
-        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint: { ...checkpoint, ...(await gitState(session)) }, ...notStarted });
+        const ended = store.finishTurn(sessionId, turn.n, { exitCode: null, status: 'needs you', reason, checkpoint: { ...checkpoint, ...(await gitState(session)) } });
         if (ended) { try { emit?.('status', ended.reason ?? ended.status, ended.status); append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`); } catch { /* The recorded outcome stands if its log cannot be written. */ } }
 
       }

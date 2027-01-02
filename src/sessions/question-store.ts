@@ -60,6 +60,10 @@ export class SessionQuestions {
     this.db.prepare("UPDATE session_questions SET state='open',answer_turn=NULL,before=NULL WHERE session_id=? AND state='answering' AND answer_turn=?").run(sessionId, turn);
   }
 
+  answeredBy(sessionId: string, turn: number): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM session_questions WHERE session_id=? AND state='answered' AND answer_turn=?").get(sessionId, turn));
+  }
+
   /** `turn` took the answer over, but its agent was never started, so nothing has read it. */
   unread(sessionId: string, turn: number) {
     this.db.prepare("UPDATE session_questions SET state='open',answer_turn=NULL WHERE session_id=? AND state='answered' AND answer_turn=?").run(sessionId, turn);

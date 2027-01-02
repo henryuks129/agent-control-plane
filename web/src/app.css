@@ -348,7 +348,7 @@ dialog.modal::backdrop{background:#0007}
 .queue-note{padding:8px 12px;margin:0;border-top:1px solid var(--line);overflow-y:auto}
 .flip{transform:rotate(180deg)}
 /* What the agent asked */
-.ask{max-height:min(440px,55dvh);margin-bottom:10px}
+.question-card{max-height:min(440px,55dvh);margin-bottom:10px}
 .ask-body{overflow-y:auto;min-height:80px;padding:12px;display:flex;flex-direction:column;gap:16px}
 .ask-body p{margin:0 0 8px;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
 .ask-choices{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}

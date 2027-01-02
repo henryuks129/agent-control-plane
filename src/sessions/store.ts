@@ -144,6 +144,8 @@ export class SessionStore {
     if (!sessionColumns.includes('placed_session_id')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN placed_session_id TEXT'));
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
+    // 0 from when a worker takes a turn until it starts the agent, then 1. Empty: not known.
+    if (!columns('session_turns').includes('agent_started')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN agent_started INTEGER'));
     // The conversation ID chosen for a turn that starts one (see chooseSessionId).
     if (!columns('session_turns').includes('chosen_session_id')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN chosen_session_id TEXT'));
     // Made by SessionQueue, which a file without the table has not met yet.
@@ -454,9 +456,24 @@ export class SessionStore {
       if (!this.turnOpen(id, n) || this.get(id)?.launch !== launch) return false;
       this.queue.delivered(id, n);
       this.questions.delivered(id, n);
+      this.db.prepare('UPDATE session_turns SET agent_started=0 WHERE session_id=? AND n=?').run(id, n);
       this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND pid IS NULL AND status='working'").run(pid, id);
       return true;
     });
+  }
+
+  /** Called right before turn `n`'s agent is started: from then on it may have read the request. */
+  agentStarting(id: string, n: number) {
+    this.db.prepare('UPDATE session_turns SET agent_started=1 WHERE session_id=? AND n=?').run(id, n);
+  }
+
+  private neverStarted(id: string, n: number): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM session_turns WHERE session_id=? AND n=? AND agent_started=0').get(id, n));
+  }
+
+  /** True when turn `n` took an answer over and is known not to have started its agent: ending it opens the question again. */
+  answerUnread(id: string, n: number): boolean {
+    return this.neverStarted(id, n) && this.questions.answeredBy(id, n);
   }
 
   /**
@@ -540,7 +557,7 @@ export class SessionStore {
       if (Number(ended.changes) === 0) return undefined;
       this.queue.delivered(id, turn);
       this.questions.delivered(id, turn);
-      if (notStarted) this.questions.unread(id, turn);
+      if (notStarted || this.neverStarted(id, turn)) this.questions.unread(id, turn);
       if (outcome === 'stopped') this.questions.cancel(id);
       // In the same transaction as the outcome, so nothing can start the next
       // message in between.

@@ -196,6 +196,34 @@ test('an answer is not used up by anything that goes wrong before the agent star
   assert.equal(p.get(id).question, undefined);
 });
 
+test('an answer is not used up when the worker dies before it starts the agent', async () => {
+  const p = setup();
+  for (const starts of [false, true]) {
+    const id = await p.asked();
+    const question = p.get(id).question!.id;
+    await answerQuestion(p.where, id, { question, answers: ['Red'] }, p.deps);
+    let end!: () => void;
+    const ended = new Promise<void>(resolve => { end = resolve; });
+    let begun!: () => void;
+    const reached = new Promise<void>(resolve => { begun = resolve; });
+    let runs = 0;
+    const wait = async () => { begun(); await ended; };
+    const turn = runTurn(p.where, id, { run: async () => { runs++; if (starts) await wait(); return ok(); }, askTool: async () => { if (!starts) await wait(); return undefined; } });
+    await reached;
+    p.alive.delete(p.get(id).pid!);
+    const { session, turns } = await showSession(p.where, id, p.deps);
+    assert.equal(session.status, 'needs you');
+    assert.equal(turns.at(-1)!.outcome, 'needs you', 'the failed turn stays, with its reason');
+    // Once the agent may have started, it may have read the answer.
+    assert.equal(session.question?.id, starts ? undefined : question);
+    assert.equal(/follow-up/.test(session.reason!), starts);
+    end();
+    await turn;
+    assert.equal(runs, starts ? 1 : 0, 'a worker that comes back late does not start the agent');
+    await stopSession(p.where, id, p.deps).catch(() => {});
+  }
+});
+
 test('a start that fails at once is a result, not an error', async () => {
   const result = await commandRunner(() => ({ file: '', args: [] }))('agent', [], { input: 'hi' });
   assert.equal(result.code, null);
@@ -652,10 +680,15 @@ test('the terminal does not ask for an answer in a thread that is closed', async
 // The page itself does not scroll, so a card that keeps its height pushes the message box out of sight.
 test('the question and the queue give way to the message box in a low window', () => {
   const css = fs.readFileSync(path.join(process.cwd(), 'web', 'src', 'app.css'), 'utf8');
-  const rule = (name: string) => css.match(new RegExp(`^\\.${name}\\{[^}]*\\}`, 'm'))![0];
-  for (const card of ['queue', 'ask']) assert.doesNotMatch(rule(card), /flex-shrink:0/);
+  const rule = (name: string) => {
+    const rules = css.split('\n').filter(line => line.startsWith(`.${name}{`));
+    assert.equal(rules.length, 1, `.${name} has one rule, which no other element shares`);
+    return rules[0];
+  };
+  for (const card of ['queue', 'question-card']) assert.doesNotMatch(rule(card), /flex-shrink:0/);
   // Lower still, the card scrolls as a whole instead of cutting its buttons off.
   assert.match(rule('queue'), /overflow-y:auto/);
+  assert.match(fs.readFileSync(path.join(process.cwd(), 'web', 'src', 'components', 'Question.tsx'), 'utf8'), /className="queue question-card"/);
   for (const part of ['queue ol', 'ask-body']) assert.match(rule(part), /min-height:\d+px/);
 });
 
