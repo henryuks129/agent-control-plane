@@ -108,36 +108,74 @@ export interface FullChange {
   result: Expected[];
   /** The complete preimage every touched path must still match before approval. */
   before: Expected[];
+  /** What the secret scan reads: the lines the change adds, from the files' real contents. */
+  scan: { text: string; notChecked: string[] };
+  /** New files .gitignore keeps out of the change (an ignored folder is one entry). */
+  ignored: string[];
 }
 
 export async function readChanges(worktree: string, base: string, branch: string): Promise<FullChange> {
   const empty: Changes = { revision: null, base, branch, files: [], added: 0, removed: 0, diff: '', truncated: false, available: false };
-  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [], before: [] };
+  if (!fs.existsSync(worktree)) return { changes: empty, patch: Buffer.alloc(0), fullDiff: '', gitlinks: [], result: [], before: [], scan: { text: '', notChecked: [] }, ignored: [] };
 
   const index = path.resolve(worktree, (await git(worktree, ['rev-parse', '--git-path', 'index'])).trim());
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-index-'));
   const copy = path.join(temp, 'index');
   try {
-    if (fs.existsSync(index)) fs.copyFileSync(index, copy);
-    const env = { GIT_INDEX_FILE: copy };
+    if (fs.existsSync(index)) {
+      fs.copyFileSync(index, copy);
+      // The copy keeps the index's own time. Git compares the contents of an
+      // entry written in the same second as its index; a copy with a newer
+      // time would make such an entry look unchanged, and a same-size edit
+      // would be missing from the review.
+      const { atime, mtime } = fs.statSync(index);
+      fs.utimesSync(copy, atime, mtime);
+    }
+    // GIT_NO_REPLACE_OBJECTS: a `git replace` the agent made must not show
+    // these reads another object than the one the change holds.
+    const env = { GIT_INDEX_FILE: copy, GIT_NO_REPLACE_OBJECTS: '1' };
     // One snapshot: `add -A` once (it follows .gitignore), then every read
     // below comes from that same index.
     await git(worktree, ['add', '-A', '--', '.', ':(exclude).acp/local/**'], env);
     // Private inputs remain private even if the agent force-staged them.
     const paths = ['--', '.', ':(exclude).acp/local/**'];
     // --ignore-submodules=none: a person's diff.ignoreSubmodules must not hide a moved pointer from the submodule check.
-    const args = (extra: string[]) => ['diff', '--cached', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', ...extra, base, ...paths];
-    const diff = (extra: string[]) => git(worktree, args(extra), env);
-    const metadata = async (extra: string[]) => utf8Paths(await gitBytes(worktree, args(extra), env));
-    const [numstat, names, raw, fullDiff, patch] = await Promise.all([
+    // --no-ext-diff, --no-textconv: what the review shows is the change itself, never what a configured tool prints.
+    const args = (extra: string[], specs = paths) => ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', ...extra, base, ...specs];
+    const diff = (extra: string[], specs = paths) => git(worktree, args(extra, specs), env);
+    const metadata = async (extra: string[], specs = paths) => utf8Paths(await gitBytes(worktree, args(extra, specs), env));
+    const [numstat, names, raw, readable, patch, ignoredList] = await Promise.all([
       metadata(['--numstat', '-z']),
       metadata(['--name-status', '-z']),
       metadata(['--raw', '-z', '--no-abbrev']),
       diff([]),
-      gitBytes(worktree, ['diff', '--cached', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
+      gitBytes(worktree, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '-M', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', base, ...paths], env),
+      gitBytes(worktree, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z', ...paths], env),
     ]);
     const statusOf = parseNameStatus(names);
-    const files: ChangedFile[] = parseNumstat(numstat).map(file => ({
+    const shape = parseRaw(raw);
+    const contents = await blobContents(worktree, [...shape.before, ...shape.result], env);
+    const binaryAt = (file: string) => [...shape.before, ...shape.result].some(item => item.path === file && item.sha !== null && contents.get(item.sha)?.includes(0));
+    let counted = parseNumstat(numstat);
+    let fullDiff = readable;
+    // An attribute (-diff, binary) can make Git show text as "Binary files
+    // differ". Such files are shown and counted as the text they are; only a
+    // file whose contents are binary is shown as binary.
+    const forced = counted.filter(file => file.binary && !binaryAt(file.path) && !binaryAt(statusOf.get(file.path)?.from ?? file.path));
+    if (forced.length) {
+      const names = forced.flatMap(file => [file.path, statusOf.get(file.path)?.from ?? null]).filter((name): name is string => name !== null);
+      const only = ['--', ...names.map(name => `:(literal)${name}`)];
+      const rest = [...paths, ...names.map(name => `:(exclude,literal)${name}`)];
+      const [textDiff, restDiff] = await Promise.all([diff(['--text'], only), diff([], rest)]);
+      // --numstat keeps such a file binary even with --text, so each is counted from its own text diff.
+      const recount = await Promise.all(forced.map(async file => {
+        const specs = ['--', ...[file.path, statusOf.get(file.path)?.from].filter((name): name is string => Boolean(name)).map(name => `:(literal)${name}`)];
+        return { ...file, ...countLines(await diff(['--text'], specs)), binary: false };
+      }));
+      counted = counted.map(file => recount.find(item => item.path === file.path) ?? file);
+      fullDiff = restDiff + textDiff;
+    }
+    const files: ChangedFile[] = counted.map(file => ({
       ...file,
       status: statusOf.get(file.path)?.status ?? 'modified',
       previousPath: statusOf.get(file.path)?.from ?? null,
@@ -157,27 +195,150 @@ export async function readChanges(worktree: string, base: string, branch: string
       },
       patch,
       fullDiff,
-      ...parseRaw(raw),
+      ...shape,
+      scan: addedText(shape, contents, new Map([...statusOf].filter(([, entry]) => entry.from).map(([to, entry]) => [to, entry.from!]))),
+      ignored: utf8Paths(ignoredList).split('\0').filter(Boolean),
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 
-/**
- * Only the lines the change adds, which is where a new secret would be.
- * Read hunk by hunk: inside a hunk every "+" line is added content, even one
- * that starts "+++"; outside a hunk such a line is a file header.
- */
-export function addedLines(patch: string): string {
-  const added: string[] = [];
+/** Lines a unified diff adds and removes, counted inside its hunks. */
+function countLines(text: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
   let inHunk = false;
-  for (const line of patch.split('\n')) {
-    if (line.startsWith('diff --git ') || line === 'GIT binary patch') { inHunk = false; continue; }
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
     if (line.startsWith('@@')) { inHunk = true; continue; }
-    if (inHunk && line.startsWith('+')) added.push(line.slice(1));
+    if (!inHunk) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
   }
-  return added.join('\n');
+  return { added, removed };
+}
+
+/** The contents of these blobs, read as Git stores them, whatever attributes or diff settings say. */
+async function blobContents(worktree: string, items: Expected[], env: NodeJS.ProcessEnv): Promise<Map<string, Buffer>> {
+  const shas = [...new Set(items.filter(item => item.sha !== null && item.mode !== '160000').map(item => item.sha!))];
+  const out = new Map<string, Buffer>();
+  if (!shas.length) return out;
+  // One `cat-file --batch` for all of them, read as it streams: no process
+  // per blob, and no output limit, so a file of any size is read.
+  const child = spawn('git', ['cat-file', '--batch'], { cwd: worktree, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const stderr: Buffer[] = [];
+  child.stderr.on('data', chunk => stderr.push(chunk));
+  const done = new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => (code === 0 ? resolve() : reject(new Error(`git cat-file failed: ${Buffer.concat(stderr).toString('utf8').trim() || `exit ${code}`}`))));
+  });
+  child.stdin.on('error', () => undefined);
+  child.stdin.end(`${shas.join('\n')}\n`);
+  let pending: Buffer = Buffer.alloc(0);
+  let want: { sha: string; size: number } | null = null;
+  const parts: Buffer[] = [];
+  let have = 0;
+  for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    for (;;) {
+      if (!want) {
+        const end = pending.indexOf(0x0a);
+        if (end === -1) break;
+        const [sha, type, size] = pending.subarray(0, end).toString('utf8').split(' ');
+        pending = pending.subarray(end + 1);
+        if (type !== 'blob') throw new Error(`git cat-file: ${sha} is ${type ?? 'missing'}`);
+        want = { sha, size: Number(size) };
+      }
+      // The blob, then one newline.
+      const take = Math.min(want.size - have, pending.length);
+      if (take > 0) { parts.push(pending.subarray(0, take)); have += take; pending = pending.subarray(take); }
+      if (have < want.size || pending.length < 1) break;
+      pending = pending.subarray(1);
+      out.set(want.sha, Buffer.concat(parts));
+      parts.length = 0; have = 0; want = null;
+    }
+  }
+  await done;
+  if (out.size !== shas.length) throw new Error('git cat-file did not return every changed file');
+  return out;
+}
+
+const utf16 = (bytes: Buffer) => (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+
+/**
+ * Whether a file with a UTF-16 mark is UTF-16 text: an even length that
+ * decodes without error and holds no U+0000. UTF-32 (whose mark starts the
+ * same) and compressed data behind a mark fail, and are listed as not checked.
+ */
+function realUtf16(bytes: Buffer): boolean {
+  if (bytes.length % 2) return false;
+  try {
+    const text = new TextDecoder(bytes[0] === 0xff ? 'utf-16le' : 'utf-16be', { fatal: true }).decode(bytes);
+    return !text.includes('\u0000');
+  } catch { return false; }
+}
+
+/** Whether the bytes are UTF-8 text; anything else (compressed data, another encoding) may hide what no reading shows. */
+function validUtf8(bytes: Buffer): boolean {
+  try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true; } catch { return false; }
+}
+
+/** The bytes as UTF-16, little or big endian; a last odd byte is dropped. */
+function asUtf16(bytes: Buffer, bigEndian: boolean): string {
+  const even = Buffer.from(bytes.subarray(0, bytes.length - (bytes.length % 2)));
+  if (bigEndian) even.swap16();
+  return even.toString('utf16le');
+}
+
+/**
+ * Every way the scan reads a file. The bytes one to one always (UTF-8, or
+ * latin1 when either side of the change has a NUL, so an ASCII token shows
+ * either way and a line both sides share reads the same). When the
+ * file starts with a byte order mark or holds a NUL, also as UTF-16 in both
+ * byte orders: a mark alone does not make a file UTF-16, and UTF-16 need
+ * not have one. A token in any reading counts.
+ */
+function readings(bytes: Buffer, wide: boolean, latin: boolean): string[] {
+  const out = [latin ? bytes.toString('latin1') : bytes.toString('utf8')];
+  if (wide) out.push(asUtf16(bytes, false), asUtf16(bytes, true));
+  return out;
+}
+
+/**
+ * The lines each changed file gains, from its real contents before and
+ * after. A rename is compared with its old path's contents. A file with a
+ * NUL byte that is not UTF-16 with a byte order mark, and a UTF-16 file
+ * with a stray last byte, is also listed as not checked, never as clean:
+ * not every encoding can be read.
+ */
+function addedText(shape: { before: Expected[]; result: Expected[] }, contents: Map<string, Buffer>, renamedFrom: Map<string, string>): { text: string; notChecked: string[] } {
+  const added: string[] = [];
+  const notChecked: string[] = [];
+  for (const item of shape.result) {
+    if (item.sha === null || item.mode === '160000') continue;
+    const after = contents.get(item.sha)!;
+    // A NUL in anything but UTF-16 with a mark, or a mark in front of what
+    // is not UTF-16 text, may hold text no reading shows.
+    if (utf16(after) ? !realUtf16(after) : after.includes(0) || !validUtf8(after)) notChecked.push(item.path);
+    const from = renamedFrom.get(item.path) ?? item.path;
+    const was = shape.before.find(entry => entry.path === from);
+    const old = was?.sha ? contents.get(was.sha) : undefined;
+    const wide = utf16(after) || after.includes(0);
+    // One encoding for both sides, so a line they share compares equal.
+    const latin = after.includes(0) || Boolean(old?.includes(0));
+    const now = readings(after, wide, latin);
+    const then = old ? readings(old, wide, latin) : [];
+    now.forEach((text, at) => {
+      const seen = new Map<string, number>();
+      if (then[at] !== undefined) for (const line of then[at].split('\n')) seen.set(line, (seen.get(line) ?? 0) + 1);
+      for (const line of text.split('\n')) {
+        const count = seen.get(line) ?? 0;
+        if (count) seen.set(line, count - 1); else added.push(line);
+      }
+    });
+  }
+  return { text: added.join('\n'), notChecked };
 }
 
 /** The paths a change touches: each file, and the old name of each rename. */
