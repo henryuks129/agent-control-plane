@@ -171,16 +171,17 @@ export async function startQueued(where: Where, deps: SessionDeps, stopping: () 
  * holds the database that fails, and so does starting anything: both are
  * tried again at the next look.
  */
-export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000): () => void {
+export function watchQueues(where: Where, deps: SessionDeps, everyMs = 2000, held: () => boolean = () => false): () => void {
   // No database yet: nothing was ever queued, and starting the server does not make one.
   const used = () => fs.existsSync(path.join(where.dataDir, 'acp.sqlite'));
   if (used()) try { withStore(where, store => reconcile(store, deps)); } catch { /* Tried again at the next look. */ }
   let busy = false;
   let stopped = false;
   const timer = setInterval(() => {
-    if (busy || stopped || !used()) return;
+    // While held (an update installs), what waits keeps waiting, unpaused.
+    if (busy || stopped || held() || !used()) return;
     busy = true;
-    startQueued(where, deps, () => stopped).catch(() => { /* Tried again at the next look. */ }).finally(() => { busy = false; });
+    startQueued(where, deps, () => stopped || held()).catch(() => { /* Tried again at the next look. */ }).finally(() => { busy = false; });
   }, everyMs);
   timer.unref();
   return () => { stopped = true; clearInterval(timer); };

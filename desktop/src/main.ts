@@ -6,7 +6,7 @@
 // dialogs, the server's lifecycle) lives here in the main process.
 
 import { app, BrowserWindow, dialog, Menu, session, shell, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from 'electron';
-import { execFile } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -22,6 +22,14 @@ import { windowOptions } from './core/window.js';
 import { parseWorkerArgs, workerArgv, type WorkerRequest } from './core/worker.js';
 import { oneAtATime, quitWithoutWindow } from './core/queue.js';
 import { replaceServer, switchFailure } from './core/switch.js';
+import { UPDATE_FEED, UPDATE_KEYS } from './core/update/keys.js';
+import { fetchSmall, findUpdate, NoUpdateKey, tellPerson, verifyInstaller, type Found } from './core/update/updater.js';
+import { download } from './core/update/download.js';
+import { installKind, installPlan, othersCanWrite, placeAppImage, privateDir, startDetached } from './core/update/install.js';
+import { groupAlive, listWorkers, stopWorkerGroup, type Gate } from './core/update/agents.js';
+import { installWhenAgentsFinish, serverClient } from './core/update/flow.js';
+import { appBundle, bundleDigest, canWrite, expectStart, macRefusal, placeBesideApp, reportStart, stageMacUpdate, startMacSwap } from './core/update/mac.js';
+import { finishRestore, readRestore, restoreScript, SNAPSHOT_SCRIPT, writeRestore } from './core/update/restore.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'https://github.com/henryuks129/agent-control-plane';
@@ -300,7 +308,7 @@ function buildMenu(recent: string[]) {
     if (action) options.click = () => void run(action, project);
     return options;
   };
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(process.platform, { appName: 'acp', dev: !app.isPackaged, recent }).map(toElectron)));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(process.platform, { appName: 'acp', dev: !app.isPackaged, recent, update: update?.manifest.version, waiting }).map(toElectron)));
 }
 
 async function run(action: NonNullable<MenuItem['action']>, project?: string) {
@@ -310,6 +318,212 @@ async function run(action: NonNullable<MenuItem['action']>, project?: string) {
   if (action === 'open-docs') return shell.openExternal(`${REPO}#readme`);
   if (action === 'report-issue') return shell.openExternal(`${REPO}/issues/new/choose`);
   if (action === 'show-logs') return void shell.openPath(app.getPath('logs'));
+  if (action === 'check-updates' && waiting) { reask = true; return wakeWaiting?.(); }
+  if (action === 'check-updates') return update ? offerUpdate(update) : checkForUpdates(true);
+}
+
+// ---- Updates (ADR-0010, Updates) ----
+// The app finds, downloads and installs its own updates, never through a
+// browser: a list signed with a key built into the app says which files
+// belong to the release, and each download must match it.
+
+let update: Found | undefined;
+let updating = false;
+let toldRefusal = false;
+const restoreFile = () => path.join(app.getPath('userData'), 'restore.json');
+const updateLog = () => path.join(app.getPath('logs'), 'update.log');
+const logUpdate = (line: string) => { try { fs.appendFileSync(updateLog(), `${new Date().toISOString()} ${line}\n`); } catch { /* the log is a help, not a need */ } };
+
+/** Looks for a newer version; `asked` when the person chose the menu item, so every answer is shown. */
+async function checkForUpdates(asked: boolean) {
+  const kind = app.isPackaged ? installKind(process.platform, process.execPath, process.env) : null;
+  if (!kind) {
+    if (asked) await dialog.showMessageBox({ type: 'info', message: 'This copy of acp cannot update itself', detail: app.isPackaged ? 'Install acp from its installer to get updates in the app.' : 'Updates work in the installed app, not in a development build.' });
+    return;
+  }
+  try {
+    const found = await findUpdate({ feed: UPDATE_FEED, current: app.getVersion(), keys: UPDATE_KEYS, platform: process.platform, arch: process.arch, kind, fetchBytes: url => fetchSmall(url), quietWithoutKeys: !asked });
+    if (!found) {
+      if (asked) await dialog.showMessageBox({ type: 'info', message: 'acp is up to date', detail: `You have ${app.getVersion()}, the latest version.` });
+      return;
+    }
+    update = found;
+    buildMenu(readSettings().recent);
+    logUpdate(`found ${found.manifest.version}`);
+    await offerUpdate(found);
+  } catch (error) {
+    if (error instanceof NoUpdateKey) {
+      if (asked) await dialog.showMessageBox({ type: 'info', message: 'This copy of acp cannot update itself yet', detail: 'Download a newer version from the releases page when there is one.' });
+      return;
+    }
+    logUpdate(`check failed: ${error instanceof Error ? error.message : String(error)}`);
+    // A refused list is shown once a run even unasked: this copy can no longer take updates.
+    if (!asked && toldRefusal) return;
+    if (!asked && tellPerson(error, asked)) toldRefusal = true;
+    if (tellPerson(error, asked)) await dialog.showMessageBox({ type: 'warning', message: 'acp could not check for updates', detail: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+async function offerUpdate(found: Found) {
+  if (updating) return;
+  const options = {
+    type: 'info' as const,
+    message: `acp ${found.manifest.version} is available`,
+    detail: `${found.manifest.notes ? `${found.manifest.notes}\n\n` : ''}You have ${app.getVersion()}. acp downloads it (${Math.ceil(found.file.size / 1_000_000)} MB), installs it once no agent is working, and starts again on this project and page. Drafts are kept.`,
+    buttons: ['Install and Restart', 'Later'],
+    defaultId: 0,
+    cancelId: 1,
+  };
+  // On the window, so it shows with acp wherever acp is, not on its own.
+  const { response } = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+  if (response === 0) await installUpdate(found);
+}
+
+let waiting = false;
+let reask = false;
+let wakeWaiting: (() => void) | undefined;
+const runText = async (file: string, args: string[]) => (await new Promise<string>((resolve, reject) => execFile(file, args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true, timeout: 20_000 }, (error, stdout) => (error ? reject(error) : resolve(stdout))))).toString();
+
+const client = serverClient(() => (server && !server.gone ? { origin: server.origin, token: server.token } : undefined));
+const holdServer = (on: boolean) => client.hold(on);
+const taskkill = (pid: number) => { spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); };
+
+/**
+ * Says the update waits for the agents, and offers to stop them and install
+ * now, naming what would stop. Nothing is stopped unless the person says so.
+ */
+async function askWhileAgentsWork(version: string, gate: Gate, words: string, outside: number): Promise<'wait' | 'stop'> {
+  const show = (options: Electron.MessageBoxOptions) => (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+  if (gate.state !== 'busy') {
+    await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: 'acp cannot tell right now whether agents are working, so it waits and looks again every few seconds. The update is downloaded and ready.', buttons: ['OK'] });
+    return 'wait';
+  }
+  const { response } = await show({ type: 'info', message: `acp ${version} installs when your agents finish`, detail: `Working now: ${words}. The update is downloaded and ready; acp installs it and starts again as soon as they finish.`, buttons: ['Install When They Finish', 'Stop Them and Install Now'], defaultId: 0, cancelId: 0 });
+  if (response !== 1) return 'wait';
+  const sure = await show({ type: 'warning', message: `Stop ${words}?`, detail: `${outside === 0 ? 'Each agent stops where it is, as if you pressed Stop.' : outside === gate.workers.length ? 'They work in other projects, so acp ends them from here and those threads will show that they need you.' : `This project’s agents stop as if you pressed Stop; ${outside === 1 ? 'the one' : `the ${outside}`} in other projects ${outside === 1 ? 'is' : 'are'} ended from here and will show that ${outside === 1 ? 'it needs' : 'they need'} you.`} What each has changed so far stays in its worktree. Then acp installs the update and starts again.`, buttons: ['Stop and Install', 'Cancel'], defaultId: 1, cancelId: 1 });
+  return sure.response === 0 ? 'stop' : 'wait';
+}
+
+/** Starts `file` once this process has gone, so the single-instance lock is free for it. */
+function relaunchAfterQuit(file: string) {
+  return startDetached('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2"', 'acp-relaunch', String(process.pid), file]);
+}
+
+async function installUpdate(found: Found) {
+  if (updating) return;
+  updating = true;
+  const kind = installKind(process.platform, process.execPath, process.env)!;
+  const version = found.manifest.version;
+  let work: string | undefined;
+  let placed: string | undefined;
+  // Once the new version is in place, a failure is about starting it, not about the old one.
+  let installed = false;
+  try {
+    const appPath = kind === 'mac-app' ? appBundle(process.execPath) : null;
+    if (kind === 'mac-app') {
+      const refusal = appPath ? macRefusal(appPath, canWrite) : 'acp could not tell where it is installed.';
+      if (refusal) throw new Error(refusal);
+    }
+    const appImage = process.env.APPIMAGE;
+    if (kind === 'appimage') {
+      const folder = path.dirname(appImage!);
+      if (!canWrite(folder)) throw new Error(`acp cannot replace itself in ${folder}: that folder is not writable for you.`);
+      if (othersCanWrite(folder)) throw new Error(`acp does not replace itself in ${folder}: other people can change files there. Move the AppImage to a folder of your own and update again.`);
+    }
+    // Downloaded, checked and (on a Mac) unpacked where only this user can
+    // change it, so what is started is what was checked.
+    const updates = path.join(app.getPath('userData'), 'updates');
+    // What an earlier update left (an installer, a swapped-out folder) is done with.
+    fs.rmSync(updates, { recursive: true, force: true });
+    work = privateDir(updates);
+    logUpdate(`downloading ${found.url}`);
+    const saved = await download(found.url, work, found.file, {
+      allowHttp: UPDATE_FEED.startsWith('http://127.0.0.1:'),
+      onProgress: (done, total) => window?.setProgressBar(done / total),
+    });
+    window?.setProgressBar(2); // indeterminate while it installs
+    const staged = kind === 'mac-app' && appPath ? await stageMacUpdate(saved, appPath, version, work) : null;
+    const unpacked = staged ? await bundleDigest(staged) : null;
+    // Copied beside the app, so the swap only renames on that disk; a copy
+    // that runs out of room fails here, with the old app untouched.
+    placed = staged && appPath && unpacked ? await placeBesideApp(staged, appPath, unpacked) : undefined;
+    // Each install step first checks the very file it installs again, against
+    // the signed list, so a check made when the download ended is not the only one.
+    const checkAgain = async () => {
+      await verifyInstaller(saved, found, UPDATE_KEYS, app.getVersion());
+      if (placed && await bundleDigest(placed) !== unpacked) throw new Error('The unpacked update changed before it was installed; it was not installed.');
+    };
+    // Installed only while no agent works (docs/decisions/ADR-0010, Updates):
+    // the final check, the hold on the server and the install run as one
+    // step of the project-switch queue, so they see one server.
+    await installWhenAgentsFinish({
+      client,
+      listWorkers: () => listWorkers(process.platform, process.execPath, runText, { appImageMounts: process.env.APPDIR ? path.dirname(process.env.APPDIR) : undefined }),
+      exclusive: queued,
+      ask: (gate, words, outside) => askWhileAgentsWork(version, gate, words, outside),
+      install: async () => {
+        try {
+          // Saved before anything is installed: if it cannot be saved, nothing changes.
+          await saveRestore();
+          await checkAgain();
+          if (kind === 'deb') {
+            const plan = installPlan('deb', saved, { exe: process.execPath }, found.file.sha256);
+            // The system's own password prompt; the app waits for it and stays as it is if it is cancelled.
+            const code = await new Promise<number | null>(resolve => { const child = spawn(plan.file!, plan.args, { stdio: 'ignore' }); child.once('error', () => resolve(null)); child.once('exit', resolve); });
+            if (code !== 0) throw new Error(code === null ? 'This computer has no pkexec to ask for the password that installing a .deb needs.' : 'The .deb was not installed (the password prompt was closed, or dpkg failed).');
+            installed = true;
+            await saveRestore().catch(() => undefined);
+          }
+          if (placed && appPath) await startMacSwap(work!, process.pid, appPath, placed, updateLog(), expectStart(app.getPath('userData'), version), path.basename(process.execPath));
+          else if (kind === 'nsis') { const plan = installPlan('nsis', saved, { exe: process.execPath }); await startDetached(plan.file!, plan.args); }
+          else if (kind === 'appimage') {
+            const plan = installPlan('appimage', saved, { exe: process.execPath, appImage });
+            placeAppImage(plan.replace!.from, plan.replace!.to, found.file.sha256);
+            installed = true;
+            await relaunchAfterQuit(plan.relaunch!);
+          } else if (kind === 'deb') await relaunchAfterQuit(process.execPath);
+          logUpdate(`installing ${version}; restarting`);
+          app.quit();
+        } catch (error) {
+          if (!installed) await holdServer(false).catch(() => undefined);
+          throw error;
+        }
+      },
+      waiting: () => { if (!waiting) { waiting = true; buildMenu(readSettings().recent); } },
+      reask: () => { const again = reask; reask = false; return again; },
+      pause: () => new Promise<void>(resolve => { const timer = setTimeout(resolve, 10_000); wakeWaiting = () => { clearTimeout(timer); resolve(); }; }).finally(() => { wakeWaiting = undefined; }),
+      stopGroup: pid => stopWorkerGroup(pid, { taskkill }),
+      groupAlive,
+      log: logUpdate,
+    });
+  } catch (error) {
+    updating = false;
+    waiting = false;
+    window?.setProgressBar(-1);
+    if (!installed) finishRestore(restoreFile());
+    if (work) fs.rmSync(work, { recursive: true, force: true });
+    if (placed) fs.rmSync(placed, { recursive: true, force: true });
+    // fetch puts the network's own reason in `cause`.
+    const cause = (error as { cause?: { code?: string; message?: string } }).cause;
+    const reason = `${error instanceof Error ? error.message : String(error)}${cause ? ` (${cause.code ?? cause.message})` : ''}`;
+    logUpdate(`update failed${installed ? ' after installing' : ''}: ${reason}`);
+    if (installed) await dialog.showMessageBox({ type: 'warning', message: `acp ${version} is installed, but could not start again`, detail: `${reason}\n\nQuit acp and open it again to use ${version}.` });
+    else await dialog.showMessageBox({ type: 'error', message: `acp ${version} was not installed`, detail: `${reason}\n\nacp ${app.getVersion()} is still installed and keeps working.` });
+  }
+}
+
+/**
+ * The project, the page and the page's saved state (drafts among it), for
+ * the start after the update. The project and the page come from one
+ * server: if a switch replaced it meanwhile, nothing is saved.
+ */
+async function saveRestore() {
+  const current = server;
+  if (!current) return;
+  let page: { url?: string; storage?: Record<string, string> } = {};
+  try { page = JSON.parse(await window?.webContents.executeJavaScript(SNAPSHOT_SCRIPT) ?? '{}'); } catch { /* the project alone still comes back */ }
+  if (server !== current) throw new Error('The project changed while acp was getting ready to restart; try the update again.');
+  writeRestore(restoreFile(), { project: current.project, url: page.url ?? '/', storage: page.storage ?? {} });
 }
 
 // ---- Starting and quitting ----
@@ -326,11 +540,25 @@ async function start() {
   readPolicy();
   lockDown();
   buildMenu(readSettings().recent);
-  const project = firstProject();
+  // Tells a waiting update swap that this version runs, so it keeps it.
+  if (process.platform === 'darwin') reportStart(app.getPath('userData'), app.getVersion());
+  // After an update the app comes back where it was: project, page and drafts.
+  // The saved state stays until the page has taken it, so a start that
+  // fails before then brings it back next time (for ten minutes).
+  const restore = SMOKE ? null : readRestore(restoreFile());
+  if (restore && !fs.existsSync(restore.project)) finishRestore(restoreFile());
+  const project = restore && fs.existsSync(restore.project) ? restore.project : firstProject();
   if (project) await openProject(project);
   else if (SMOKE) throw new Error('ACP_DESKTOP_PROJECT is needed for the smoke test');
   else await chooseProject();
-  if (SMOKE) await smoke();
+  if (restore && window && server?.project === restore.project) {
+    const taken = await window.webContents.executeJavaScript(restoreScript(restore.storage, restore.url)).catch(() => false);
+    if (taken === true) finishRestore(restoreFile());
+  }
+  if (SMOKE) return smoke();
+  // A first look a little after start, then every six hours; quiet unless there is something to install.
+  setTimeout(() => void checkForUpdates(false), 20_000);
+  setInterval(() => void checkForUpdates(false), 6 * 60 * 60_000);
 }
 
 /** In a smoke run's project switch, what happened, in order. */
