@@ -17,6 +17,7 @@ import type { CommandRunner } from '../providers/detect.js';
 import { agentById } from '../providers/registry.js';
 import { composePrompt, defaultTimeoutMinutes, SIGN_IN_REFUSED } from '../providers/run.js';
 import { agentErrorDetail, newAgentSessionId, readAgentEvents, sessionTurnArgs } from './agents.js';
+import { ASK_NOTE, askSetup, type AskTool } from './ask.js';
 import { checkpointMessage, nextStep, shorten, type SessionCheckpoint } from './checkpoint.js';
 import { SessionStore, type Session, type SessionStatus } from './store.js';
 
@@ -93,7 +94,7 @@ function eventWriter(dataDir: string, sessionId: string, turn: number) {
  * agent already holds the earlier turns, so sending them again would only
  * spend tokens (ADR-0002).
  */
-async function promptFor(session: Session, dataDir: string, request: string, earlier: string[]): Promise<string> {
+async function promptFor(session: Session, dataDir: string, request: string, earlier: string[], canAsk: boolean): Promise<string> {
   const memory = renderBundle(resolveMemory({
     project: loadProjectMemory(session.project),
     user: loadUserMemory(dataDir),
@@ -109,7 +110,7 @@ async function promptFor(session: Session, dataDir: string, request: string, ear
   // moved to another agent) still needs to know what was asked before.
   // Not that the work is here: an older ACP let OpenCode edit the project instead.
   const history = earlier.length ? `# Earlier requests in this session\nACP has not checked that their changes are in this worktree: look before you build on them.\n${earlier.map((text, i) => `${i + 1}. ${text}`).join('\n')}\n` : '';
-  return composePrompt(request, [memory, note, history].filter(Boolean).join('\n'));
+  return composePrompt(request, [memory, note, canAsk ? ASK_NOTE : '', history].filter(Boolean).join('\n'));
 }
 
 export async function gitState(session: Session, inspect: (args: string[]) => Promise<string> = async args => (await exec('git', args, { cwd: session.worktree, timeout: GIT_TIMEOUT_MS })).stdout): Promise<{ changed: string[]; commits: number; gitInspection: { changed: boolean; commits: boolean } }> {
@@ -145,6 +146,8 @@ export interface TurnDeps {
   settleRetryMs?: number;
   /** How long `settle` may take before the log says what is being waited for, in ms. */
   settleNoteMs?: number;
+  /** How to start the tool the agent asks the person with. Without it, the agent has none. */
+  askTool?: (sessionId: string, turn: number, launch: string) => AskTool | undefined | Promise<AskTool | undefined>;
 }
 
 const SETTLE_TRIES = 3;
@@ -186,12 +189,16 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
     if (!store.adopt(sessionId, turn.n, process.pid, session.launch)) return;
     const log = outputFile(where.dataDir, sessionId);
     let emit: ReturnType<typeof eventWriter> | undefined;
+    let tool: AskTool | undefined;
+    // Recorded first: if this worker dies, what is left says whether the agent can have read the request.
+    const run: CommandRunner = (...call) => { store.agentStarting(sessionId, turn.n); return deps.run(...call); };
 
     try {
       emit = eventWriter(where.dataDir, sessionId, turn.n);
       append(log, `${turn.n > 1 ? '\n' : ''}> ${turn.request}\n\n`);
       emit('request', turn.request);
-      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, deps);
+      tool = session.launch ? await deps.askTool?.(session.id, turn.n, session.launch) : undefined;
+      await work(store, session, turn.n, turn.request, turns.slice(0, -1).map(earlier => earlier.request), where.dataDir, log, emit, { ...deps, run }, tool);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (store.turnOpen(sessionId, turn.n)) {
@@ -204,19 +211,23 @@ export async function runTurn(where: { dataDir: string }, sessionId: string, dep
 
       }
 
+    } finally {
+      if (tool && 'url' in tool) tool.close?.();
     }
   } finally {
     store.close();
   }
 }
 
-async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, emit: ReturnType<typeof eventWriter>, deps: TurnDeps) {
+async function work(store: SessionStore, session: Session, n: number, request: string, earlier: string[], dataDir: string, log: string, emit: ReturnType<typeof eventWriter>, deps: TurnDeps, tool: AskTool | undefined) {
   const agent = agentById(session.agent)!;
   // No conversation yet: this turn starts one. Claude Code takes an ID chosen
   // here; it is recorded once the turn shows the conversation exists.
   const firstTurn = !session.agentSessionId;
   const chosenId = firstTurn ? newAgentSessionId(session.agent) : session.agentSessionId;
-  const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier) : request;
+  const configFile = path.resolve(dataDir, 'sessions', session.id, 'ask-tool.json');
+  const ask = tool ? askSetup(session.agent, tool, { configFile, platform: process.platform, env: process.env }) : undefined;
+  const prompt = firstTurn ? await promptFor(session, dataDir, request, earlier, ask !== undefined) : request;
   const minutes = session.timeoutMinutes ?? defaultTimeoutMinutes(session.mode);
 
   let reported = session.agentSessionId;
@@ -256,9 +267,13 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   if (store.get(session.id)?.stopping === n) { store.stop(session.id, n); return; }
   if (!store.turnOpen(session.id, n)) return;
 
+  if (ask?.config) fs.writeFileSync(configFile, ask.config);
+  if (firstTurn && chosenId) store.chooseSessionId(session.id, n, chosenId);
+
   let agentPid: number | undefined;
-  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn }), {
+  const result = await deps.run(agent.binary, sessionTurnArgs(session.agent, { mode: session.mode, cwd: session.worktree, model: session.model, agentSessionId: chosenId, firstTurn, extra: ask?.args }), {
     cwd: session.worktree,
+    env: ask?.env,
     onSpawn: pid => { agentPid = pid; },
     timeoutMs: minutes * 60_000,
     input: prompt,
@@ -274,7 +289,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
         readFailure = { error };
       }
     },
-  });
+  }).finally(() => { if (ask?.config) fs.rmSync(configFile, { force: true }); });
   if (readFailure) throw readFailure.error;
   if (pending) read(pending);
 
@@ -286,6 +301,9 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   } else if (result.missing) {
     status = 'needs you';
     reason = `${agent.name} is not installed. To install it, run: ${agent.install}`;
+  } else if (result.cannotRun) {
+    status = 'needs you';
+    reason = `${agent.name} could not be started: ${result.cannotRun}`;
   } else if (result.timedOut) {
     status = 'needs you';
     reason = `${agent.name} ran out of time after ${minutes} minutes. Its work so far is kept in the worktree`;
@@ -297,9 +315,10 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
       : detail ? `${agent.name} stopped: ${detail}` : `${agent.name} exited with code ${result.code}`;
   }
-  // Claude Code's conversation exists once a turn has gone through.
+  // Claude Code's conversation exists once a turn has gone through. One that
+  // asked is recorded already, by the question (SessionStore.ask).
   if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
-  const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : session.agentSessionId) : reported;
+  const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : store.get(session.id)?.agentSessionId) : reported;
 
   const goal = earlier[0] ?? request;
   // Measured once the agent is confirmed gone; until then, unmeasured.
@@ -328,7 +347,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // worktree. The result is kept meanwhile. If exit cannot be confirmed the
   // session stays working, and the next check (acp sessions, acp follow)
   // records the kept result once the worker and everything it started are gone.
-  if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  const notStarted = result.refused || result.missing || result.cannotRun ? { notStarted: true as const } : {};
+  if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint, ...notStarted });
   const gone = await settled(deps, log, agentPid);
   if (!gone) {
     append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
@@ -338,10 +358,10 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // Asked to stop while the agent was finishing: finishTurn ends the turn as
   // stopped. If the stop already ended it, finishTurn changes nothing.
   const measured = { ...checkpoint, ...(await gitState(session)) };
-  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured });
+  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured, ...notStarted });
   if (ended) {
-    append(log, `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
-    emit('status', ended.reason ?? ended.status, ended.status);
+    append(log, ended.asked ? '\n· asked you a question\n' : `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
+    emit('status', ended.asked ? 'asked you a question' : ended.reason ?? ended.status, ended.status);
   }
 
 

@@ -76,6 +76,23 @@ export async function sendOrQueue(where: Where, ref: string, message: Message, d
   }
 }
 
+/**
+ * Sends the person's answers, one for each question in order, as the next turn
+ * of the same conversation. Each is repeated under its question: the agent may
+ * have asked several, and the thread shows what was answered.
+ */
+export async function answerQuestion(where: Where, ref: string, answer: { question: string; answers: string[] }, deps: SessionDeps): Promise<Session> {
+  const project = await projectOf(where.root);
+  const { question } = withStore(where, store => { reconcile(store, deps); return find(store, project, ref); });
+  if (question?.id !== answer.question) throw new NotNow('That question is no longer open: it was answered or cancelled');
+  const answers = answer.answers.map(text => text.trim());
+  if (answers.length !== question.questions.length || answers.some(text => !text)) throw new Error('Answer every question before you send');
+  const session = await sendFollowUp(where, ref, question.questions.map((asked, i) => `${asked.question}\n\n${answers[i]}`).join('\n\n---\n\n'), deps, { answering: question.id });
+  // Its worker did not start, so the turn was taken back.
+  if (session.question?.id === question.id) throw new Error('ACP could not start its background worker, so your answer was not sent. Try again');
+  return session;
+}
+
 export function readQueue(where: Pick<Where, 'dataDir' | 'busyMs'>, sessionId: string): ThreadQueue {
   return withStore(where, store => ({
     // Read before the rest: a change that lands in between is then shown

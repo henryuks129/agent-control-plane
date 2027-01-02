@@ -58,7 +58,7 @@ first.
 | Agent | First turn | Follow-up | Where the agent session ID comes from |
 |---|---|---|---|
 | Claude Code | `claude -p --session-id <uuid>` | `claude -p --resume <uuid>` | ACP chooses the UUID before the first turn |
-| Codex | `codex exec --json ... -` | `codex exec resume --json -c sandbox_mode="..." <id> -` | The first JSON event, `{"type":"thread.started","thread_id":...}` |
+| Codex | `codex exec --json ... -` | `codex exec resume --json -c sandbox_mode='...' <id> -` | The first JSON event, `{"type":"thread.started","thread_id":...}` |
 | OpenCode | `opencode run --format json ...` | `opencode run --format json --session <id> ...` | The `sessionID` field on every JSON event |
 
 The request is still sent on standard input, never as an argument (the
@@ -81,7 +81,8 @@ messages, the commands it ran) to the output log instead of raw events.
 
 ACP does not try to guess whether an agent's last message is a question: that
 would be model judgment presented as fact (AGENTS.md rule 12). A clean finish
-is `done`; the person reads the answer and decides.
+is `done`; the person reads the answer and decides. An agent that has to ask
+uses the tool in §10, which is a recorded fact and not a guess.
 
 ### 4. Running in the background, following and stopping
 
@@ -248,6 +249,55 @@ resumes the queue or removes the message. The pause's reason repeats it, for an
 ACP that has the queue but does not know of notes kept with messages. A turn it finished or stopped is
 not sent again. If it stopped a turn, or ended one that needed the person,
 what waited behind that turn stays paused until Resume.
+
+### 10. Questions for the person
+
+An agent sometimes needs a decision only the person can give. These agents run
+without a terminal, so their own question tools have nobody to ask: one
+reports success and shows the question to nobody.
+
+ACP gives each turn one MCP tool instead, `ask_user`. It takes up to eight
+questions, each with up to four choices, records them, and tells the agent to
+end its turn. The session then shows `needs you`, with the questions above the
+message box. The person picks a choice or writes their own words, and the
+answers start the next turn of the same conversation.
+
+**Why the turn ends.** An agent that waited for the answer would hold a
+session slot and its memory for hours, and a restart would lose the question.
+An ended turn survives both.
+
+**The first request says so.** The tool's description was not enough in
+practice: the agent asked in its reply, which ends the turn as `done`. A short
+note goes with the request that starts a conversation, and only when the agent
+was given the tool.
+
+**While a question is open** the queue behind it waits, without a pause of its
+own, and any other message waits in the queue. Stop cancels the question. One
+transaction takes the question and opens the answer's turn, so an answer is
+used once; a turn that never reached the agent leaves the question open again.
+Accepting a question also records the conversation it was asked in, so the
+answer reaches it even if that turn, or its worker, then fails.
+An agent that outlives its turn can no longer ask.
+
+**What the tool may do.** Only ask. It is started for one turn, and secrets
+and control characters are removed from its text, which is shown as plain
+text. It is added to the turn's own settings and never to the person's. Where
+it cannot be passed safely (some paths on Windows), the agent runs without it,
+and is not told about it.
+
+The agent starts the tool as a program. The desktop app's binary passes nothing
+over standard input and output on Windows, so there the turn's worker serves
+the same tool on `127.0.0.1` while the turn goes on. The address is random and
+new each turn, a request from a web page is refused, and all it can do is ask a
+question in that turn. Serving it everywhere was not chosen: a started program
+opens no port.
+
+**In the terminal.** `acp sessions <session>` shows the questions and
+`acp answer <session> "<answer>"...` answers them, in order. The number of a
+choice stands for that choice.
+
+**Storage.** `session_questions`: session, turn, questions, state, and the
+session as it was, to go back to when the answer's turn does not start.
 
 ## Consequences
 

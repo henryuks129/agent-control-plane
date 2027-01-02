@@ -2,7 +2,7 @@ import { accessFetch, accessHeaders } from './access';
 // The typed client for acp's `/api/app` endpoints. Types come from the
 // server's own contract file, so the two cannot drift apart unnoticed.
 import type {
-  Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
+  AnswerRequest, Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
   EditQueuedRequest, SentMessage, SlashEntry, StopRequest, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary,
   ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
@@ -66,6 +66,7 @@ export const api = {
   moveQueued: (id: string, message: string, direction: 'up' | 'down') => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/move`, { direction }),
   removeQueued: (id: string, message: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/remove`),
   resumeQueue: (id: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/resume`),
+  answer: (id: string, answer: AnswerRequest) => post<ThreadSummary>(`/threads/${enc(id)}/answer`, answer),
   /** `turn` is the turn the person saw running; the server refuses to stop any other. */
   stop: (id: string, turn: number) => post<ThreadSummary>(`/threads/${enc(id)}/stop`, { turn } satisfies StopRequest),
   changes: (id: string) => call<Changes>(`/threads/${enc(id)}/changes`),

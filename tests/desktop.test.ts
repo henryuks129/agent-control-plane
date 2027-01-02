@@ -512,6 +512,19 @@ test('without a window, Windows and Linux quit after startup; macOS keeps its me
   assert.equal(quitWithoutWindow('linux', true), false);
 });
 
+test('the app runs an agent’s question tool only with well-formed values, with acp’s own entry', async () => {
+  const { askArgv, parseAskArgs } = await import('../desktop/src/core/worker.js');
+  const good = ['/data dir', 's-abc', '3', '0123456789abcdef'];
+  const request = { dataDir: '/data dir', sessionId: 's-abc', turn: 3, launch: '0123456789abcdef' };
+  assert.deepEqual(parseAskArgs(['/app/acp', '--acp-session-ask', ...good]), request);
+  assert.equal((parseAskArgs(['acp.exe', '--acp-session-ask', 'C:\\data', ...good.slice(1)]) as typeof request).dataDir, 'C:\\data');
+  assert.equal(parseAskArgs(['/app/acp']), undefined);
+  for (const bad of [[], good.slice(0, 3), [...good, 'x'], ['data', ...good.slice(1)], ['/d', '../x', '3', good[3]], ['/d', 's-abc', '0', good[3]], ['/d', 's-abc', '3', 'nope']]) {
+    assert.equal(parseAskArgs(['/app/acp', '--acp-session-ask', ...bad]), 'invalid', JSON.stringify(bad));
+  }
+  assert.deepEqual(askArgv('/app/acp', '/m.js', request), ['/app/acp', '/m.js', 'sessions:ask', ...good]);
+});
+
 // ---- The app's icon ----
 
 // Without these files electron-builder ships Electron's own icon.

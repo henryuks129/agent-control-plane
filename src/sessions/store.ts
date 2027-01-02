@@ -10,8 +10,9 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { AgentId, RunMode } from '../providers/registry.js';
+import { agentById, type AgentId, type RunMode } from '../providers/registry.js';
 import { nextStep, type SessionCheckpoint } from './checkpoint.js';
+import { SessionQuestions, type OpenQuestion, type Question } from './question-store.js';
 import { keepWarnings, NoRoom, NotNow, SessionQueue, type NewQueued, type QueuedRef } from './queue-store.js';
 
 export type SessionStatus = 'working' | 'needs you' | 'done' | 'stopped';
@@ -57,6 +58,8 @@ export interface Session {
   updatedAt: string;
   turns: number;
   checkpoint?: SessionCheckpoint;
+  /** What the agent asked and the person has not answered. While the turn that asked is still open, more may be added. */
+  question?: OpenQuestion;
 }
 
 export interface Turn {
@@ -71,17 +74,23 @@ export interface Turn {
 }
 
 /** A turn's result as its worker reports it. */
-export interface PendingResult { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }
+export interface PendingResult { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint; /** The agent could not be started at all. */ notStarted?: true }
 
 /** How a turn was ended, as written. */
-export interface TurnEnd { status: Exclude<SessionStatus, 'working'>; reason?: string }
+export interface TurnEnd {
+  status: Exclude<SessionStatus, 'working'>;
+  reason?: string;
+  /** The turn went well and left a question, so the session waits for the person. */
+  asked?: true;
+}
 
-export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' | 'launcher' | 'launch' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint'>;
+export type NewSession = Omit<Session, 'status' | 'reason' | 'pid' | 'stopping' | 'launcher' | 'launch' | 'createdAt' | 'updatedAt' | 'turns' | 'checkpoint' | 'question'>;
 
 export class SessionStore {
   private db: DatabaseSync;
   /** The messages waiting for their turn. */
   readonly queue: SessionQueue;
+  private questions: SessionQuestions;
 
   /**
    * `busyMs`: how long to wait for another process's write lock. Workers and
@@ -117,6 +126,7 @@ export class SessionStore {
       this.locked(() => { for (const step of this.missing()) step(); });
     }
     this.queue = new SessionQueue(this.db, work => this.locked(work));
+    this.questions = new SessionQuestions(this.db);
   }
 
   /** The schema changes made after sessions were first released that this file still lacks. */
@@ -134,6 +144,10 @@ export class SessionStore {
     if (!sessionColumns.includes('placed_session_id')) steps.push(() => this.db.exec('ALTER TABLE sessions ADD COLUMN placed_session_id TEXT'));
     // A turn's result kept while its worker confirms the agent has exited.
     if (!columns('session_turns').includes('pending')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN pending TEXT'));
+    // 0 from when a worker takes a turn until it starts the agent, then 1. Empty: not known.
+    if (!columns('session_turns').includes('agent_started')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN agent_started INTEGER'));
+    // The conversation ID chosen for a turn that starts one (see chooseSessionId).
+    if (!columns('session_turns').includes('chosen_session_id')) steps.push(() => this.db.exec('ALTER TABLE session_turns ADD COLUMN chosen_session_id TEXT'));
     // Made by SessionQueue, which a file without the table has not met yet.
     if (exists('table', 'session_queue') && !columns('session_queue').includes('may_have_run')) steps.push(() => keepWarnings(this.db));
     // Ownership is kept apart from status: an older worker can clear the old
@@ -203,9 +217,10 @@ export class SessionStore {
    * session moves to that agent, which starts a conversation of its own:
    * the other agent's conversation ID means nothing to it. With `queued`,
    * the turn is for that waiting message, taken in the same transaction: two
-   * processes starting it at once cannot both succeed.
+   * processes starting it at once cannot both succeed. `answering`: the open
+   * question the turn answers, which is the only turn that may start then.
    */
-  openTurn(id: string, request: string, limit: number, change: { agent?: AgentId; model?: string } = {}, launcher: number = process.pid, queued?: QueuedRef): Session {
+  openTurn(id: string, request: string, limit: number, change: { agent?: AgentId; model?: string } = {}, launcher: number = process.pid, queued?: QueuedRef, answering?: string): Session {
     const now = new Date().toISOString();
     return this.locked(() => {
       const session = this.get(id);
@@ -215,7 +230,11 @@ export class SessionStore {
       const closed = this.closed(id);
       if (closed) throw new NotNow(closed);
       if (session.status === 'working') throw new NotNow(`${session.name} is still working. Follow it with: acp follow ${session.name}, or stop it with: acp stop ${session.name}`);
+      if (answering !== session.question?.id) {
+        throw new NotNow(answering ? 'That question is no longer open: it was answered or cancelled' : `${session.name} is waiting for your answer. Answer its question first, or stop the session to cancel it`);
+      }
       this.checkRoom(limit, id);
+      if (answering) this.questions.take(answering, session.turns + 1, session);
       if (queued) this.queue.take(id, queued, session.turns + 1, session);
       this.db.prepare('INSERT INTO session_turns(session_id,n,request,started_at,agent) VALUES(?,?,?,?,?)').run(id, session.turns + 1, request, now, change.agent ?? session.agent);
       this.db.prepare("UPDATE sessions SET status='working',reason=NULL,pid=NULL,launcher=?,launch=?,updated_at=? WHERE id=?").run(launcher, newLaunch(), now, id);
@@ -236,15 +255,16 @@ export class SessionStore {
 
   /**
    * Adds a message to the session's queue if it has to wait: the agent is
-   * working, or earlier messages are about to start. False when it can start
-   * now. Decided under the lock, so a turn that ends meanwhile either sees
+   * working, it asked something that is not answered yet, or earlier messages
+   * are about to start. False when it can start now. Decided under the lock, so a turn that ends meanwhile either sees
    * the message or lets it start.
    */
   enqueue(id: string, message: NewQueued): boolean {
     return this.locked(() => {
       const closed = this.closed(id);
       if (closed) throw new NotNow(closed);
-      if (this.get(id)?.status !== 'working' && !this.queue.next(id)) return false;
+      const session = this.get(id);
+      if (session?.status !== 'working' && !session?.question && !this.queue.next(id)) return false;
       this.queue.add(id, message);
       return true;
     });
@@ -277,8 +297,34 @@ export class SessionStore {
 
   /** The idle sessions whose next message may start, the one idle longest first. */
   startable(): Session[] {
-    return this.queue.ready().map(id => this.get(id)).filter((session): session is Session => session !== undefined && session.status !== 'working' && !this.closed(session.id))
+    return this.queue.ready().map(id => this.get(id)).filter((session): session is Session => session !== undefined && session.status !== 'working' && !session.question && !this.closed(session.id))
       .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  }
+
+  /** Records what the agent asks. Refused unless turn `n`, as opened by `launch`, is still going on: an agent that outlives its turn asks for nobody. */
+  ask(id: string, n: number, launch: string, questions: Question[]) {
+    this.locked(() => {
+      const session = this.get(id);
+      if (!session || session.launch !== launch || session.stopping === n || !this.turnOpen(id, n)) throw new Error('This turn is over, so its question cannot be asked.');
+      this.questions.add(id, n, questions);
+      // The agent asked from inside the conversation, so it exists: the answer
+      // belongs there, whatever becomes of this turn or its worker.
+      const { chosen } = this.db.prepare('SELECT chosen_session_id AS chosen FROM session_turns WHERE session_id=? AND n=?').get(id, n) as { chosen: string | null };
+      if (chosen) this.setAgentSessionId(id, chosen);
+    });
+  }
+
+  /** Cancels an idle session's open question, which stops the session. False when there is none, or it is not from `turn`. */
+  cancelQuestion(id: string, turn?: number): boolean {
+    return this.locked(() => {
+      const session = this.get(id);
+      if (!session?.question || session.status === 'working' || (turn !== undefined && turn !== session.turns)) return false;
+      this.questions.cancel(id);
+      this.queue.hold(id, 'stopped', null, { keep: true });
+      const checkpoint = session.checkpoint && { ...session.checkpoint, status: 'stopped', next: nextStep('stopped') };
+      this.db.prepare("UPDATE sessions SET status='stopped',reason=NULL,checkpoint=?,updated_at=? WHERE id=?").run(checkpoint ? JSON.stringify(checkpoint) : null, new Date().toISOString(), id);
+      return true;
+    });
   }
 
   /**
@@ -309,7 +355,8 @@ export class SessionStore {
    * Takes back a turn opened by `openTurn` that never started, leaving the
    * session as `before`. Does nothing once the turn was stopped or a later
    * turn took over: that state belongs to someone else now. A message from
-   * the queue goes back there, paused with `reason`.
+   * the queue goes back there, paused with `reason`, and a question it
+   * answered is open again.
    */
   cancelTurn(before: Session, reason: string) {
     this.locked(() => {
@@ -324,6 +371,7 @@ export class SessionStore {
     this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(before.id);
     this.db.prepare('UPDATE sessions SET status=?,reason=?,pid=?,agent=?,model=?,agent_session_id=?,updated_at=? WHERE id=?')
       .run(before.status, before.reason ?? null, before.pid ?? null, before.agent, before.model ?? null, before.agentSessionId ?? before.withheldSessionId ?? null, before.updatedAt, before.id);
+    this.questions.reopen(before.id, n);
     if (this.queue.starting(before.id, n)) {
       this.queue.putBack(before.id, n);
       this.queue.hold(before.id, 'not-started', reason);
@@ -332,7 +380,7 @@ export class SessionStore {
 
   get(id: string): Session | undefined {
     const row = this.db.prepare(`SELECT s.*, (SELECT COUNT(*) FROM session_turns t WHERE t.session_id=s.id) AS turns FROM sessions s WHERE s.id=?`).get(id);
-    return row ? toSession(row) : undefined;
+    return row ? { ...toSession(row), question: this.questions.open(id) } : undefined;
   }
 
   /** A session of this project, by its id or its name. */
@@ -407,9 +455,25 @@ export class SessionStore {
     return this.locked(() => {
       if (!this.turnOpen(id, n) || this.get(id)?.launch !== launch) return false;
       this.queue.delivered(id, n);
+      this.questions.delivered(id, n);
+      this.db.prepare('UPDATE session_turns SET agent_started=0 WHERE session_id=? AND n=?').run(id, n);
       this.db.prepare("UPDATE sessions SET pid=? WHERE id=? AND pid IS NULL AND status='working'").run(pid, id);
       return true;
     });
+  }
+
+  /** Called right before turn `n`'s agent is started: from then on it may have read the request. */
+  agentStarting(id: string, n: number) {
+    this.db.prepare('UPDATE session_turns SET agent_started=1 WHERE session_id=? AND n=?').run(id, n);
+  }
+
+  private neverStarted(id: string, n: number): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM session_turns WHERE session_id=? AND n=? AND agent_started=0').get(id, n));
+  }
+
+  /** True when turn `n` took an answer over and is known not to have started its agent: ending it opens the question again. */
+  answerUnread(id: string, n: number): boolean {
+    return this.neverStarted(id, n) && this.questions.answeredBy(id, n);
   }
 
   /**
@@ -436,6 +500,14 @@ export class SessionStore {
     this.db.prepare('UPDATE sessions SET agent_session_id=?,placed_session_id=?,updated_at=? WHERE id=?').run(agentSessionId, agentSessionId, new Date().toISOString(), id);
   }
 
+  /**
+   * Keeps the conversation ID turn `n` is about to start with. It is only the
+   * turn's: the session takes it once something shows the conversation exists.
+   */
+  chooseSessionId(id: string, n: number, agentSessionId: string) {
+    this.db.prepare('UPDATE session_turns SET chosen_session_id=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(agentSessionId, id, n);
+  }
+
   /** Records that turn `n` is being stopped, so whoever ends it ends it as stopped. */
   requestStop(id: string, n: number) {
     // Only while turn n is still open, so a stop that was asked for an
@@ -455,7 +527,7 @@ export class SessionStore {
    * ended: a worker from an earlier turn that finishes late, after a stop and
    * a follow-up, must not change the newer turn.
    */
-  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint, expect: { pid?: number; launcher?: number } = {}): TurnEnd | undefined {
+  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint, expect: { pid?: number; launcher?: number } = {}, notStarted = false): TurnEnd | undefined {
     const now = new Date().toISOString();
     return this.locked(() => {
       // A stop asked for this turn decides how it ends, read here under the
@@ -474,7 +546,7 @@ export class SessionStore {
       // goes back to the queue rather than being shown as a failed turn. One
       // the person stopped is cancelled: it stays in the thread, as any
       // stopped turn does, and Resume carries on with the ones after it.
-      const before = outcome === 'stopped' ? undefined : this.queue.starting<Session>(id, turn);
+      const before = outcome === 'stopped' ? undefined : this.queue.starting<Session>(id, turn) ?? this.questions.starting<Session>(id, turn);
       if (before && this.turnOpen(id, turn)) {
         this.undoTurn(before, reason);
         return undefined;
@@ -484,6 +556,9 @@ export class SessionStore {
         : this.db.prepare('UPDATE session_turns SET ended_at=?,exit_code=?,outcome=? WHERE session_id=? AND n=? AND ended_at IS NULL').run(now, exitCode, outcome, id, n);
       if (Number(ended.changes) === 0) return undefined;
       this.queue.delivered(id, turn);
+      this.questions.delivered(id, turn);
+      if (notStarted || this.neverStarted(id, turn)) this.questions.unread(id, turn);
+      if (outcome === 'stopped') this.questions.cancel(id);
       // In the same transaction as the outcome, so nothing can start the next
       // message in between.
       if (outcome !== 'done') this.queue.hold(id, outcome === 'stopped' ? 'stopped' : 'failed', reason);
@@ -491,10 +566,22 @@ export class SessionStore {
       // lost worker was not measured: say so rather than leave the previous
       // turn's checkpoint looking current.
       checkpoint ??= this.unmeasured(id, n ?? Number(current?.turns), outcome, reason ?? undefined, now);
+      // The turn is recorded as done, which it is: only the session waits, and
+      // the queue behind it needs no Resume once the answer is given.
+      const waiting = this.questions.open(id) !== undefined;
+      const asked = outcome === 'done' && waiting;
+      const status = asked ? 'needs you' : outcome;
+      if (asked) {
+        reason = `${agentById(this.get(id)!.agent)?.name ?? 'The agent'} asked you a question`;
+        if (checkpoint) checkpoint = { ...checkpoint, status, next: 'Answer its question, or stop it' };
+      } else if (waiting && checkpoint) {
+        // A follow-up, the usual next step, is refused while the question is open.
+        checkpoint = { ...checkpoint, next: `${reason ?? 'The last turn did not finish'}. Then answer its question, or stop it` };
+      }
       this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(id);
-      this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(outcome, reason, now, id);
+      this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(status, reason, now, id);
       if (checkpoint) this.db.prepare('UPDATE sessions SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify(checkpoint), now, id);
-      return { status: outcome, reason: reason ?? undefined };
+      return { status: outcome, reason: reason ?? undefined, ...(asked ? { asked } : {}) };
     });
   }
 
@@ -530,7 +617,7 @@ export class SessionStore {
    * Returns the outcome written, which a recorded stop may have changed.
    */
   finishTurn(id: string, n: number, end: PendingResult, expectedPid?: number): TurnEnd | undefined {
-    return this.endTurn(id, n, end.status, end.reason ?? null, end.exitCode, end.checkpoint, { pid: expectedPid });
+    return this.endTurn(id, n, end.status, end.reason ?? null, end.exitCode, end.checkpoint, { pid: expectedPid }, end.notStarted);
   }
 
   /** Marks a working session as needing the person, for example when its worker died. `n`: only if that turn is still open. */

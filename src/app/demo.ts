@@ -6,7 +6,7 @@ export class ApiError extends Error {
 }
 const at = '2026-01-01T12:00:00.000Z';
 const root = '/sample/project';
-const summary: ThreadSummary = { id: 'sample-thread', name: 'Make the empty state helpful', agent: 'codex', agentName: 'Codex', model: null, mode: 'edit', status: 'done', reason: null, turns: 1, changedFiles: 1, decided: null, createdAt: at, updatedAt: at };
+const summary: ThreadSummary = { id: 'sample-thread', name: 'Make the empty state helpful', agent: 'codex', agentName: 'Codex', model: null, mode: 'edit', status: 'done', reason: null, turns: 1, changedFiles: 1, decided: null, question: null, createdAt: at, updatedAt: at };
 const thread: ThreadDetail = { ...summary, branch: 'sample/empty-state', worktree: '/sample/worktree', base: 'sample-base', turnsList: [{ n: 1, request: 'Give the empty state a clear next step. Keep the change small and show me what changed.', context: null, startedAt: at, endedAt: at, outcome: 'done', agent: 'codex', agentName: 'Codex' }], checkpoint: { turn: 1, status: 'done', goal: 'A helpful empty state', lastRequest: 'Give the empty state a clear next step.', branch: 'sample/empty-state', worktree: '/sample/worktree', changed: ['src/EmptyState.tsx'], commits: 0, lastMessage: 'The sample change is ready for review.', next: 'Review the sample change.', at }, decision: null, queue: { version: 0, messages: [], paused: null } };
 const diff = 'diff --git a/src/EmptyState.tsx b/src/EmptyState.tsx\n--- a/src/EmptyState.tsx\n+++ b/src/EmptyState.tsx\n@@ -1 +1 @@\n-<p>No projects.</p>\n+<p>Choose a project to start your first thread.</p>\n';
 const changes: Changes = { revision: 'sample-revision', base: 'sample-base', branch: thread.branch, files: [{ path: 'src/EmptyState.tsx', added: 1, removed: 1, binary: false, status: 'modified', previousPath: null }], added: 1, removed: 1, diff, truncated: false, available: true };
@@ -37,7 +37,7 @@ export const api = {
   slash: () => read({entries: []}), capabilities: () => read({commands: [], skills: [], mcp: []}),
   browse: (_path: string) => read({path: root, parent: null, entries: []}), projectFolders: (_path: string) => read({path: '.', parent: null, entries: []}),
   start: (_request: NewThreadRequest) => blocked(), send: (_id: string, _text: string, ..._rest: unknown[]) => blocked(), stop: (_id: string) => blocked(), decide: (_id: string, _request: DecideRequest) => blocked(), connect: (_id: string) => blocked(),
-  editQueued: (..._args: unknown[]) => blocked(), moveQueued: (..._args: unknown[]) => blocked(), removeQueued: (..._args: unknown[]) => blocked(), resumeQueue: (_id: string) => blocked(),
+  editQueued: (..._args: unknown[]) => blocked(), moveQueued: (..._args: unknown[]) => blocked(), removeQueued: (..._args: unknown[]) => blocked(), resumeQueue: (_id: string) => blocked(), answer: (..._args: unknown[]) => blocked(),
   addProject: (_path: string) => blocked(), cloneProject: (_url: string, _parent: string) => blocked(), removeProject: (_id: string) => blocked(), upload: (_file: File) => blocked(),
 };
 export function subscribe(id: string, onMessage: (message: StreamMessage) => void, onConnection: (connected: boolean) => void): () => void {

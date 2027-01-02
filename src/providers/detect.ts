@@ -16,6 +16,8 @@ export interface CommandResult {
   timedOut?: boolean;
   /** Why ACP refused to start the program, when it did (an unsafe Windows path). */
   refused?: string;
+  /** Why the system did not start a program that was found, when it did not. Nothing ran. */
+  cannotRun?: string;
 }
 
 /**
@@ -34,6 +36,8 @@ export type CommandRunner = (
     onStdout?: (chunk: string) => void;
     /** Called with the started program's process ID, so a caller can find what it leaves running. */
     onSpawn?: (pid: number) => void;
+    /** Added to the environment the program is started with. */
+    env?: Record<string, string>;
   },
 ) => Promise<CommandResult>;
 
@@ -99,7 +103,15 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
       resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, refused: reason });
       return;
     }
-    const child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...workingFolder(options.cwd) }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    let child: ChildProcess;
+    try {
+      child = spawn(launch.file, launch.args, { cwd: options.cwd, env: { ...agentEnv(), ...workingFolder(options.cwd), ...options.env }, windowsVerbatimArguments: launch.windowsVerbatimArguments, stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    } catch (error) {
+      // Node reports some failed starts at once and others as an event, below.
+      const reason = error instanceof Error ? error.message : String(error);
+      resolve({ code: null, stdout: '', stderr: reason, missing: false, timedOut: false, cannotRun: reason });
+      return;
+    }
     if (child.pid !== undefined) options.onSpawn?.(child.pid);
 
     let stdout = '';
@@ -118,10 +130,15 @@ export const commandRunner = (plan: typeof launchFor = launchFor): CommandRunner
     }
 
     // Decoded as a stream, so a character split across two pieces arrives whole.
-    child.stdout!.setEncoding('utf8');
-    child.stdout!.on('data', chunk => { stdout += chunk; if (options.stream) process.stdout.write(chunk); options.onStdout?.(String(chunk)); });
-    child.stderr!.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); });
-    child.on('error', error => finish({ code: null, stdout, stderr: String(error), missing: (error as NodeJS.ErrnoException).code === 'ENOENT' }));
+    // There are no streams when the system had no room left to start it.
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', chunk => { stdout += chunk; if (options.stream) process.stdout.write(chunk); options.onStdout?.(String(chunk)); });
+    child.stderr?.on('data', chunk => { stderr += chunk; if (options.stream) process.stderr.write(chunk); });
+    child.on('error', error => {
+      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+      // Without a process ID it never ran; the event also reports a program that could not be stopped.
+      finish({ code: null, stdout, stderr: String(error), missing, ...(!missing && child.pid === undefined ? { cannotRun: error.message } : {}) });
+    });
     child.on('close', code => finish({ code, stdout, stderr, missing: false }));
   });
 

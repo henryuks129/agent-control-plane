@@ -5,7 +5,7 @@ import claudeLogo from '../marks/claude-mark.svg?inline';
 import type { ReactNode } from 'react';
 import { MARK, WORD } from '../brand';
 import { Icon, type IconName } from '../icons';
-import type { ThreadStatus, TurnContext } from '../api';
+import type { ThreadStatus, ThreadSummary, TurnContext } from '../api';
 
 export function Symbol({ size = 24 }: { size?: number }) {
   return <svg className="mark" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: MARK }} />;
@@ -30,7 +30,10 @@ export function AgentMark({ agent, name, size = '' }: { agent: string; name?: st
   return <span className={`prov local ${size}`} title={name ?? agent} style={{ fontSize: 11, fontWeight: 600 }}>{(name ?? agent).slice(0, 1).toUpperCase()}</span>;
 }
 
-export const STATUS_LABEL: Record<ThreadStatus, string> = { working: 'Working', 'needs-you': 'Needs you', done: 'Done', stopped: 'Stopped' };
+const STATUS_LABEL: Record<ThreadStatus, string> = { working: 'Working', 'needs-you': 'Needs you', done: 'Done', stopped: 'Stopped' };
+
+/** An open question is what the person can act on, so it is named before the status. */
+export const statusLabel = (thread: Pick<ThreadSummary, 'status' | 'question'>) => (thread.question ? 'Needs your answer' : STATUS_LABEL[thread.status]);
 
 export function StatusDot({ status }: { status: ThreadStatus }) {
   const cls = status === 'working' ? '' : status === 'needs-you' ? 'wait' : 'off';
@@ -38,10 +41,11 @@ export function StatusDot({ status }: { status: ThreadStatus }) {
   return <span className={`dot ${cls}`} title={STATUS_LABEL[status]} />;
 }
 
-export function StateLabel({ status }: { status: ThreadStatus }) {
+export function StateLabel({ thread }: { thread: Pick<ThreadSummary, 'status' | 'question'> }) {
+  const { status } = thread;
   if (status === 'done') return <span className="state"><Icon name="check" />Done</span>;
   if (status === 'working') return <span className="state"><span className="dot" />Working</span>;
-  if (status === 'needs-you') return <span className="state wait"><span className="dot wait" />Needs you</span>;
+  if (status === 'needs-you') return <span className="state wait"><span className="dot wait" />{statusLabel(thread)}</span>;
   return <span className="state off">Stopped</span>;
 }
 
