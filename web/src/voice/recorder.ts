@@ -146,7 +146,8 @@ export function createRecorder(deps: RecorderDeps) {
     if (!heardUntil) { open.release(); return; }
     finishing = open.finish().then(samples => {
       // Speech engines make up words for long silences, so the silence is cut off.
-      if (current === run) parts.push(samples.subarray(0, Math.ceil(heardUntil * SAMPLE_RATE)));
+      // Copied, so the whole recording is not kept for the few seconds in it.
+      if (current === run) parts.push(samples.slice(0, Math.ceil(heardUntil * SAMPLE_RATE)));
     }, () => {
       if (current !== run) return;
       lostPart = true;

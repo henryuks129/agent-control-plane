@@ -8,7 +8,7 @@ send it yourself. acp never sends it for you.
 |---|---|
 | Start or stop | Click the microphone |
 | Throw the recording away | Press Escape, or Cancel |
-| Change how long a silence ends listening | Settings → Voice (70 seconds unless you change it) |
+| Change how long a silence ends listening | Settings → Voice (1 minute unless you change it) |
 
 After a long silence acp turns the microphone off and asks "Were you still
 talking? Continue?". What you said so far is kept until you answer. One

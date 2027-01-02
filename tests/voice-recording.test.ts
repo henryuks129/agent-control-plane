@@ -5,6 +5,7 @@ import type { VoiceStatus } from '../src/app/contracts.js';
 import { insertAt, loudness, toWav } from '../web/src/voice/audio.js';
 import { openMic } from '../web/src/voice/mic.js';
 import { createRecorder, isBusy, type Mic, type RecorderDeps } from '../web/src/voice/recorder.js';
+import { setSilenceSeconds, silenceSeconds } from '../web/src/voice/settings.js';
 import { canSend } from '../web/src/components/can-send.js';
 
 const READY: VoiceStatus = { state: 'ready', model: 'small.en', setup: [], maxSeconds: 300 };
@@ -130,7 +131,41 @@ test('cancel while the text is being made stops the request and inserts nothing'
   assert.deepEqual(s.recorder.state(), { phase: 'idle', notice: null });
 });
 
-test('after 70 seconds of silence it stops listening and asks', async () => {
+test('a kept part is a copy, so the silence after it can be freed', async () => {
+  let whole!: Float32Array;
+  const heard: number[] = [];
+  const s = setup({
+    openMic: async () => ({ loudness: () => level, release: () => {}, finish: async () => { whole = new Float32Array(90 * RATE).fill(0.5); return whole; } }),
+    transcribe: async wav => { heard.push(Buffer.from(wav).readInt16LE(44)); return 'hello'; },
+  });
+  let level = TALK;
+  await s.recorder.toggle();
+  await s.pass(3, TALK);
+  level = HUSH;
+  await s.pass(71, HUSH);
+  assert.equal(s.recorder.state().phase, 'asking');
+  whole.fill(0);
+  await s.recorder.stop();
+  assert.ok(heard[0] > 10_000, `still shares the whole recording: ${heard[0]}`);
+});
+
+test('acp asks after one minute of silence unless the person chose another length', () => {
+  const saved = new Map<string, string>();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) } });
+  try {
+    assert.equal(silenceSeconds(), 60);
+    setSilenceSeconds(120);
+    assert.equal(silenceSeconds(), 120);
+    // A length that is no longer offered goes back to one minute.
+    setSilenceSeconds(70);
+    assert.equal(silenceSeconds(), 60);
+  } finally {
+    if (before) Object.defineProperty(globalThis, 'localStorage', before); else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+test('after the chosen silence it stops listening and asks', async () => {
   const s = setup();
   await s.recorder.toggle();
   await s.pass(5, TALK);
