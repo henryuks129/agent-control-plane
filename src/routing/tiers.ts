@@ -11,9 +11,15 @@ import type { SizeClass } from './size.js';
 export type Tier = 'small' | 'standard' | 'strong';
 export const TIERS: readonly Tier[] = ['small', 'standard', 'strong'];
 
+/**
+ * Who runs a model: an agent, or `api` for a model reached with an API key
+ * (`acp keys`), named `<service>/<model>`.
+ */
+export type RouteAgent = AgentId | 'api';
+
 export interface TierModel {
-  agent: AgentId;
-  /** The model as the agent's own `--model` option takes it. */
+  agent: RouteAgent;
+  /** The model as the agent's own `--model` option takes it; for `api`, `<service>/<model>`. */
   model: string;
   tier: Tier;
   /** Costs nothing against a paid plan. Free models are tried first in their tier. */
@@ -63,7 +69,7 @@ function check(raw: unknown): RoutingConfig {
   const fail = (why: string): never => { throw new Error(`${FILE}: ${why}`); };
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) fail('must be a JSON object');
   const given = raw as Partial<RoutingConfig>;
-  const agents = AGENTS.map(agent => agent.id) as string[];
+  const agents = [...AGENTS.map(agent => agent.id), 'api'] as string[];
 
   const models = given.models ?? DEFAULT_ROUTING.models;
   if (!Array.isArray(models)) fail('"models" must be a list');

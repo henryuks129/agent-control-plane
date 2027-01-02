@@ -54,6 +54,13 @@ Inside Docker, ACP's data folder, port and address are fixed by
 `ACP_UI_HOST` and `ACP_UI_PORT` from `.env`. Those settings are for running
 ACP without Docker.
 
+Outside Docker, acp reads only `ACP_UI_PORT`, `ACP_SESSION_LIMIT`,
+`ACP_OLLAMA_URL` and `ACP_LMSTUDIO_URL` from a `.env` in the folder it
+starts in, because that folder may be a repository someone else wrote. Set
+`ACP_ALLOWED_HOSTS`, `ACP_PUBLIC_BASE_URL` and the other settings in your
+shell instead; acp names any it ignored when it starts. In Docker the table
+above still works: Compose itself passes `.env` to the container.
+
 `.env` stays on your computer. It is listed in `.gitignore` and
 `.dockerignore`, so it is never committed or copied into the image.
 
