@@ -1205,7 +1205,7 @@ test('every change to a queue raises its version, and a page keeps the newer of 
 
 test('a saved edit closes only the draft it was given', () => {
   const sent = { id: 'q-1', revision: 1, text: 'Mine' };
-  const queue = { version: 2, paused: null, messages: [{ id: 'q-1', revision: 2, text: 'Mine', context: null, agent: 'codex', agentName: 'Codex', addedAt: '' }] };
+  const queue = { version: 2, paused: null, messages: [{ id: 'q-1', revision: 2, text: 'Mine', context: null, agent: 'codex', agentName: 'Codex', model: null, addedAt: '' }] };
   assert.equal(savedDraft(sent, sent, queue), null);
   assert.deepEqual(savedDraft({ ...sent, text: 'Mine and more' }, sent, queue), { id: 'q-1', revision: 2, text: 'Mine and more' }, 'typed while saving: kept, on top of what was saved');
   const other = { id: 'q-2', revision: 1, text: 'Other' };

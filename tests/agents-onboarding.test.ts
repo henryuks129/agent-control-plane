@@ -81,7 +81,7 @@ test('OpenCode with no key and no model list is not ready, and says how to fix i
 // ---- The agents ACP knows ----
 
 test('the agents ACP knows, in the order they are shown', () => {
-  assert.deepEqual(AGENTS.map(agent => agent.id), ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'qwen', 'amp', 'kiro', 'copilot', 'cline', 'goose', 'pi', 'aider', 'grok']);
+  assert.deepEqual(AGENTS.map(agent => agent.id), ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'qwen', 'amp', 'kiro', 'copilot', 'cline', 'goose', 'pi', 'aider', 'grok', 'kilo', 'kimi', 'vibe']);
 });
 
 test('every agent has an official install command and a way to sign in', () => {
@@ -95,6 +95,9 @@ test('every agent has an official install command and a way to sign in', () => {
   assert.equal(agentById('qwen')!.install, 'npm install -g @qwen-code/qwen-code@latest');
   assert.equal(agentById('amp')!.install, 'curl -fsSL https://ampcode.com/install.sh | bash');
   assert.equal(agentById('grok')!.install, 'curl -fsSL https://x.ai/cli/unified/install.sh | bash');
+  assert.equal(agentById('kilo')!.install, 'npm install -g @kilocode/cli');
+  assert.equal(agentById('kimi')!.install, 'curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash');
+  assert.equal(agentById('vibe')!.install, 'curl -LsSf https://mistral.ai/vibe/install.sh | bash');
 });
 
 test('each new agent starts in its documented non-interactive form', () => {
@@ -111,8 +114,17 @@ test('each new agent starts in its documented non-interactive form', () => {
   assert.equal(agentById('antigravity')!.encodeInput!('Say "hi"'), '{"event":"user","message":{"content":"Say \\"hi\\""}}\n');
 });
 
+test('Kilo Code, Kimi Code and Mistral Vibe read a single request from standard input', () => {
+  assert.deepEqual(agentById('kilo')!.runArgs('ask', '/w'), ['run', '--agent', 'ask']);
+  assert.deepEqual(agentById('kilo')!.runArgs('edit', '/w', 'kilo/free'), ['run', '--agent', 'code', '--auto', '--model', 'kilo/free']);
+  assert.deepEqual(agentById('kimi')!.runArgs('edit', '/w', 'k2'), ['--model', 'k2', '--output-format', 'text', '--prompt', '--stdin']);
+  // Naming tools turns every other one off, so nothing is left that writes.
+  assert.deepEqual(agentById('vibe')!.runArgs('ask', '/w'), ['--enabled-tools', 'read_file', '--enabled-tools', 'grep', '--prompt']);
+  assert.deepEqual(agentById('vibe')!.runArgs('edit', '/w', 'devstral'), ['--approval-policy', 'accept-edits', '--model', 'devstral', '--prompt']);
+});
+
 test('agents with no read-only mode, and one ACP cannot start yet, say so', () => {
-  assert.deepEqual(AGENTS.filter(agent => !agent.readOnly).map(agent => agent.id), ['antigravity', 'amp', 'cline', 'goose', 'grok']);
+  assert.deepEqual(AGENTS.filter(agent => !agent.readOnly).map(agent => agent.id), ['antigravity', 'amp', 'cline', 'goose', 'grok', 'kimi']);
   assert.deepEqual(AGENTS.filter(agent => agent.cannotRun).map(agent => agent.id), ['grok']);
 });
 
@@ -173,7 +185,7 @@ test('acp agents groups paid OpenCode models by provider instead of listing them
 test('acp agents says which agents run only with --edit, and which cannot run yet', async () => {
   const { output } = await runAgentsCommand('agents:list', [], here, { run: fakeTools({ 'amp version': ok('0.0.1700000000\n'), 'grok version': ok('grok 2.0.1\n') }) });
   assert.match(output, /Amp \(amp\)[^\n]*\n(  .*\n)*  Note       it has no read-only mode, so it runs only with --edit/);
-  assert.match(output, /\(grok\)[^\n]*\n(  .*\n)*  Note       acp cannot start it yet: /);
+  assert.match(output, /\(grok\)[^\n]*\n(  .*\n)*  Note       acp run cannot start it yet: /);
 });
 
 // ---- Runs ----

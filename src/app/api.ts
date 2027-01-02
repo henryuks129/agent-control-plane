@@ -49,11 +49,13 @@ import { listProposals } from '../memory/local.js';
 import { resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { listAgents, type AgentStatus } from '../providers/detect.js';
+import { localModels, markLocal } from './local-models.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
+import { canConverse, notYetTried, SESSION_AGENTS } from '../sessions/adapters.js';
 import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
-import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { listSessions, projectOf, SERVER_BUSY_MS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { eventsFile, readEvents, type SessionEvent } from '../sessions/worker.js';
@@ -66,7 +68,7 @@ import { availableSkills } from '../design/skills.js';
 import { loadAllMcp, loadRecord } from '../skills/import.js';
 import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
-  API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
+  API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type LocalModels, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type SentMessage, type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
@@ -196,6 +198,8 @@ function toAgent(status: AgentStatus, usage: AgentUsage | undefined): AgentInfo 
     detail: status.detail,
     models: status.models ?? null,
     canStartThreads: status.ready && SESSION_AGENTS.includes(status.id),
+    threadModes: (['ask', 'edit'] as const).filter(mode => canConverse(status.id, mode)),
+    notYetTried: notYetTried(status.id),
     next: status.next ?? null,
     install: definition.install,
     connectCommand: `acp connect ${status.id}`,
@@ -234,10 +238,13 @@ const AGENTS_FRESH_MS = 60_000;
  * (src/cli/guard.ts); the Host check itself runs in the server before this.
  */
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
+/** What is on this computer. Asked for once and kept for a while. */
+interface Found { list: AgentStatus[]; local: LocalModels }
+
 interface Shared {
   chats: ChatDeps;
   /** One check: its time and its result travel together, so overlapping refreshes keep their own. */
-  statuses(refresh: boolean): { at: number; statuses: Promise<AgentStatus[]> };
+  statuses(refresh: boolean): { at: number; statuses: Promise<Found> };
   trusted: Set<string>;
 }
 
@@ -250,9 +257,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
 
   async function agents(refresh: boolean): Promise<AgentsResponse> {
     const check = statuses(refresh);
-    const [list, report] = [await check.statuses, usageReport({ dataDir: where.dataDir })];
+    const [{ list, local }, report] = [await check.statuses, usageReport({ dataDir: where.dataDir })];
     const usage = new Map(report.agents.map(agent => [agent.id, agent]));
-    return { checkedAt: new Date(check.at).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
+    return { checkedAt: new Date(check.at).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))), local };
   }
 
   async function overview(): Promise<Overview> {
@@ -722,13 +729,13 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
 export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
   // Requests are answered on one thread: never wait long for a session lock.
   const where: AppWhere = { busyMs: SERVER_BUSY_MS, ...given };
-  let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
+  let agentsCache: { at: number; statuses: Promise<Found> } | undefined;
   const shared: Shared = {
     chats,
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
-        const entry = { at: Date.now(), statuses: listAgents(deps.run) };
+        const entry = { at: Date.now(), statuses: Promise.all([listAgents(deps.run), localModels(deps.run)]).then(([list, local]) => ({ list: list.map(status => (status.models ? { ...status, models: markLocal(status.models, local.models) } : status)), local })) };
         agentsCache = entry;
         // A failed check clears only itself, never a newer one.
         entry.statuses.catch(() => { if (agentsCache === entry) agentsCache = undefined; });

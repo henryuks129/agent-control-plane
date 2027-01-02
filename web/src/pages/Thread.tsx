@@ -3,6 +3,7 @@ import { needsThreadDetail, groupByTurn, coalesced } from '../thread-state';
 // stream in, how each turn ended, and the agent panel.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, subscribe, type AgentInfo, type Changes, type MessageContext, type RunEvent, type ThreadDetail, type ThreadQueue, type TurnContext } from '../api';
+import { afterQueue, modelFor } from '../../../src/app/agent-state';
 import { newerQueue } from '../../../src/app/queue-view';
 import { Composer } from '../components/Composer';
 import { Queue } from '../components/Queue';
@@ -124,6 +125,7 @@ export function ThreadPage({ id }: { id: string }) {
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 1000);
   // The agent the next follow-up goes to, when the person picked another one.
   const [nextAgent, setNextAgent] = useState<string | null>(null);
+  const [picked, setPicked] = useState<{ agent: string; model: string } | null>(null);
   // Loads can finish out of order; only the latest one is shown.
   const generation = useRef(0);
   const loadedTurns = useRef<number | null>(null);
@@ -154,7 +156,7 @@ export function ThreadPage({ id }: { id: string }) {
   useEffect(() => {
     loadedTurns.current = null;
     loadedKey.current = ''; wantedKey.current = '';
-    setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null);
+    setThread(null); setEvents([]); setChanges(null); setError(null); setSendError(null); setNextAgent(null); setPicked(null);
     void load();
     let lastStatus = '';
     return subscribe(id, message => {
@@ -192,16 +194,18 @@ export function ThreadPage({ id }: { id: string }) {
   const { queue } = thread;
   // A message sent now waits behind the running turn, or behind messages about to start.
   const waits = working || (queue.messages.length > 0 && !queue.paused);
-  // By the time it starts, the thread is with the agent of the message before it.
-  const target = nextAgent ?? (waits ? queue.messages.at(-1)?.agent : undefined) ?? thread.agent;
+  // By the time it starts, the thread is with the agent and model of the message before it.
+  const ahead = waits ? afterQueue(thread, queue.messages) : thread;
+  const target = nextAgent ?? ahead.agent;
   const targetName = agents?.agents.find(candidate => candidate.id === target)?.name ?? thread.agentName;
+  const nextModel = modelFor(picked, target);
   const setQueue = (next: ThreadQueue) => setThread(current => (current?.id === thread.id ? withQueue(current, current, next) : current));
   const send = async (text: string, context?: MessageContext) => {
     setSendError(null);
     try {
-      const { queued: _queued, ...next } = await api.send(id, text, context, waits || target !== thread.agent ? target : undefined);
+      const { queued: _queued, ...next } = await api.send(id, text, context, waits || target !== thread.agent ? target : undefined, nextModel ?? undefined);
       setThread(current => (current?.id === thread.id ? withQueue(current, { ...current, ...next }, next.queue) : current));
-      setNextAgent(null);
+      setNextAgent(null); setPicked(null);
       void reloadThreads();
       return true;
     } catch (failure) {
@@ -210,6 +214,8 @@ export function ThreadPage({ id }: { id: string }) {
       return false;
     }
   };
+  // Another agent has its own model names, so it starts from its default.
+  const moving = target !== ahead.agent;
   const stop = async () => {
     try { const next = await api.stop(id, thread.turns); setThread(current => (current?.id === thread.id ? { ...current, ...next } : current)); void reloadThreads(); } catch (failure) { setSendError(failure instanceof Error ? failure.message : String(failure)); }
   };
@@ -240,7 +246,7 @@ export function ThreadPage({ id }: { id: string }) {
             </div>
           </div>
           <Queue key={thread.id} thread={thread} onQueue={setQueue} />
-          <Composer agents={agents?.agents ?? []} agent={target} onAgent={setNextAgent} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
+          <Composer agents={agents?.agents ?? []} agent={target} onAgent={next => { setNextAgent(next); setPicked(null); }} needs={thread.mode} model={nextModel ?? (moving ? null : ahead.model)} onModel={next => setPicked(next ? { agent: target, model: next } : null)} canClearModel={moving || !ahead.model} onSend={send} working={working} blocked={thread.decided ? `This change was ${thread.decided}, so the thread is closed. Start a new thread to carry on.` : null} onStop={() => void stop()} placeholder={waits ? `Queue a message for ${targetName}…` : `Follow up with ${targetName}…`} />
         </section>
         {panelOpen && <AgentPanel thread={thread} agent={agent} changes={changes} onClose={() => setPanelOpen(false)} />}
       </div>
