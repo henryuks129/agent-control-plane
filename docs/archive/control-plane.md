@@ -1,5 +1,8 @@
 # ACP v0.3 Control-Plane Specification
 
+> **Archived.** Kept as a record only. It describes an earlier plan, or the task engine that has since been removed, not acp as it is today. See [docs/README.md](../README.md) for current pages.
+
+
 ACP is a local-first, provider-agnostic execution control plane. The model is a replaceable worker; ACP owns task state, context routing, checkpoints, budgets, concurrency, isolation, review and learning.
 
 ## Execution

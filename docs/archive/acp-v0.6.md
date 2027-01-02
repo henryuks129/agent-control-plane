@@ -1,5 +1,8 @@
 # ACP v0.6 — Remote Control Plane
 
+> **Archived.** Kept as a record only. It describes an earlier plan, or the task engine that has since been removed, not acp as it is today. See [docs/README.md](../README.md) for current pages.
+
+
 > **No longer followed for hosting.** The Oracle Cloud (OCI) deployment profile
 > and its check were removed; acp is hosted on a plain virtual server. The OCI
 > parts below are kept only as a record of the earlier plan.

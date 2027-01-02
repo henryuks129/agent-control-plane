@@ -245,7 +245,7 @@ them into one format:
 
 ### 9d. Checkpoints stay
 
-Checkpoints (`docs/protocols/checkpoint.md`) are still the core: a few
+Checkpoints (`docs/archive/checkpoint.md`) are still the core: a few
 hundred tokens per step, saved as work happens. `handoff.md` is built from
 the latest checkpoint, the task ledger and Git. The app shows each task's
 checkpoints as a short timeline, with `handoff.md` one click away.
