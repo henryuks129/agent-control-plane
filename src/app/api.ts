@@ -53,7 +53,7 @@ import { listProposals } from '../memory/local.js';
 import { resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { listAgents, type AgentStatus } from '../providers/detect.js';
-import { localModels } from './local-models.js';
+import { localModels, markLocal } from './local-models.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
@@ -765,7 +765,7 @@ export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<st
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
-        const entry = { at: Date.now(), statuses: Promise.all([listAgents(deps.run, tools.rpc), localModels(deps.run)]).then(([list, local]) => ({ list, local })) };
+        const entry = { at: Date.now(), statuses: Promise.all([listAgents(deps.run, tools.rpc), localModels(deps.run)]).then(([list, local]) => ({ list: list.map(status => (status.models ? { ...status, models: markLocal(status.models, local.models) } : status)), local })) };
         agentsCache = entry;
         // A failed check clears only itself, never a newer one.
         entry.statuses.catch(() => { if (agentsCache === entry) agentsCache = undefined; });

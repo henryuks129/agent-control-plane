@@ -55,6 +55,9 @@ export const modelName = (agent: AgentInfo | undefined, id: string): string => a
 /** "Opus 5.6", "opus-5-6" and "Opus5.6" are the same search. */
 const plain = (text: string) => text.toLowerCase().replace(/[\s._-]+/g, '');
 
+/** The model the person picked, for the agent they picked it for: another agent has its own model names. */
+export const modelFor = (picked: { agent: string; model: string } | null, agent: string): string | null => (picked?.agent === agent ? picked.model : null);
+
 export interface ModelGroup { title: string; models: ModelInfo[] }
 
 /** Models that match the search: the ones that cost nothing first, and in each group the one in use first. */

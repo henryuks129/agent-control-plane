@@ -142,6 +142,23 @@ test('ask stops the turn when the agent leaves the read-only mode', async () => 
   assert.ok(log().some(entry => entry.cancelled));
 });
 
+test('a mode change before the request is sent counts too', async () => {
+  // It said "plan" when the conversation opened, and then moved on its own: it is asked again.
+  const moved = setup('mode-moves');
+  assert.equal((await moved.run({ mode: 'ask' })).outcome.status, 'done');
+  assert.equal(moved.log().find(entry => entry.prompt)!.mode, 'plan');
+  // It took the mode it was asked for, and left it again: nothing is sent.
+  const slipped = setup('mode-slips');
+  const { outcome } = await slipped.run({ mode: 'ask' });
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.reason!, /left its read-only mode/);
+  assert.ok(!slipped.log().some(entry => entry.prompt));
+  // A mode in the replayed history is an old one.
+  const returned = setup('load-only');
+  const { id } = await returned.run({ mode: 'ask' });
+  assert.equal((await returned.run({ mode: 'ask', conversationId: id })).outcome.status, 'done');
+});
+
 test('nothing is approved once the turn is being stopped', async () => {
   const late = setup('asks-when-cancelled');
   const { outcome, text } = await late.run({ timeoutMs: 3000 }, { cancelMs: 1000 });
@@ -221,6 +238,8 @@ test('a turn that ends on a refusal is not done; one that goes on after it is', 
   assert.equal(stopped.outcome.reason, "Fake stopped when acp refused something it asked to do, which the thread shows. Tell it how to go on without it, or allow it in Fake's own settings");
   assert.ok(stopped.id, 'the conversation can be returned to');
   assert.equal((await setup('by-request').run({ prompt: 'CARRY ON' })).outcome.status, 'done');
+  // News of a call it had made before the refusal is not going on.
+  assert.match((await setup('by-request').run({ prompt: 'LATE' })).outcome.reason!, /stopped when acp refused/);
 });
 
 test('the agent is given no file access through acp', async () => {

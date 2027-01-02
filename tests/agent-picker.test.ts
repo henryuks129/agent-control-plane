@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentInfo } from '../src/app/contracts.js';
-import { afterQueue, agentForNewThread, agentState, groupModels } from '../src/app/agent-state.js';
-import { localModels, openCodeConfig } from '../src/app/local-models.js';
+import { afterQueue, agentForNewThread, agentState, groupModels, modelFor } from '../src/app/agent-state.js';
+import { localModels, markLocal, openCodeConfig } from '../src/app/local-models.js';
 import type { CommandRunner } from '../src/providers/detect.js';
 import { agentById } from '../src/providers/registry.js';
 
@@ -80,17 +80,33 @@ test('models are grouped as local, free and the rest, and searched by any part o
   assert.deepEqual(groupModels(models, 'none'), []);
 });
 
-test('OpenCode models served on this computer are local; Ollama cloud models are neither local nor free', () => {
+test('a picked model is used only for the agent it was picked for', () => {
+  const picked = { agent: 'claude', model: 'opus' };
+  assert.equal(modelFor(picked, 'claude'), 'opus');
+  // Removing a queued message can send the next one to another agent than the page showed.
+  assert.equal(modelFor(picked, 'codex'), null);
+  assert.equal(modelFor(null, 'codex'), null);
+});
+
+test('only an address on this computer makes an OpenCode model local; Ollama cloud models are neither local nor free', () => {
   const entry = (id: string, url: string) => `${id}\n${JSON.stringify({ id, api: { url }, cost: { input: 0, output: 0 } }, null, 2)}\n`;
   const models = agentById('opencode')!.parseModels!([
-    // OpenCode leaves the address of a provider from its settings empty.
-    entry('ollama/llama3.1:8b', ''), entry('ollama/gpt-oss:120b-cloud', ''), entry('ollama/kimi-k2:cloud', ''),
+    entry('ollama/llama3.1:8b', ''), entry('ollama/near', 'http://localhost:11434/v1'), entry('ollama/far', 'https://models.example.net/v1'), entry('ollama/gpt-oss:120b-cloud', ''), entry('ollama/kimi-k2:cloud', ''),
     entry('mine/qwen', 'http://127.0.0.1:8080/v1'), entry('opencode/big-pickle', 'https://opencode.ai/v1'), entry('far/x', 'https://localhost.example.com/v1'),
   ].join(''));
   assert.deepEqual(models, [
-    { id: 'ollama/llama3.1:8b', free: true, local: true }, { id: 'ollama/gpt-oss:120b-cloud', free: false }, { id: 'ollama/kimi-k2:cloud', free: false },
+    { id: 'ollama/llama3.1:8b', free: true }, { id: 'ollama/near', free: true, local: true }, { id: 'ollama/far', free: true, local: false }, { id: 'ollama/gpt-oss:120b-cloud', free: false }, { id: 'ollama/kimi-k2:cloud', free: false },
     { id: 'mine/qwen', free: true, local: true }, { id: 'opencode/big-pickle', free: true }, { id: 'far/x', free: true },
   ]);
+});
+
+test('a model with no address is local only when the Ollama on this computer has it', () => {
+  // OpenCode leaves the address empty for a provider from its settings, wherever that is.
+  const models = [{ id: 'ollama/llama3.1:8b', free: true }, { id: 'ollama/qwen', free: true }, { id: 'ollama/other', free: true }, { id: 'ollama/far', free: true, local: false }, { id: 'mine/llama3.1:8b', free: true }];
+  const local = (names: string[]) => markLocal(models, names).filter(model => model.local).map(model => model.id);
+  // Ollama adds ":latest" to a name given without a version.
+  assert.deepEqual(local(['llama3.1:8b', 'qwen:latest', 'far']), ['ollama/llama3.1:8b', 'ollama/qwen']);
+  assert.deepEqual(local([]), []);
 });
 
 // ---- Ollama ----

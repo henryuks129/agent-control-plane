@@ -35,7 +35,7 @@ export interface Model {
   name?: string;
   /** True when the tool's own price list says it costs nothing. */
   free: boolean;
-  /** True when the model runs on this computer. */
+  /** True when the model runs on this computer, false when it is known not to. */
   local?: boolean;
   /** True for the one the agent uses when none is asked for. */
   current?: boolean;
@@ -129,14 +129,11 @@ export function checkModelName(model: string): string {
 /** Ollama also lists models that run on its own servers, under names such as `gpt-oss:120b-cloud`. */
 export const isOllamaCloud = (name: string) => /[:-]cloud$/.test(name);
 
-/** Programs that serve models on the computer they are installed on. */
-const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio']);
-
-function runsLocally(id: string, address: string | undefined): boolean {
+/** Undefined when OpenCode gives no address, as for a provider from its settings file: its name alone does not say where it is. */
+function runsLocally(id: string, address: string | undefined): boolean | undefined {
   if (isOllamaCloud(id)) return false;
-  // OpenCode leaves the address empty for a provider from its settings file.
-  if (LOCAL_PROVIDERS.has(id.split('/')[0])) return true;
-  return address !== undefined && URL.canParse(address) && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(address).hostname);
+  if (!address) return undefined;
+  return URL.canParse(address) && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(address).hostname);
 }
 
 const withModel = (model?: string) => (model ? ['--model', checkModelName(model)] : []);
@@ -309,7 +306,9 @@ const opencode: AgentDefinition = {
         // shows zero for a provider from its settings, whatever it costs, so
         // that says nothing about a model on Ollama's servers.
         const free = cost?.input === 0 && cost?.output === 0 && !(id.startsWith('ollama/') && isOllamaCloud(id));
-        models.push({ id, free, ...(runsLocally(id, api?.url) ? { local: true } : {}) });
+        const local = runsLocally(id, api?.url);
+        // "No" is worth saying only for Ollama, whose models markLocal still looks at.
+        models.push({ id, free, ...(local || (local === false && id.startsWith('ollama/') && !isOllamaCloud(id)) ? { local } : {}) });
       } catch {
         // One entry OpenCode printed differently must not hide the others.
       }
