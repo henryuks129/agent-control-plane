@@ -105,9 +105,13 @@ possible. Windows on Arm and Linux on Arm count as fully supported too.
 - **Navigation:** only acp's own origin. Any other `http`/`https` link
   opens in the user's browser; every other scheme is refused. New windows
   are never created by the page. `<webview>` is refused.
-- **Permissions:** every permission request (camera, microphone,
-  notifications, location and the rest) is refused until a feature needs
-  one and this ADR says so.
+- **Permissions:** every permission request (camera, notifications,
+  location and the rest) is refused until a feature needs one and this ADR
+  says so. Granted so far:
+  - **Microphone**, for voice input: only sound, only to acp's own page in
+    the app's window. A request that also wants the camera is refused.
+    macOS asks the person first; the recording stays on the computer
+    (`docs/guides/voice.md`).
 - **Content Security Policy** on every answer from acp's origin:
   `default-src 'self'`, scripts only from `'self'` plus the hashes of the
   page's own inline scripts (worked out from the bundled `index.html` when
@@ -151,7 +155,8 @@ CI smoke test.
 ### 5. Signing and notarisation (later, when the accounts exist)
 
 - **macOS:** a Developer ID Application certificate, the hardened runtime
-  with only the entitlement Electron needs (`allow-jit`), and notarisation
+  with only the entitlements for Electron (`allow-jit`) and voice input
+  (`device.audio-input`), and notarisation
   with an App Store Connect API key. Cookie encryption (an Electron fuse)
   is turned on at the same time. Unsigned Mac builds open only after
   right-click → Open (or `xattr -d com.apple.quarantine`).

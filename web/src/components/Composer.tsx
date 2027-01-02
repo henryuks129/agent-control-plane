@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
+import { canSend } from './can-send';
+import { useVoice } from '../voice/Voice';
 import { AgentMark, Soon } from './ui';
 
 interface Props {
@@ -61,6 +63,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const [selected, setSelected] = useState(0);
   const [sending, setSending] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const voice = useVoice(area, setText, sending);
 
   useEffect(() => { setText(initial); }, [initial]);
   // What was read for one project is not shown in another.
@@ -112,9 +115,10 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const context = (): MessageContext | undefined => (files.length || folders.length || skills.length || mcp.length
     ? { attachments: files.map(file => file.id), folders, skills, mcp } : undefined);
 
+  const ready = canSend({ text, sending, uploading, blocked, recording: voice.busy });
   const send = async () => {
     const message = text.trim();
-    if (!message || sending || blocked || uploading) return;
+    if (!ready) return;
     setSending(true);
     try {
       if (await onSend(message, context())) { setText(''); setFiles([]); setFolders([]); setSkills([]); setMcp([]); }
@@ -220,6 +224,7 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           </div>
         )}
         {plusError && <p className="xs" style={{ color: 'var(--danger)', margin: '0 0 6px' }}>{plusError}</p>}
+        {voice.panel}
         <label className="sr-only" htmlFor="ask">Message</label>
         <textarea id="ask" ref={area} rows={2} value={text} onChange={event => change(event.target.value)} onKeyDown={keys} onBlur={() => setTimeout(() => setMenu(current => (current === 'slash' || current === 'at' ? '' : current)), 120)}
           placeholder={placeholder ?? 'Ask acp to build, fix, or explore…'} disabled={sending} />
@@ -241,13 +246,13 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           )}
           <button className="quiet" disabled title="Plan first is not built yet"><Icon name="plan" /><span className="lbl">Plan first</span><Soon /></button>
           <span className="spacer" />
-          <button className="quiet icon-btn" disabled aria-label="Hold to talk (not built yet)" title="Voice is not built yet"><Icon name="mic" /></button>
+          {voice.button}
           {working && onStop && <button className="quiet icon-btn" onClick={onStop} aria-label="Stop the agent" title="Stop the agent"><Icon name="stop" /></button>}
-          <button className="primary send" aria-label={working ? 'Add to the queue' : 'Send'} title={working ? 'Add to the queue' : 'Send'} onClick={() => void send()} disabled={!text.trim() || sending || uploading > 0 || Boolean(blocked)}><Icon name="send" /></button>
+          <button className="primary send" aria-label={working ? 'Add to the queue' : 'Send'} title={working ? 'Add to the queue' : 'Send'} onClick={() => void send()} disabled={!ready}><Icon name="send" /></button>
         </div>
       </div>
       <div className="hint">
-        <span>{blocked ?? (working ? 'The agent is working. Your message waits in the queue.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
+        <span>{blocked ?? (voice.busy ? 'Finish or cancel the recording, then send.' : working ? 'The agent is working. Your message waits in the queue.' : <><button className="link" style={{ color: 'inherit' }} onClick={() => { setText('/'); setMenu('slash'); setSelected(0); area.current?.focus(); }}>/ words &amp; skills</button>{onAgent && <> · <button className="link" style={{ color: 'inherit' }} onClick={() => { setMenu('at'); setSelected(0); area.current?.focus(); }}>@ choose an agent</button></>}</>)}</span>
         <span className="row" style={{ gap: 4 }}><Icon name="lock" className="xs" />Changes need your approval</span>
       </div>
     </div>

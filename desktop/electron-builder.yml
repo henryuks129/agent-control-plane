@@ -47,6 +47,10 @@ mac:
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  # macOS shows this when voice input first asks for the microphone, and ends
+  # an app that asks without it.
+  extendInfo:
+    NSMicrophoneUsageDescription: acp turns what you say into text on this computer. The recording is not saved.
 dmg:
   writeUpdateInfo: false
 win:

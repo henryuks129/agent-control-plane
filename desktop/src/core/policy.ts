@@ -16,12 +16,22 @@ export function navigation(target: string, origin: string): Navigation {
   return url.origin === origin ? 'allow' : 'external';
 }
 
+export interface PermissionAsk {
+  /** The address of the page that asks. */
+  url: string | undefined;
+  /** False for a page shown inside another one. */
+  mainFrame: boolean;
+  /** For `media`: `audio` is the microphone, `video` the camera. */
+  media: readonly (string | undefined)[];
+}
+
 /**
- * No permission is granted until a feature needs one and ADR-0010 says so
- * (voice input will need the microphone).
+ * No permission is granted until a feature needs one and ADR-0010 says so.
+ * Voice input needs the microphone, so acp's own page gets that and no more.
  */
-export function permissionAllowed(_permission: string): boolean {
-  return false;
+export function permissionAllowed(permission: string, asks: PermissionAsk, origin: string | undefined): boolean {
+  if (permission !== 'media' || !origin || !asks.url || !asks.mainFrame) return false;
+  return asks.media.length > 0 && asks.media.every(kind => kind === 'audio') && navigation(asks.url, origin) === 'allow';
 }
 
 /** Only the app's current renderer may use its instance credential. */

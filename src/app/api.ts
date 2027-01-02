@@ -38,6 +38,8 @@ import { stillAuthorized } from './access.js';
 //   GET  /chats?q=…                    search imported chats
 //   GET  /chats/:id                    one imported chat with its messages
 //   POST /chats/import                 import chats: ImportChatsRequest (secrets removed first)
+//   GET  /voice                        whether speech can be turned into text here, and what is missing
+//   POST /voice/transcribe             one recording to text: TranscribeRequest (never saved)
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -70,10 +72,14 @@ import {
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type SentMessage, type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
+  type TranscribeResponse, type VoiceStatus,
 } from './contracts.js';
 import { markApplying, settleWriter, withDecisions } from './decisions.js';
 import { withProjectLock } from './project-lock.js';
 import { findChats, forgetChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
+import { VoiceError, type SpeechEngine } from '../voice/engine.js';
+import { MAX_RECORDING_SECONDS, TOO_LONG } from '../voice/recording.js';
+import { whisperEngine } from '../voice/whisper.js';
 
 export { markApplying };
 
@@ -95,15 +101,15 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body));
 }
 
-async function readBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
-  if (Number(request.headers['content-length']) > MAX_BODY_BYTES) { request.resume(); throw new HttpError(413, 'Attachments can be up to 10 MB'); }
+async function readBody(request: http.IncomingMessage, tooLarge = 'Attachments can be up to 10 MB'): Promise<Record<string, unknown>> {
+  if (Number(request.headers['content-length']) > MAX_BODY_BYTES) { request.resume(); throw new HttpError(413, tooLarge); }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({destroyOnReturn: false})) {
     const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += piece.length;
     // An attachment's limit, base64 encoded, with room for the rest of the body.
-    if (size > MAX_BODY_BYTES) { request.resume(); throw new HttpError(413, 'Attachments can be up to 10 MB'); }
+    if (size > MAX_BODY_BYTES) { request.resume(); throw new HttpError(413, tooLarge); }
     chunks.push(piece);
   }
   const text = Buffer.concat(chunks).toString('utf8');
@@ -236,6 +242,7 @@ const AGENTS_FRESH_MS = 60_000;
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
 interface Shared {
   chats: ChatDeps;
+  voice: SpeechEngine;
   /** One check: its time and its result travel together, so overlapping refreshes keep their own. */
   statuses(refresh: boolean): { at: number; statuses: Promise<AgentStatus[]> };
   trusted: Set<string>;
@@ -522,6 +529,20 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
     return { path: rel(full), parent: full === root ? null : rel(path.dirname(full)), entries: listFolders(full, rel) };
   }
 
+  async function transcribe(input: Record<string, unknown>, response: http.ServerResponse): Promise<TranscribeResponse> {
+    if (typeof input.audio !== 'string') throw new HttpError(400, 'audio must be a base64 string');
+    // Only the project's name. Words from its memory would help too, but any of
+    // them could be a password, and none may reach another program.
+    const hints = [path.basename(await projectRoot())];
+    // Someone who cancels or leaves the page should not leave the program running.
+    const gone = new AbortController();
+    const leave = () => gone.abort();
+    response.on('close', leave);
+    if (response.destroyed) leave();
+    try { return { text: await shared.voice.transcribe(Buffer.from(input.audio, 'base64'), { hints, signal: gone.signal }) }; }
+    finally { response.off('close', leave); }
+  }
+
   function stream(request: http.IncomingMessage, response: http.ServerResponse, ref: string, after: number, first: ThreadSummary) {
     // No connection header of its own: under the desktop app the server's Connection: close must stand (src/cli/ui.ts).
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
@@ -612,6 +633,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
           if (!detail) throw new HttpError(404, `${ref} is not an imported chat. Import it first`);
           return json(response, 200, detail satisfies ChatDetail), true;
         }
+        if (area === 'voice' && !ref) return json(response, 200, { ...shared.voice.status(), maxSeconds: MAX_RECORDING_SECONDS } satisfies VoiceStatus), true;
         if (area === 'threads' && !ref) {
           const sessions = (await listSessions(where, deps)).reverse();
           const threads = withDecisions(where.dataDir, store => sessions.map(session => toSummary(session, store.get(session.id))));
@@ -643,7 +665,8 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       if (request.method === 'POST') {
         const refusal = writeRefusal(request, trusted);
         if (refusal) return json(response, refusal[0], { error: refusal[1] }), true;
-        const input = await readBody(request);
+        const input = await readBody(request, area === 'voice' ? TOO_LONG : undefined);
+        if (area === 'voice' && ref === 'transcribe' && !action) return json(response, 200, await transcribe(input, response)), true;
         if (area === 'agents' && ref && action === 'connect') {
           const agent = agentById(ref);
           if (!agent) throw new HttpError(404, `Unknown agent "${ref}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
@@ -716,7 +739,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       return false;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      json(response, error instanceof HttpError || error instanceof ContextError ? error.status : error instanceof NotNow ? 409 : statusFor(message), { error: message });
+      json(response, error instanceof HttpError || error instanceof ContextError || error instanceof VoiceError ? error.status : error instanceof NotNow ? 409 : statusFor(message), { error: message });
       return true;
     }
   };
@@ -728,12 +751,13 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
  * handler of the project named by `?project=<id>`, or of the folder `acp ui`
  * started in when none is named.
  */
-export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
+export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps(), voice: SpeechEngine = whisperEngine()) {
   // Requests are answered on one thread: never wait long for a session lock.
   const where: AppWhere = { busyMs: SERVER_BUSY_MS, ...given };
   let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
   const shared: Shared = {
     chats,
+    voice,
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
