@@ -10,7 +10,7 @@ export interface EngineStatus {
 }
 
 export interface TranscribeOptions {
-  /** Project words that help the engine spell names. */
+  /** Names that help the engine spell them right. Never words from project memory: one could be a password. */
   hints: string[];
   signal?: AbortSignal;
 }

@@ -91,14 +91,10 @@ Set these in the environment or in `.env`, then restart acp.
   log, so nothing is left behind, even after a crash. If turning it into text
   fails, the page keeps it so you can try again, until you close the message,
   record again, choose another project or leave the page.
-- To spell names right, acp gives the speech program a short list of unusual
-  words from the project's memory (`.acp/knowledge.md` and `.acp/rules/`).
-  Words come only from plain sentences. Code, tables, settings such as
-  `name=value`, addresses and paths are left out, and so is every section that
-  mentions passwords, keys, tokens or sign-in, with the sections below it. No
-  filter knows every secret, so keep them out of project memory. The list is
-  passed in a temporary file only your account can read, deleted when the
-  speech program ends.
+- To spell the project's name right, acp gives it to the speech program, in a
+  temporary file only your account can read, deleted when the program ends.
+  acp never gives it words from the project's memory, because one of them
+  could be a password.
 
 ## When it does not work
 

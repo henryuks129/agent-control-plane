@@ -2,8 +2,8 @@
 //
 // The recording goes in on standard input and is never written to disk, so
 // there is no temporary audio to delete, not even after a crash. The options,
-// which hold words from project memory, go in a file only this person can
-// read: every program on the computer can see a command line. acp never
+// which name the project, go in a file only this person can read: every
+// program on the computer can see a command line. acp never
 // installs the program or downloads a model; it says how to.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';

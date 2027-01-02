@@ -78,7 +78,6 @@ import { markApplying, settleWriter, withDecisions } from './decisions.js';
 import { withProjectLock } from './project-lock.js';
 import { findChats, forgetChats, importChats, realChatDeps, searchChats, showChat, type ChatDeps } from '../chats/service.js';
 import { VoiceError, type SpeechEngine } from '../voice/engine.js';
-import { hintWords } from '../voice/hints.js';
 import { MAX_RECORDING_SECONDS, TOO_LONG } from '../voice/recording.js';
 import { whisperEngine } from '../voice/whisper.js';
 
@@ -523,9 +522,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
 
   async function transcribe(input: Record<string, unknown>, response: http.ServerResponse): Promise<TranscribeResponse> {
     if (typeof input.audio !== 'string') throw new HttpError(400, 'audio must be a base64 string');
-    const root = await projectRoot();
-    const memory = loadProjectMemory(root);
-    const hints = hintWords(path.basename(root), [memory.knowledge, ...memory.rules.map(rule => rule.body)].join('\n'));
+    // Only the project's name. Words from its memory would help too, but any of
+    // them could be a password, and none may reach another program.
+    const hints = [path.basename(await projectRoot())];
     // Someone who cancels or leaves the page should not leave the program running.
     const gone = new AbortController();
     const leave = () => gone.abort();
