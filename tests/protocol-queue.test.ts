@@ -16,7 +16,12 @@ import { readEvents } from '../src/sessions/worker.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/protocol-agent.js', import.meta.url));
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'acp-protocol-queue-')));
-test.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+const running: Array<() => Promise<unknown>> = [];
+test.after(async () => {
+  // A test that failed half way can leave a worker and its agent waiting.
+  for (const stop of running) await stop().catch(() => {});
+  fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+});
 
 // The workers inherit these. One data folder serves every project here, as on a real computer.
 const bin = path.join(base, 'bin');
@@ -42,6 +47,8 @@ async function thread(first: string) {
   const where = { root, dataDir: path.join(base, 'data'), worktreeDir: path.join(base, 'trees') };
   const deps = realSessionDeps(where);
   const { id } = await startSession(where, { agent: 'opencode', request: first, mode: 'edit' }, deps);
+  const stop = () => stopSession(where, id, deps);
+  running.push(async () => { if ((await showSession(where, id, deps)).session.status === 'working') await stop(); });
   const stateFile = path.join(root, '.git', 'fake-agent.json');
   const log = (): Array<Record<string, any>> => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')).log; } catch { return []; } };
   const show = () => showSession(where, id, deps);
@@ -55,7 +62,7 @@ async function thread(first: string) {
     log, show, until,
     send: (text: string) => sendOrQueue(where, id, { text }, deps),
     queue: () => readQueue(where, id),
-    stop: () => stopSession(where, id, deps),
+    stop,
     resume: () => resumeQueue(where, id, deps),
     go: () => fs.writeFileSync(`${stateFile}.go`, ''),
     prompts: () => log().filter(entry => entry.prompt).map(entry => entry.prompt as string),

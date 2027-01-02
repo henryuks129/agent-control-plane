@@ -87,6 +87,8 @@ class Updates {
   refusedLast = false;
   readonly calls = new Map<string, Record<string, any>>();
   private readonly shown = new Set<string>();
+  /** The calls the agent had made when acp last refused one. */
+  private beforeRefusal = new Set<string>();
   private message = '';
   private messageId: unknown;
 
@@ -124,11 +126,12 @@ class Updates {
   decided(call: Record<string, any>, decision: Decision): void {
     this.flush();
     const what = describe(call, this.cwd);
-    if (decision.allow) return this.emit({ text: `[allowed] ${what}`, kind: 'action' });
+    if (decision.allow) return this.emit({ text: `[allowed] ${what}`, kind: 'action' }, call);
     this.shown.add(String(call.toolCallId));
     const why = decision.reason ?? 'it was not approved';
     this.emit({ kind: 'error', text: what.startsWith('$') ? `Refused: ${what}. It was not run, because ${why}. If it was a test or a check, that has not been done.` : `Refused: ${what}. It was not done, because ${why}.` });
     this.refusedLast = true;
+    this.beforeRefusal = new Set(this.calls.keys());
   }
 
   flush(): void {
@@ -137,9 +140,10 @@ class Updates {
     if (text) this.emit({ text, kind: 'message' });
   }
 
-  private emit(event: AgentLine): void {
+  private emit(event: AgentLine, call?: Record<string, any>): void {
     this.answered = true;
-    this.refusedLast = false;
+    // News of a call made before the refusal does not show that the agent went on.
+    if (!call || !this.beforeRefusal.has(String(call.toolCallId))) this.refusedLast = false;
     this.send(event);
   }
 
@@ -147,7 +151,7 @@ class Updates {
     const id = String(call.toolCallId);
     if (this.shown.has(id)) return;
     this.shown.add(id);
-    this.emit({ text: describe(call, this.cwd), kind: 'action' });
+    this.emit({ text: describe(call, this.cwd), kind: 'action' }, call);
   }
 }
 
@@ -189,6 +193,8 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
 
   let sessionId = turn.conversationId;
   let prompting = false;
+  // The mode the agent last said it is in, since acp last asked for one. Only used until the request is sent.
+  let saidMode: unknown;
   let reported = false;
   // Kept for the end of the turn: a listener must not throw inside the output handler.
   let interrupt: (error: Error) => void = () => {};
@@ -210,16 +216,21 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
     try { turn.onEvent({ sessionId }); } catch (error) { interrupt(error as Error); }
   };
 
+  const leftAskMode = () => new TurnFailure(`${turn.name} left its read-only mode, so the turn was stopped`);
+
   const connection = new Connection({
     write: line => program.write(line),
     broken: error => interrupt(error),
     notification: (method, params) => {
-      // Before the request is sent, updates are the replayed history.
-      if (method !== 'session/update' || !prompting || params.sessionId !== sessionId || typeof params.update !== 'object' || !params.update) return;
-      takenUp();
+      if (method !== 'session/update' || typeof params.update !== 'object' || !params.update) return;
       const update = params.update as Record<string, any>;
       const mode = update.sessionUpdate === 'current_mode_update' ? update.currentModeId : update.sessionUpdate === 'config_option_update' ? setting(update, 'mode')?.current : undefined;
-      if (turn.mode === 'ask' && mode !== undefined && mode !== wantedMode) return interrupt(new TurnFailure(`${turn.name} left its read-only mode, so the turn was stopped`));
+      // Before the request is sent, the rest is the replayed history. The ID of
+      // a new conversation can still be on its way through here.
+      if (!prompting) { if (mode !== undefined && (sessionId === undefined || params.sessionId === sessionId)) saidMode = mode; return; }
+      if (params.sessionId !== sessionId) return;
+      takenUp();
+      if (turn.mode === 'ask' && mode !== undefined && mode !== wantedMode) return interrupt(leftAskMode());
       updates.take(update);
     },
     request: async (method, params) => {
@@ -282,7 +293,11 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
     const choose = async (category: 'mode' | 'model', value: string, refusal: string) => {
       const offered = setting(state, category);
       if (!offered?.values.includes(value)) throw new TurnFailure(refusal);
-      if (offered.current === value) return;
+      if (category === 'mode') {
+        // The replayed history can hold an old mode, so a different one is not a fault yet: it is asked for again.
+        if (offered.current === value && (saidMode === undefined || saidMode === value)) return;
+        saidMode = undefined;
+      } else if (offered.current === value) return;
       if (offered.id === undefined) {
         // This older request answers with nothing; its success is the confirmation.
         await connection.request(category === 'mode' ? 'session/set_mode' : 'session/set_model', { sessionId, [category === 'mode' ? 'modeId' : 'modelId']: value });
@@ -313,6 +328,7 @@ export async function runProtocolTurn(agent: ProtocolAgent, turn: ProtocolTurn, 
   const startedAt = Date.now();
   try {
     await within(Promise.race([converse(), interrupted]), Math.min(startMs, turn.timeoutMs), () => new TurnFailure(`${turn.name} did not answer when it was started`));
+    if (turn.mode === 'ask' && saidMode !== undefined && saidMode !== wantedMode) throw leftAskMode();
     const request = sendRequest();
     try {
       return await within(Promise.race([request, interrupted]), Math.max(0, turn.timeoutMs - (Date.now() - startedAt)), () => new TimedOut());
