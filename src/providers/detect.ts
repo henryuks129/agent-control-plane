@@ -70,7 +70,7 @@ export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ co
  * leaves the agent it started running and using the plan, so the whole
  * process tree is ended instead.
  */
-function stopTree(child: ChildProcess): void {
+export function stopTree(child: ChildProcess): void {
   if (process.platform === 'win32' && child.pid !== undefined) {
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => child.kill());
   } else {
@@ -132,7 +132,7 @@ export const runCommand: CommandRunner = commandRunner();
  * the folder ACP was started from. OpenCode works in the folder PWD names, so
  * it edited the project itself instead of its worktree.
  */
-const workingFolder = (cwd: string | undefined): { PWD?: string } => (cwd === undefined ? {} : { PWD: path.resolve(cwd) });
+export const workingFolder = (cwd: string | undefined): { PWD?: string } => (cwd === undefined ? {} : { PWD: path.resolve(cwd) });
 
 /** The real interactive runner: the tool shares ACP's terminal until it exits. Never rejects. */
 export const interactiveRunner = (plan: typeof launchFor = launchFor): InteractiveRunner => (binary, args) =>

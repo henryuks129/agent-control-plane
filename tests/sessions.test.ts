@@ -4,12 +4,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveCommand } from '../src/cli/command.js';
+import { openProgram, type ProgramOpener } from '../src/providers/open.js';
 import { agentEnv, runCommand, type CommandResult, type CommandRunner } from '../src/providers/detect.js';
-import { agentErrorDetail, newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
+import { newAgentSessionId, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { apiToken, createSessionsApi } from '../src/sessions/api.js';
 
 import { renderCheckpoint } from '../src/sessions/checkpoint.js';
@@ -17,7 +19,8 @@ import { reviewCommand, runSessionsCommand } from '../src/sessions/cli.js';
 import { holdUntilSettled, parseWindowsTree, realSessionDeps, settleOwnGroup } from '../src/sessions/process.js';
 import { followSession, listSessions, readOutput, releaseOwnLaunch, sendFollowUp, sessionLimit, startSession, stopSession, type SessionDeps } from '../src/sessions/service.js';
 import { SessionStore } from '../src/sessions/store.js';
-import { runTurn, gitState } from '../src/sessions/worker.js';
+import { runTurn, gitState, readEvents } from '../src/sessions/worker.js';
+import { canConverse, conversationFor } from '../src/sessions/adapters.js';
 
 // ---- A project, and agents that stand in for the real tools ----
 
@@ -77,15 +80,6 @@ function fakeAgents(options: { reply?: (call: Call) => Promise<CommandResult | v
       opts.onStdout?.(all.slice(50));
       return ok(all);
     }
-    if (binary === 'opencode') {
-      const session = args.includes('--session') ? args[args.indexOf('--session') + 1] : 'ses_new1';
-      const all = [
-        JSON.stringify({ type: 'step_start', sessionID: session, part: { type: 'step-start' } }),
-        JSON.stringify({ type: 'text', sessionID: session, part: { type: 'text', text: 'OK' } }),
-      ].join('\n') + '\n';
-      opts.onStdout?.(all);
-      return ok(all);
-    }
     return missing;
   };
   return { run, calls };
@@ -108,6 +102,17 @@ function fakeDeps(run: CommandRunner, overrides: Partial<SessionDeps> = {}) {
   return { deps, started, stopped, alive };
 }
 
+const PROTOCOL_AGENT = fileURLToPath(new URL('./fixtures/protocol-agent.js', import.meta.url));
+
+/** OpenCode, stood in for by a program that speaks the Agent Client Protocol. */
+function fakeProtocol(project: { root: string }, scenario = 'normal') {
+  const stateFile = path.join(project.root, '.data', 'fake-agent.json');
+  const started: string[][] = [];
+  const open: ProgramOpener = (binary, args, options) => { started.push([binary, ...args]); return openProgram(process.execPath, [PROTOCOL_AGENT, scenario, stateFile], options); };
+  const log = () => (JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { log: Array<Record<string, any>> }).log;
+  return { open, started, log };
+}
+
 const where = (project: ReturnType<typeof tempProject>, limit?: number) => ({ ...project, limit });
 
 // ---- How each agent starts and continues a conversation ----
@@ -123,9 +128,8 @@ test('Claude Code: ACP picks the session ID up front, then resumes it', () => {
   assert.ok(next.includes('acceptEdits') && next.includes('sonnet'));
 });
 
-test('Codex and OpenCode name their own sessions, so ACP reads the ID from their events', () => {
+test('Codex names its own sessions, so ACP reads the ID from its events', () => {
   assert.equal(newAgentSessionId('codex'), undefined);
-  assert.equal(newAgentSessionId('opencode'), undefined);
   const first = sessionTurnArgs('codex', { mode: 'edit', cwd: '/w', firstTurn: true });
   assert.deepEqual(first.slice(0, 2), ['exec', '--json']);
   assert.ok(first.includes('workspace-write') && first.at(-1) === '-');
@@ -134,8 +138,6 @@ test('Codex and OpenCode name their own sessions, so ACP reads the ID from their
   const next = sessionTurnArgs('codex', { mode: 'ask', cwd: '/w', agentSessionId: 'thread-9', firstTurn: false, model: 'gpt-5' });
   assert.deepEqual(next, ['exec', 'resume', '--json', '-c', 'sandbox_mode="read-only"', '--model', 'gpt-5', 'thread-9', '-']);
 
-  assert.deepEqual(sessionTurnArgs('opencode', { mode: 'ask', cwd: '/w', firstTurn: true }).slice(-2), ['--format', 'json']);
-  assert.deepEqual(sessionTurnArgs('opencode', { mode: 'ask', cwd: '/w', agentSessionId: 'ses_1', firstTurn: false }).slice(-4), ['--format', 'json', '--session', 'ses_1']);
 });
 
 test('a follow-up without the agent session ID is refused, never sent to the latest conversation', () => {
@@ -148,8 +150,6 @@ test('events become readable lines, and the agent session ID is picked out', () 
   assert.deepEqual(readAgentLine('codex', '{"type":"item.completed","item":{"type":"command_execution","command":"ls -a"}}'), { text: '$ ls …', kind: 'action' });
   assert.deepEqual(readAgentLine('codex', '{"type":"turn.failed","error":{"message":"rate limited"}}'), { text: 'error: rate limited', kind: 'error' });
   assert.deepEqual(readAgentLine('codex', '{"type":"turn.started"}'), {});
-  assert.deepEqual(readAgentLine('opencode', '{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"OK"}}'), { sessionId: 'ses_1', text: 'OK', kind: 'message' });
-  assert.deepEqual(readAgentLine('opencode', '{"type":"error","sessionID":"ses_1","error":{"name":"UnknownError","data":{"message":"Unexpected server error"}}}'), { sessionId: 'ses_1', text: 'error: Unexpected server error', kind: 'error' });
   assert.deepEqual(readAgentLine('claude', 'plain answer'), { text: 'plain answer', kind: 'message' });
 });
 
@@ -283,16 +283,46 @@ test('two sessions run at the same time and each follow-up reaches its own conve
   assert.equal(last.cwd, b.worktree);
 });
 
-test('OpenCode: the session ID from its events is used for the follow-up', async () => {
+test('OpenCode, through the protocol: a follow-up returns to its conversation and keeps the model', async () => {
   const project = tempProject();
   const { run, calls } = fakeAgents();
   const { deps } = fakeDeps(run);
-  const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'ask', model: 'opencode/deepseek-v4.1-flash-free' }, deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  const { open, started, log } = fakeProtocol(project);
+  const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'ask', model: 'free/two' }, deps);
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+  const first = await listSessions(where(project), deps);
+  assert.equal(first[0].status, 'done');
+  assert.equal(first[0].agentSessionId, 'conv-1');
   await sendFollowUp(where(project), session.id, 'Which word?', deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run });
-  assert.deepEqual(calls[1].args.slice(-2), ['--session', 'ses_new1']);
-  assert.ok(calls[1].args.includes('opencode/deepseek-v4.1-flash-free'), 'the session keeps its model');
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+  const prompts = log().filter(entry => entry.prompt);
+  assert.equal(prompts[1].prompt, 'Which word?', 'a follow-up sends only the new message');
+  assert.deepEqual(prompts.map(entry => [entry.mode, entry.model]), [['plan', 'free/two'], ['plan', 'free/two']]);
+  assert.ok(log().some(entry => entry.returned === 'session/resume'));
+  assert.deepEqual(started, [['opencode', 'acp'], ['opencode', 'acp']]);
+  assert.equal(calls.length, 0, 'no turn went through a one-off run');
+  const events = readEvents(project.dataDir, session.id, 0);
+  assert.deepEqual(events.filter(event => event.turn === 1).map(event => event.kind), ['request', 'message', 'action', 'message', 'status']);
+});
+
+test('a protocol agent that is signed out, crashes or cannot be started leaves the session needing you', async () => {
+  await Promise.all(([['signed-out', /sign-in was refused.*acp connect opencode --again/], ['crash', /stopped before it finished/], ['refused', /unsafe path/]] as const).map(async ([scenario, reason]) => {
+    const project = tempProject();
+    const { run } = fakeAgents();
+    const { deps } = fakeDeps(run);
+    const session = await startSession(where(project), { agent: 'opencode', request: 'x', mode: 'edit' }, deps);
+    const open: ProgramOpener = scenario === 'refused' ? () => { throw new Error('unsafe path'); } : fakeProtocol(project, scenario).open;
+    await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+    const [after] = await listSessions(where(project), deps);
+    assert.equal(after.status, 'needs you', scenario);
+    assert.match(after.reason!, reason);
+  }));
+});
+
+test('only an agent with a definition holds a conversation', () => {
+  assert.ok(canConverse('opencode', 'ask') && canConverse('claude', 'ask') && canConverse('codex', 'edit'));
+  assert.ok(!canConverse('amp', 'edit'));
+  assert.throws(() => conversationFor('amp'), /cannot hold a conversation/);
 });
 
 test('a failed turn, a refused sign-in and a timeout each leave the session needing you, with the reason', async () => {
@@ -311,50 +341,6 @@ test('a failed turn, a refused sign-in and a timeout each leave the session need
     assert.match(after.reason!, reason);
     assert.match(after.checkpoint!.next, /follow-up/);
   }
-});
-
-// OpenCode's JSON output says only "Unexpected server error" when it fails;
-// the reason is in its own log, which --print-logs sends to standard error.
-const OPENCODE_FAILURE = [
-  'timestamp=2026-12-05T05:07:26.700Z level=INFO run=357aac0c message="creating instance"',
-  'timestamp=2026-12-05T05:07:26.764Z level=ERROR run=357aac0c message=failed ref=err_2f82c21d error="ProviderModelNotFoundError: Model not found: zai-coding-plan/glm-4.6. Did you mean: glm-5.3, glm-5.3-flash, glm-5.4?" cause="ProviderModelNotFoundError: Model not found: zai-coding-plan/glm-4.6.\n    at <anonymous> (/$bunfs/root/chunk.js:2:64699)"',
-].join('\n');
-
-test('OpenCode runs with its error log on standard error', () => {
-  for (const turn of [{ mode: 'ask' as const, cwd: '/w', firstTurn: true }, { mode: 'edit' as const, cwd: '/w', agentSessionId: 'ses_1', firstTurn: false }]) {
-    const args = sessionTurnArgs('opencode', turn);
-    const at = args.indexOf('--print-logs');
-    assert.ok(at > 0, 'logs are printed');
-    assert.deepEqual(args.slice(at + 1, at + 3), ['--log-level', 'ERROR'], 'errors only, so the output stays small');
-  }
-});
-
-test('OpenCode’s real error is read from its log', () => {
-  assert.equal(agentErrorDetail('opencode', OPENCODE_FAILURE), 'Model not found: zai-coding-plan/glm-4.6. Did you mean: glm-5.3, glm-5.3-flash, glm-5.4?');
-  assert.equal(agentErrorDetail('opencode', 'timestamp=x level=INFO message="ok"'), undefined);
-  assert.equal(agentErrorDetail('opencode', ''), undefined);
-  assert.equal(agentErrorDetail('codex', OPENCODE_FAILURE), undefined, 'only OpenCode writes this log format');
-});
-
-test('an OpenCode error that contains a secret is not shown', () => {
-  const leaked = 'timestamp=x level=ERROR message=failed error="AuthError: bad key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH for provider"';
-  const detail = agentErrorDetail('opencode', leaked)!;
-  assert.ok(!detail.includes('sk-ant-api03'), detail);
-  assert.match(detail, /AuthError/);
-});
-
-test('a failed OpenCode turn shows OpenCode’s reason, not only its generic error', async () => {
-  const project = tempProject();
-  const failed: CommandResult = { code: 1, stdout: '{"type":"error","sessionID":"ses_x","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details."}}}\n', stderr: OPENCODE_FAILURE, missing: false };
-  const { run } = fakeAgents({ reply: () => failed });
-  const { deps } = fakeDeps(run);
-  const session = await startSession(where(project), { agent: 'opencode', request: 'hi', mode: 'ask' }, deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run });
-  const after = new SessionStore(project.dataDir).get(session.id)!;
-  assert.equal(after.status, 'needs you');
-  assert.match(after.reason!, /OpenCode stopped: Model not found: zai-coding-plan\/glm-4\.6/);
-  const output = readOutput(project.dataDir, session.id, 0).text;
-  assert.match(output, /error: Model not found: zai-coding-plan\/glm-4\.6/);
 });
 
 test('a follow-up to a session that is still working is refused', async () => {
@@ -522,16 +508,6 @@ test('a session with an agent whose conversations ACP cannot follow yet is refus
     /Sessions work with claude, codex, opencode for now\. Use acp run gemini/,
   );
   assert.equal(calls.length, 0);
-});
-
-test('revoked OpenCode credentials retain the sign-in recovery command', async () => {
- const project=tempProject();const {run}=fakeAgents({reply:()=>({code:1,stdout:'',stderr:'level=ERROR error="AuthError: token has been revoked"',missing:false})});const {deps}=fakeDeps(run);
- const session=await startSession(where(project),{agent:'opencode',request:'x',mode:'ask'},deps);await runTurn({dataDir:project.dataDir},session.id,{run});
- const after=new SessionStore(project.dataDir).get(session.id)!;assert.match(after.reason!,/acp connect opencode --again/);
-});
-test('model selection diagnostics cannot persist a synthetic API key',()=>{
- const detail=agentErrorDetail('opencode','level=ERROR error="ProviderModelNotFoundError: Model not found: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"');
- assert.ok(!detail?.includes('sk-ant-api03'));
 });
 
 // ---- Review findings: who may use the API ----
@@ -1442,10 +1418,11 @@ test("a server's retried release waits only the server's short time for the lock
 
 test('an OpenCode conversation an older ACP began is not resumed: it would go on editing the project', async () => {
   const project = tempProject();
-  const { run, calls } = fakeAgents();
+  const { run } = fakeAgents();
   const { deps } = fakeDeps(run);
+  const { open, log } = fakeProtocol(project);
   const session = await startSession(where(project), { agent: 'opencode', request: 'Remember PELICAN', mode: 'edit' }, deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run });
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
   const id = new SessionStore(project.dataDir).get(session.id)!.agentSessionId;
   assert.ok(id, 'one begun now is kept');
 
@@ -1455,13 +1432,13 @@ test('an OpenCode conversation an older ACP began is not resumed: it would go on
   db.close();
   assert.equal(new SessionStore(project.dataDir).get(session.id)!.agentSessionId, undefined);
   await sendFollowUp(where(project), session.id, 'And now?', deps);
-  await runTurn({ dataDir: project.dataDir }, session.id, { run });
-  const last = calls.at(-1)!;
-  assert.ok(!last.args.includes('ses_older') && !last.args.includes('--session'));
-  assert.match(last.input!, /Remember PELICAN[\s\S]*And now\?|And now\?[\s\S]*Remember PELICAN/, 'the new conversation gets the earlier request');
+  await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
+  assert.ok(!log().some(entry => entry.returned), 'no conversation was returned to');
+  const last = log().filter(entry => entry.prompt).at(-1)!.prompt as string;
+  assert.match(last, /Remember PELICAN[\s\S]*And now\?|And now\?[\s\S]*Remember PELICAN/, 'the new conversation gets the earlier request');
   // The older conversation's edits went to the project, so nothing says they are here.
-  assert.doesNotMatch(last.input!, /already in this worktree/);
-  assert.match(last.input!, /not checked that their changes are in this worktree/);
+  assert.doesNotMatch(last, /already in this worktree/);
+  assert.match(last, /not checked that their changes are in this worktree/);
 });
 
 for (const agent of [undefined, 'codex'] as const) {
@@ -1469,8 +1446,9 @@ for (const agent of [undefined, 'codex'] as const) {
     const project = tempProject();
     const { run } = fakeAgents();
     const { deps } = fakeDeps(run);
+    const { open } = fakeProtocol(project);
     const session = await startSession(where(project), { agent: 'opencode', request: 'First', mode: 'edit' }, deps);
-    await runTurn({ dataDir: project.dataDir }, session.id, { run });
+    await runTurn({ dataDir: project.dataDir }, session.id, { run, open });
     const recorded = () => {
       const db = new DatabaseSync(path.join(project.dataDir, 'acp.sqlite'));
       try { return (db.prepare('SELECT agent_session_id AS id FROM sessions WHERE id=?').get(session.id) as { id: string | null }).id; } finally { db.close(); }
