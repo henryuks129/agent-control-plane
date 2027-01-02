@@ -4,7 +4,7 @@ import { accessFetch, accessHeaders } from './access';
 import type {
   Attachment, Capabilities, FolderListing, FollowUpRequest, MessageContext, ProjectEntry,
   AgentsResponse, Changes, ConnectResponse, FullDiff, DecideRequest, MemoryResponse, NewThreadRequest, Overview, ResolvedMemory, Review,
-  EditQueuedRequest, SentMessage, SlashEntry, StopRequest, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary,
+  EditQueuedRequest, SentMessage, SlashEntry, SignInProgress, StopRequest, StreamMessage, ThreadDetail, ThreadQueue, ThreadSummary,
   ChatDetail, ChatsResponse, ChatSearchResponse, ImportChatsResponse,
 } from '../../src/app/contracts';
 
@@ -57,11 +57,15 @@ export const api = {
   overview: () => call<Overview>('/overview'),
   agents: (refresh = false) => call<AgentsResponse>(`/agents${refresh ? '?refresh=1' : ''}`),
   connect: (id: string) => post<ConnectResponse>(`/agents/${enc(id)}/connect`),
+  /** Opens the agent's own sign-in in the browser. */
+  signIn: (id: string) => post<SignInProgress>(`/agents/${enc(id)}/sign-in`),
+  signInState: (id: string) => call<SignInProgress>(`/agents/${enc(id)}/sign-in`),
+  cancelSignIn: (id: string) => post<SignInProgress>(`/agents/${enc(id)}/sign-in`, { cancel: true }),
   refreshUsage: () => post<AgentsResponse>('/usage/refresh'),
   threads: () => call<{ threads: ThreadSummary[] }>('/threads'),
   thread: (id: string) => call<ThreadDetail>(`/threads/${enc(id)}`),
   start: (request: NewThreadRequest) => post<ThreadSummary>('/threads', request),
-  send: (id: string, text: string, context?: MessageContext, agent?: string) => post<SentMessage>(`/threads/${enc(id)}/messages`, { text, context, agent, queue: true } satisfies FollowUpRequest),
+  send: (id: string, text: string, context?: MessageContext, agent?: string, model?: string) => post<SentMessage>(`/threads/${enc(id)}/messages`, { text, context, agent, model, queue: true } satisfies FollowUpRequest),
   editQueued: (id: string, message: string, edit: EditQueuedRequest) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/edit`, edit),
   moveQueued: (id: string, message: string, direction: 'up' | 'down') => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/move`, { direction }),
   removeQueued: (id: string, message: string) => post<ThreadQueue>(`/threads/${enc(id)}/queue/${enc(message)}/remove`),

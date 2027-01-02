@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { createAppApi } from '../src/app/api.js';
 import type { AgentsResponse, Attachment, Capabilities, Changes, FolderListing, MemoryResponse, Overview, ProjectEntry, ResolvedMemory, Review, RunEvent, SlashEntry, ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
+import type { ProgramOpener } from '../src/providers/open.js';
 import { readAgentEvents, readAgentLine, sessionTurnArgs } from '../src/sessions/agents.js';
 import { sendFollowUp, type SessionDeps } from '../src/sessions/service.js';
 import { eventsFile, outputFile, readEvents, runTurn } from '../src/sessions/worker.js';
@@ -201,6 +202,9 @@ test('agents carry readiness, models and reported usage, and unknown stays unkno
     const gemini = agents.find(agent => agent.id === 'gemini')!;
     assert.equal(gemini.readiness, 'not-installed');
     assert.equal(gemini.canStartThreads, false);
+    assert.deepEqual([codex, gemini, agents.find(agent => agent.id === 'qwen')!, agents.find(agent => agent.id === 'amp')!].map(agent => [agent.id, agent.threadModes, agent.notYetTried]), [
+      ['codex', ['ask', 'edit'], false], ['gemini', ['ask', 'edit'], true], ['qwen', ['edit'], true], ['amp', [], false],
+    ]);
     assert.ok(gemini.install.length > 0);
   });
 });
@@ -1884,4 +1888,38 @@ test('an event batch already read is kept when closing the log fails', async (t)
   });
   const read = createEventReader(file);
   assert.deepEqual((await read(0)).map(event => event.seq), [1]);
+});
+
+// ---- Signing in from the app ----
+
+test('the app opens an agent\'s own sign-in, and only on the computer acp runs on', async () => {
+  const project = tempProject();
+  const opened: string[] = [];
+  const open: ProgramOpener = (binary, args) => { opened.push([binary, ...args].join(' ')); return { write: () => {}, closeInput: () => {}, stop: () => {}, exited: new Promise(() => {}) }; };
+  const api = createAppApi({ root: project.root, worktreeDir: project.worktreeDir, dataDir: project.dataDir, version: '9.9.9' }, fakeDeps(fakeAgents()), new Set(['https://acp.example.com']), undefined, { open });
+  const server = http.createServer(async (request, response) => {
+    // Stands in for a proxy that serves acp under another computer's name.
+    if (request.headers['x-far']) request.headers.host = 'acp.example.com';
+    if (!(await api(request, response, new URL(request.url ?? '/', 'http://127.0.0.1')))) { response.writeHead(404); response.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const route = (id: string) => `/api/app/agents/${id}/sign-in`;
+  try {
+    // A proxy can also pass its own address on as the Host, so the page's address counts, and any sign of a proxy.
+    for (const headers of [{ 'x-far': '1', origin: 'https://acp.example.com' }, { origin: 'https://acp.example.com' }, { origin: base, 'x-forwarded-for': '203.0.113.7' }, { origin: base, forwarded: 'for=203.0.113.7' }, {}]) {
+      const far = await post(base, route('claude'), {}, headers as Record<string, string>);
+      assert.equal(far.status, 409, JSON.stringify(headers));
+      assert.match(((await far.json()) as { error: string }).error, /computer acp runs on.*acp connect claude/);
+    }
+    assert.equal((await post(base, route('nobody'), {}, { origin: base })).status, 404);
+    assert.deepEqual(opened, []);
+    assert.deepEqual(await (await post(base, route('claude'), {}, { origin: base })).json(), { state: 'waiting', message: null });
+    assert.deepEqual(opened, ['claude auth login']);
+    assert.deepEqual(await get(base, route('claude')), { state: 'waiting', message: null });
+    assert.deepEqual(await (await post(base, route('claude'), { cancel: true })).json(), { state: 'idle', message: null });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

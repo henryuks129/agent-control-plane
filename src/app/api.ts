@@ -1,3 +1,6 @@
+import { signIns, type SignIns } from './sign-in.js';
+import type { ProgramOpener } from '../providers/open.js';
+import type { AgentDefinition } from '../providers/registry.js';
 import { stillAuthorized } from './access.js';
 // The web app's API: `/api/app/*`, typed by `./contracts.ts`.
 //
@@ -18,6 +21,7 @@ import { stillAuthorized } from './access.js';
 //   GET  /overview                     project, branch, version
 //   GET  /agents[?refresh=1]           readiness, models and usage per agent
 //   POST /agents/:id/connect           the terminal command that signs it in
+//   POST /agents/:id/sign-in           open its own sign-in in the browser; {cancel: true} closes it; GET says how far it is
 //   POST /usage/refresh                ask the agents for new plan readings
 //   GET  /threads                      this project's threads
 //   POST /threads                      start one: NewThreadRequest
@@ -49,16 +53,18 @@ import { listProposals } from '../memory/local.js';
 import { resolveMemory } from '../memory/resolve.js';
 import { loadProjectMemory, loadUserMemory } from '../memory/store.js';
 import { listAgents, type AgentStatus } from '../providers/detect.js';
+import { localModels, markLocal } from './local-models.js';
 import { AGENTS, agentById } from '../providers/registry.js';
 import { writeRefusal } from '../cli/guard.js';
 import { statusFor } from '../sessions/api.js';
+import { canConverse, notYetTried, SESSION_AGENTS } from '../sessions/adapters.js';
 import { editQueued, moveQueued, readQueue, removeQueued, resumeQueue, sendMessage, sendOrQueue } from '../sessions/queue.js';
-import { listSessions, projectOf, SERVER_BUSY_MS, SESSION_AGENTS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
+import { listSessions, projectOf, SERVER_BUSY_MS, showSession, startSession, stopSession, type SessionDeps, type Where } from '../sessions/service.js';
 import { NotNow } from '../sessions/queue-store.js';
 import type { Session, SessionStatus, Turn } from '../sessions/store.js';
 import { eventsFile, readEvents, type SessionEvent } from '../sessions/worker.js';
 import { slashEntries } from '../skills/menu.js';
-import { rpcSession } from '../usage/probes.js';
+import { rpcSession, type RpcSession } from '../usage/probes.js';
 import { refreshUsage, usageReport, type AgentUsage } from '../usage/service.js';
 import { ContextError, contextBlock, insideReally, placeContext, prepareTurnContext, readTurnContext, resolveContext, saveAttachment, saveTurnContext, toTurnContext } from './context.js';
 import { cloneAddressProblem, cloneFolderName, cloneInto, expandHome, listFolders, repositoryRoot, withRegistry } from './projects.js';
@@ -66,7 +72,7 @@ import { availableSkills } from '../design/skills.js';
 import { loadAllMcp, loadRecord } from '../skills/import.js';
 import { addedLines, holdsResult, applyToProject, checkApplies, projectEditsIn, readChanges, stateOf, touchedPaths, type FullChange } from './changes.js';
 import {
-  API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
+  API_PREFIX, type AgentInfo, type FullDiff, type AgentsResponse, type LocalModels, type ConnectResponse, type DecideRequest, type Evidence, type MemoryLayer, type MemoryResponse,
   type Overview, type ResolvedMemory, type Review, type ReviewDecision, type RunEvent, type SlashEntry, type StreamMessage, type ThreadDetail,
   type SentMessage, type ThreadStatus, type ThreadSummary, type ThreadTurn, type Capabilities, type FolderListing, type ProjectEntry,
   type ChatDetail, type ChatsResponse, type ChatSearchResponse, type ImportChatsRequest, type ImportChatsResponse,
@@ -196,9 +202,12 @@ function toAgent(status: AgentStatus, usage: AgentUsage | undefined): AgentInfo 
     detail: status.detail,
     models: status.models ?? null,
     canStartThreads: status.ready && SESSION_AGENTS.includes(status.id),
+    threadModes: (['ask', 'edit'] as const).filter(mode => canConverse(status.id, mode)),
+    notYetTried: notYetTried(status.id),
     next: status.next ?? null,
     install: definition.install,
     connectCommand: `acp connect ${status.id}`,
+    signInHere: definition.signInByBrowser === true,
     usage: {
       remainingPercent: usage?.capacity.remainingPercent ?? null,
       windows: (usage?.readings ?? []).map(reading => ({
@@ -234,11 +243,42 @@ const AGENTS_FRESH_MS = 60_000;
  * (src/cli/guard.ts); the Host check itself runs in the server before this.
  */
 /** What every project's handler shares: the agents on this computer are the same for all of them. */
+/** What is on this computer. Asked for once and kept for a while. */
+interface Found { list: AgentStatus[]; local: LocalModels }
+
+/** What the app starts besides agents' turns. Left out in tests, which then start none of it. */
+export interface AppTools {
+  /** Asks agents for the models they can use. */
+  rpc?: RpcSession;
+  /** Opens a tool's own sign-in. */
+  open?: ProgramOpener;
+}
+
 interface Shared {
   chats: ChatDeps;
+  signIns: SignIns;
   /** One check: its time and its result travel together, so overlapping refreshes keep their own. */
-  statuses(refresh: boolean): { at: number; statuses: Promise<AgentStatus[]> };
+  statuses(refresh: boolean): { at: number; statuses: Promise<Found> };
   trusted: Set<string>;
+}
+
+function known(id: string): AgentDefinition {
+  const agent = agentById(id);
+  if (!agent) throw new HttpError(404, `Unknown agent "${id}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
+  return agent;
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1', '::ffff:127.0.0.1']);
+
+/**
+ * Whether the page that sent this is open on this computer. The Host cannot
+ * say: a proxy may put its own address there. So the page's own address has to
+ * be this computer's, and nothing may show that the request was passed on.
+ */
+function onThisComputer(request: http.IncomingMessage): boolean {
+  const { origin = '' } = request.headers;
+  return LOOPBACK.has(request.socket.remoteAddress ?? '') && URL.canParse(origin) && LOOPBACK.has(new URL(origin).hostname)
+    && !Object.keys(request.headers).some(name => name === 'forwarded' || name === 'via' || name === 'x-real-ip' || name.startsWith('x-forwarded-'));
 }
 
 /** The routes of one project: `where.root` is that project's folder. */
@@ -250,9 +290,9 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
 
   async function agents(refresh: boolean): Promise<AgentsResponse> {
     const check = statuses(refresh);
-    const [list, report] = [await check.statuses, usageReport({ dataDir: where.dataDir })];
+    const [{ list, local }, report] = [await check.statuses, usageReport({ dataDir: where.dataDir })];
     const usage = new Map(report.agents.map(agent => [agent.id, agent]));
-    return { checkedAt: new Date(check.at).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))) };
+    return { checkedAt: new Date(check.at).toISOString(), agents: list.map(status => toAgent(status, usage.get(status.id))), local };
   }
 
   async function overview(): Promise<Overview> {
@@ -588,6 +628,7 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
       if (request.method === 'GET') {
         if (area === 'overview' && !ref) return json(response, 200, await overview()), true;
         if (area === 'agents' && !ref) return json(response, 200, await agents(url.searchParams.get('refresh') === '1')), true;
+        if (area === 'agents' && ref && action === 'sign-in') return json(response, 200, shared.signIns.state(known(ref).id)), true;
         if (area === 'memory' && !ref) return json(response, 200, await memory()), true;
         if (area === 'memory' && ref === 'resolve') return json(response, 200, await resolved(url.searchParams.get('file') ?? '')), true;
         if (area === 'capabilities' && !ref) return json(response, 200, await capabilities()), true;
@@ -636,9 +677,15 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
         if (refusal) return json(response, refusal[0], { error: refusal[1] }), true;
         const input = await readBody(request);
         if (area === 'agents' && ref && action === 'connect') {
-          const agent = agentById(ref);
-          if (!agent) throw new HttpError(404, `Unknown agent "${ref}". Use one of: ${AGENTS.map(candidate => candidate.id).join(', ')}`);
+          const agent = known(ref);
           return json(response, 200, { command: `acp connect ${agent.id}`, steps: agent.signInSteps ?? null } satisfies ConnectResponse), true;
+        }
+        if (area === 'agents' && ref && action === 'sign-in') {
+          const agent = known(ref);
+          if (input.cancel === true) return json(response, 200, shared.signIns.cancel(agent.id)), true;
+          // The browser opens on the computer acp runs on, so it must be the one the person is at.
+          if (!onThisComputer(request)) throw new HttpError(409, `The sign-in opens only from a browser on the computer acp runs on. Or sign in there from a terminal: acp connect ${agent.id}`);
+          return json(response, 200, await shared.signIns.start(agent)), true;
         }
         if (area === 'chats' && ref === 'import' && !action) {
           const ids = input.ids;
@@ -719,16 +766,17 @@ function projectApi(where: AppWhere, deps: SessionDeps, shared: Shared) {
  * handler of the project named by `?project=<id>`, or of the folder `acp ui`
  * started in when none is named.
  */
-export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps()) {
+export function createAppApi(given: AppWhere, deps: SessionDeps, trusted: Set<string> = new Set(), chats: ChatDeps = realChatDeps(), tools: AppTools = {}) {
   // Requests are answered on one thread: never wait long for a session lock.
   const where: AppWhere = { busyMs: SERVER_BUSY_MS, ...given };
-  let agentsCache: { at: number; statuses: Promise<AgentStatus[]> } | undefined;
+  let agentsCache: { at: number; statuses: Promise<Found> } | undefined;
   const shared: Shared = {
     chats,
+    signIns: signIns({ open: tools.open, run: deps.run, onChange: () => { agentsCache = undefined; } }),
     trusted,
     statuses(refresh) {
       if (refresh || !agentsCache || Date.now() - agentsCache.at > AGENTS_FRESH_MS) {
-        const entry = { at: Date.now(), statuses: listAgents(deps.run) };
+        const entry = { at: Date.now(), statuses: Promise.all([listAgents(deps.run, tools.rpc), localModels(deps.run)]).then(([list, local]) => ({ list: list.map(status => (status.models ? { ...status, models: markLocal(status.models, local.models) } : status)), local })) };
         agentsCache = entry;
         // A failed check clears only itself, never a newer one.
         entry.statuses.catch(() => { if (agentsCache === entry) agentsCache = undefined; });

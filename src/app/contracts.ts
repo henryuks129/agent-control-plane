@@ -67,6 +67,17 @@ export interface UsageWindow {
   plan: string | null;
 }
 
+export interface ModelInfo {
+  id: string;
+  /** What its maker calls it, when the agent says. */
+  name?: string;
+  free: boolean;
+  /** Set when the model runs on this computer. */
+  local?: boolean;
+  /** Set on the one the agent uses when none is picked. */
+  current?: boolean;
+}
+
 export interface AgentInfo {
   id: string;
   name: string;
@@ -78,14 +89,20 @@ export interface AgentInfo {
   /** Safe to show: a plan or provider name, never an email or key. */
   detail: string;
   /** null: the tool cannot list its models. */
-  models: Array<{ id: string; free: boolean }> | null;
+  models: ModelInfo[] | null;
   /** True when threads can run on this agent from the app today. */
   canStartThreads: boolean;
+  /** What a thread may let this agent do. "ask" is missing when it has no read-only mode in a thread. */
+  threadModes: Array<'ask' | 'edit'>;
+  /** True when acp has never finished a turn in a thread with the real agent. */
+  notYetTried: boolean;
   /** What the person should do next, as text, when something is missing. */
   next: string | null;
   install: string;
-  /** The terminal command that opens this tool's own sign-in. Never run by the app. */
+  /** The terminal command that opens this tool's own sign-in, for people who work there. */
   connectCommand: string;
+  /** True when the app can open this tool's sign-in, which the person finishes in their browser. */
+  signInHere: boolean;
   usage: {
     /** null when the agent has reported nothing. */
     remainingPercent: number | null;
@@ -93,13 +110,29 @@ export interface AgentInfo {
   };
 }
 
+/** What Ollama can run on this computer. */
+export interface LocalModels {
+  ollama: 'not-installed' | 'stopped' | 'running';
+  models: string[];
+  /** Settings that make OpenCode offer these models. The person adds them; acp changes no settings file. */
+  openCodeConfig: string | null;
+}
+
 export interface AgentsResponse {
   checkedAt: string;
   agents: AgentInfo[];
+  local: LocalModels;
+}
+
+/** A sign-in the app opened. It belongs to the person: acp only waits for the tool to say it ended. */
+export interface SignInProgress {
+  state: 'idle' | 'waiting' | 'signed-in' | 'failed';
+  /** Why it failed, in words for the person. */
+  message: string | null;
 }
 
 export interface ConnectResponse {
-  /** Signing in opens a browser and belongs to the person, so the app hands back the command. */
+  /** The command that signs in from a terminal. */
   command: string;
   steps: string | null;
 }
@@ -176,6 +209,8 @@ export interface QueuedMessage {
   context: TurnContext | null;
   agent: string;
   agentName: string;
+  /** The model chosen for it. null: the one the thread has by then. */
+  model: string | null;
   addedAt: string;
 }
 

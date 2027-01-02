@@ -151,8 +151,8 @@ button.item:hover{background:var(--panel)}
 .composer{max-width:760px;margin:0 auto;border:1px solid var(--strong-line);border-radius:var(--radius-lg);padding:13px 13px 9px;background:var(--surface);position:relative}
 .composer:focus-within{border-color:var(--accent)}
 .composer textarea{width:100%;border:0;padding:0;min-height:48px;resize:none;background:transparent;outline:0;display:block;line-height:1.55}
-.composer .bar{display:flex;align-items:center;gap:4px;margin-top:8px}
-.composer .bar button{font-size:var(--text-xs);min-height:30px}
+.composer .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:8px}
+.composer .bar button{font-size:var(--text-xs);min-height:30px;white-space:nowrap}
 .composer .send{min-width:34px;padding:6px}
 .hint{max-width:760px;margin:7px auto 0;font-size:11px;color:var(--muted);display:flex;justify-content:space-between;gap:12px}
 .voice-live{display:flex;align-items:center;gap:10px;font-size:var(--text-sm)}
@@ -328,6 +328,12 @@ dialog.modal::backdrop{background:#0007}
 .modal>*,.modal .row>*{min-width:0}
 .modal input{min-width:0;width:100%}
 .popover label.opt input{min-height:0;margin:0}
+.popover.wide{width:min(360px,calc(100vw - 32px))}
+.popover input:not([type=checkbox]){width:100%;margin-bottom:4px}
+.popover .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.popover .why{padding:6px 10px;font-size:var(--text-sm);color:var(--secondary)}
+.popover .why .fix{font-size:11px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.model-name{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The queue: messages waiting above the message box */
 .queue{flex-shrink:0;width:calc(100% - 56px);max-width:760px;margin:0 auto;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel);font-size:var(--text-sm);display:flex;flex-direction:column;max-height:min(300px,38dvh);overflow:hidden}
 .queue-head{display:flex;align-items:center;gap:10px;padding:8px 12px;color:var(--secondary);font-size:var(--text-xs);flex-shrink:0}
@@ -348,3 +354,19 @@ dialog.modal::backdrop{background:#0007}
 .queue-note{padding:8px 12px;margin:0;border-top:1px solid var(--line);overflow-y:auto}
 .flip{transform:rotate(180deg)}
 @media (max-width:650px){.queue{width:calc(100% - 20px)}.queued-actions .icon-btn{min-width:30px;padding:6px 4px}}
+
+/* Signing in, and what went wrong */
+.sign-in{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px}
+.popover .sign-in{padding:8px 10px 10px}
+.popover .sign-in,.ask-sign-in .sign-in{margin-top:0}
+.why-sign-in{flex-basis:100%}
+.ask-sign-in{padding:10px 12px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.more{flex-basis:100%;font-size:var(--text-xs);color:var(--muted)}
+.more summary{cursor:pointer;width:fit-content}
+.more summary:hover{color:var(--ink)}
+.more .cmd{margin-top:6px;display:inline-block}
+.problem{align-items:flex-start}
+.problem p{margin:4px 0 0;color:var(--secondary)}
+.problem .more{margin-top:10px}
+.raw{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-md);padding:8px 10px;margin:6px 0 0;max-height:240px;overflow:auto}
+.ask-sign-in:empty{display:none}

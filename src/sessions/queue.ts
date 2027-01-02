@@ -50,8 +50,8 @@ export async function sendOrQueue(where: Where, ref: string, message: Message, d
   // What is wrong already is said now, while the person is looking; it is
   // checked again when the message starts.
   const context = resolveContext(project, where.dataDir, message.context);
-  const chosen = message.agent ? sessionAgent(message.agent) : undefined;
   const current = withStore(where, store => { reconcile(store, deps); return find(store, project, ref); });
+  const chosen = message.agent ? sessionAgent(message.agent, current.mode) : undefined;
   checkOpen(where.dataDir, current);
   if (chosen && chosen.id !== current.agent) await checkReady(chosen, deps.run);
 
@@ -89,6 +89,7 @@ export function readQueue(where: Pick<Where, 'dataDir' | 'busyMs'>, sessionId: s
       context: row.shown ?? null,
       agent: row.agent,
       agentName: agentById(row.agent)?.name ?? row.agent,
+      model: row.model ?? null,
       addedAt: row.addedAt,
     })),
     paused: store.queue.paused(sessionId),

@@ -1,9 +1,12 @@
 // The message box. `/` lists acp's words and the project's skills (real,
 // from the server); `@` picks the agent for a new thread. Controls the
 // design shows but acp cannot do yet are visible, disabled and marked "soon".
+import { agentState, modelName } from '../../../src/app/agent-state';
+import { SignIn } from './SignIn';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { api, currentProject, type AgentInfo, type Attachment, type Capabilities, type FolderListing, type MessageContext, type SlashEntry, type ThreadMode } from '../api';
 import { Icon } from '../icons';
+import { AgentMenu, ModelMenu, usableAgents } from './Pickers';
 import { AgentMark, Soon } from './ui';
 
 interface Props {
@@ -13,6 +16,13 @@ interface Props {
   onAgent?: (id: string) => void;
   mode?: ThreadMode;
   onMode?: (mode: ThreadMode) => void;
+  /** The thread's mode. An agent without it cannot be picked. */
+  needs?: ThreadMode;
+  /** null: the agent's own default. */
+  model?: string | null;
+  onModel?: (model: string | null) => void;
+  /** False when the thread already has a model, which can be changed but not taken away. */
+  canClearModel?: boolean;
   onSend: (text: string, context?: MessageContext) => Promise<boolean>;
   /** The agent is busy: a message sent now waits in the thread's queue. */
   working?: boolean;
@@ -35,9 +45,9 @@ const loadSlash = () => {
   return entries;
 };
 
-export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
+export function Composer({ agents, agent, onAgent, mode, onMode, needs, model = null, onModel, canClearModel = true, onSend, working, onStop, blocked, placeholder, initial = '' }: Props) {
   const [text, setText] = useState(initial);
-  const [menu, setMenu] = useState<'' | 'slash' | 'at' | 'plus' | 'folder' | 'skills'>('');
+  const [menu, setMenu] = useState<'' | 'slash' | 'at' | 'plus' | 'folder' | 'skills' | 'model'>('');
   // What + added to this message. Uploads happen as soon as a file is picked.
   const [files, setFiles] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -72,14 +82,16 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   }, [menu, slash]);
 
   const current = agents.find(candidate => candidate.id === agent);
+  const needsSignIn = Boolean(current && agentState(current, needs, Boolean(onMode)).signIn);
+  // Asked for only when the person tries to use the agent, and gone once they send or pick another.
+  const [askSignIn, setAskSignIn] = useState<string | null>(null);
   const query = menu === 'slash' && text.startsWith('/') ? text.slice(1).split(/\s/)[0].toLowerCase() : '';
   const slashItems = useMemo(() => (slash ?? []).filter(entry => entry.label.slice(1).toLowerCase().startsWith(query)).slice(0, 40), [slash, query]);
-  const atItems = agents;
+  const atItems = usableAgents(agents, needs);
   const items = menu === 'slash' ? slashItems.length : menu === 'at' ? atItems.length : 0;
 
   const pickSlash = (entry: SlashEntry) => { setText(`${entry.label} `); setMenu(''); area.current?.focus(); };
   const pickAgent = (candidate: AgentInfo) => {
-    if (!candidate.canStartThreads) return;
     onAgent?.(candidate.id);
     if (text.startsWith('@')) setText(text.replace(/^@\S*\s?/, ''));
     setMenu('');
@@ -115,7 +127,9 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
   const send = async () => {
     const message = text.trim();
     if (!message || sending || blocked || uploading) return;
+    if (needsSignIn && current) { setMenu(''); setAskSignIn(current.id); return; }
     setSending(true);
+    setAskSignIn(null);
     try {
       if (await onSend(message, context())) { setText(''); setFiles([]); setFolders([]); setSkills([]); setMcp([]); }
     } finally {
@@ -203,15 +217,13 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           </div>
         )}
         {menu === 'at' && (
-          <div className="popover" role="menu" aria-label="Choose an agent">
-            {atItems.length === 0 && <div className="empty-row">No agents found yet</div>}
-            {atItems.map((candidate, i) => (
-              <button key={candidate.id} role="menuitem" className={i === selected ? 'sel' : ''} disabled={!candidate.canStartThreads} onMouseDown={event => event.preventDefault()} onClick={() => pickAgent(candidate)}>
-                <AgentMark agent={candidate.id} name={candidate.name} size="sm" />{candidate.name}
-                <span className="k">{candidate.canStartThreads ? 'ready' : candidate.readiness === 'ready' ? 'not in threads yet' : candidate.readiness.replace('-', ' ')}</span>
-              </button>
-            ))}
-          </div>
+          <AgentMenu agents={agents} needs={needs} isNew={Boolean(onMode)} selected={selected} onPick={pickAgent} />
+        )}
+        {menu === 'model' && current && onModel && (
+          <ModelMenu key={current.id} agent={current} model={model} canClear={canClearModel} onPick={next => { onModel(next); setMenu(''); area.current?.focus(); }} onClose={() => { setMenu(''); area.current?.focus(); }} />
+        )}
+        {current && askSignIn === current.id && (
+          <div className="ask-sign-in"><SignIn key={current.id} agent={current} why={`You’re not signed in to ${current.name}. Sign in, then send your message: it stays here.`} /></div>
         )}
         {(chips.length > 0 || uploading > 0) && (
           <div className="chips">
@@ -233,6 +245,11 @@ export function Composer({ agents, agent, onAgent, mode, onMode, onSend, working
           ) : current ? (
             <span className="row xs secondary" style={{ padding: '0 6px' }}><AgentMark agent={current.id} name={current.name} size="sm" /><span className="lbl">{current.name}</span></span>
           ) : null}
+          {onModel && current && (current.canStartThreads || needsSignIn) && (
+            <button className="quiet" aria-label={`Choose the model. Now: ${model ? modelName(current, model) : 'default'}`} aria-haspopup="dialog" aria-expanded={menu === 'model'} onClick={() => setMenu(menu === 'model' ? '' : 'model')}>
+              <span className="model-name">{model ? modelName(current, model) : 'Default model'}</span><Icon name="down" />
+            </button>
+          )}
           {onMode && mode && (
             <button className={`quiet ${mode === 'edit' ? 'on' : ''}`} aria-pressed={mode === 'edit'} onClick={() => onMode(mode === 'edit' ? 'ask' : 'edit')}
               title={mode === 'edit' ? 'The agent may change files in its own worktree' : 'The agent reads and answers; it cannot change files'}>

@@ -1,5 +1,6 @@
 // Finds which agents are on this computer and whether each is signed in.
 
+import type { RpcSession } from '../usage/probes.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { launchFor } from '../process/launch.js';
@@ -70,7 +71,7 @@ export type InteractiveRunner = (binary: string, args: string[]) => Promise<{ co
  * leaves the agent it started running and using the plan, so the whole
  * process tree is ended instead.
  */
-function stopTree(child: ChildProcess): void {
+export function stopTree(child: ChildProcess): void {
   if (process.platform === 'win32' && child.pid !== undefined) {
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => child.kill());
   } else {
@@ -132,7 +133,7 @@ export const runCommand: CommandRunner = commandRunner();
  * the folder ACP was started from. OpenCode works in the folder PWD names, so
  * it edited the project itself instead of its worktree.
  */
-const workingFolder = (cwd: string | undefined): { PWD?: string } => (cwd === undefined ? {} : { PWD: path.resolve(cwd) });
+export const workingFolder = (cwd: string | undefined): { PWD?: string } => (cwd === undefined ? {} : { PWD: path.resolve(cwd) });
 
 /** The real interactive runner: the tool shares ACP's terminal until it exits. Never rejects. */
 export const interactiveRunner = (plan: typeof launchFor = launchFor): InteractiveRunner => (binary, args) =>
@@ -158,7 +159,19 @@ export function connectHint(agent: AgentDefinition): string {
   return agent.signInArgs ? `run acp connect ${agent.id} (it opens ${[agent.binary, ...agent.signInArgs].join(' ')})` : `run acp connect ${agent.id} to see how ${agent.name} signs in`;
 }
 
-export async function agentStatus(agent: AgentDefinition, run: CommandRunner): Promise<AgentStatus> {
+const MODELS_TIMEOUT_MS = 15_000;
+
+async function askForModels(agent: AgentDefinition, rpc: RpcSession): Promise<Model[] | undefined> {
+  const question = agent.askModels!;
+  const answers: Array<Record<string, unknown>> = [];
+  try {
+    await rpc(agent.binary, question.args, question.requests, answer => { answers.push(answer); return question.read(answers, false) !== undefined; }, MODELS_TIMEOUT_MS);
+  } catch { /* it stopped or went quiet: what it did answer still counts */ }
+  return question.read(answers, true);
+}
+
+/** With `rpc`, agents that give their models only in a conversation are asked for them too. */
+export async function agentStatus(agent: AgentDefinition, run: CommandRunner, rpc?: RpcSession): Promise<AgentStatus> {
   const version = await run(agent.binary, agent.versionArgs);
   if (version.missing) {
     return { id: agent.id, name: agent.name, installed: false, signedIn: false, ready: false, detail: 'Not installed', next: `install it: ${agent.install}` };
@@ -184,16 +197,17 @@ export async function agentStatus(agent: AgentDefinition, run: CommandRunner): P
     return { ...base, signedIn: null, ready: true, detail: `not checked: ${agent.name} has no command that reports it` };
   }
   const ready = signIn.signedIn || (models?.length ?? 0) > 0;
-  const result: AgentStatus = { ...base, signedIn: signIn.signedIn, ready, detail: signIn.detail, ...(models ? { models } : {}) };
+  const known = models ?? (rpc && agent.askModels && signIn.signedIn ? await askForModels(agent, rpc) : undefined);
+  const result: AgentStatus = { ...base, signedIn: signIn.signedIn, ready, detail: signIn.detail, ...(known ? { models: known } : {}) };
   // ACP opens the maker's own sign-in only when asked (`acp connect`):
   // signing in opens a browser and belongs to the user.
   if (!ready) result.next = connectHint(agent);
   return result;
 }
 
-export async function listAgents(run: CommandRunner): Promise<AgentStatus[]> {
+export async function listAgents(run: CommandRunner, rpc?: RpcSession): Promise<AgentStatus[]> {
   // The tools are independent, so ask them all at once.
-  return Promise.all(AGENTS.map(agent => agentStatus(agent, run)));
+  return Promise.all(AGENTS.map(agent => agentStatus(agent, run, rpc)));
 }
 
 /**
