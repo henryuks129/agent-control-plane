@@ -228,8 +228,7 @@ What exists today (v0.5):
 | Patch scope guard | `src/git/worktrees.ts` | Edits outside the task's paths, `..` and absolute paths |
 | LLM reviewer | `src/reviews/llm.ts` | Bugs, duplicates, dead code, architecture, design, security, performance — as findings that keep evidence and judgment apart |
 | CodeRabbit (optional) | `src/reviews/engine.ts` | External review |
-| Encrypted credentials | `src/security/secrets.ts` | Keys stored at rest (AES-256-GCM) |
-| Human patch approval | dashboard and CLI | Nothing merges unseen |
+| Human patch approval | web app and CLI | Nothing merges unseen |
 
 To add:
 
@@ -396,8 +395,8 @@ search only for recall — free to run and consistent with ADR-0001.
 
 - **Supersedes for now:** the organization, membership and tenancy scope in
   `docs/product/acp-v0.6.md`, and GitHub OAuth from the HNG launch MVP (its
-  notes are no longer in the repository). The existing `src/auth/github.ts` and tenancy types are deferred, not part of
-  this phase.
+  notes are no longer in the repository). The GitHub sign-in code has since been removed; tenancy types are deferred,
+  not part of this phase.
 - **Builds on:** ADR-0001 (local-first), ADR-0002 (context on demand),
   ADR-0003 (provider-agnostic), ADR-0005 (design-library governance),
   ADR-0006 (model registry, health and routing).

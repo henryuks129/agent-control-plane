@@ -15,3 +15,9 @@ worktrees/*
 
 # Old local copies
 *.backup-v*/
+
+# Generated public preview
+site/demo/
+# Local state written by agent tools on this computer
+.claude-flow/
+.swarm/
