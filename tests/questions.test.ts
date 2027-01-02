@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAppApi } from '../src/app/api.js';
 import type { ThreadDetail, ThreadSummary } from '../src/app/contracts.js';
+import { withDecisions } from '../src/app/decisions.js';
 import { handleMessage } from '../src/mcp/server.js';
 import { launchFor } from '../src/process/launch.js';
 import type { CommandResult, CommandRunner } from '../src/providers/detect.js';
@@ -153,11 +154,61 @@ test('an answer whose turn never reached the agent leaves the question open to a
   assert.equal(p.get(id).status, 'done');
 });
 
+// The agent was there when the answer was given, and is gone when its turn starts.
+test('an answer whose agent turns out not to be installed leaves the question open to answer again', async () => {
+  const p = setup();
+  const id = await p.asked();
+  const question = p.get(id).question!.id;
+  await answerQuestion(p.where, id, { question, answers: ['Red'] }, p.deps);
+  await runTurn(p.where, id, { run: async () => ({ ...ok(), code: null, missing: true }) });
+  assert.equal(p.get(id).question?.id, question);
+  assert.match(p.get(id).reason!, /not installed/);
+  await answerQuestion(p.where, id, { question, answers: ['Blue'] }, p.deps);
+  await p.work(id);
+  assert.equal(p.get(id).status, 'done');
+  assert.match(p.inputs.at(-1)!, /Blue/);
+});
+
+test('an answer the agent did get is not asked for again when its turn fails', async () => {
+  const p = setup();
+  const id = await p.asked();
+  await answerQuestion(p.where, id, { question: p.get(id).question!.id, answers: ['Red'] }, p.deps);
+  p.agent.code = 1;
+  await p.work(id);
+  assert.equal(p.get(id).status, 'needs you');
+  assert.equal(p.get(id).question, undefined);
+});
+
+test('Claude Code keeps its conversation when its first turn asks and then fails', async () => {
+  const p = setup();
+  const run: CommandRunner = async (binary, args, opts = {}) => {
+    if (opts.input !== undefined) return p.run(binary, args, opts);
+    return args[0] === '--version' ? ok('2.1.190 (Claude Code)') : ok(JSON.stringify({ loggedIn: true }));
+  };
+  const deps = { ...p.deps, run };
+  for (const asks of [true, false]) {
+    const { id } = await startSession(p.where, { agent: 'claude', request: 'First', mode: 'ask' }, deps);
+    p.agent.during = asks ? () => { p.ask(id); } : undefined;
+    p.agent.code = 1;
+    await runTurn(p.where, id, { run });
+    const first = p.calls.at(-1)!;
+    const conversation = first[first.indexOf('--session-id') + 1];
+    assert.equal(p.get(id).agentSessionId, asks ? conversation : undefined, 'a call that succeeded shows the conversation exists');
+    assert.equal(p.get(id).checkpoint?.agentSessionId, asks ? conversation : undefined);
+    if (!asks) continue;
+    p.agent.code = 0;
+    await answerQuestion(p.where, id, { question: p.get(id).question!.id, answers: ['Red'] }, deps);
+    await runTurn(p.where, id, { run });
+    assert.equal(p.calls.at(-1)![p.calls.at(-1)!.indexOf('--resume') + 1], conversation);
+  }
+});
+
 test('a turn that fails after asking says why, and its question can still be answered', async () => {
   const p = setup();
   p.agent.code = 1;
   const id = await p.asked();
   assert.equal(p.get(id).reason, 'Codex exited with code 1');
+  assert.equal(p.get(id).checkpoint?.next, 'Codex exited with code 1. Then answer its question, or stop it', 'a follow-up is refused while it is open');
   p.agent.code = 0;
   await answerQuestion(p.where, id, { question: p.get(id).question!.id, answers: ['Red'] }, p.deps);
   await p.work(id);
@@ -272,6 +323,15 @@ test('question text is limited, cleaned of control characters and has its secret
   assert.ok(!JSON.stringify(stored).includes(key));
   assert.ok(!stored.question.includes('\u001b'));
   assert.equal(stored.choices.length, 2, 'the same choice is offered once');
+  // Every form of a code: colons between its numbers, the one-byte start, and a link's address.
+  for (const code of ['\u001b[38:5:1m', '\u009b31m', '\u001b[1 q', '\u001b]8;;https://example.com\u001b\\', '\u001b]0;title\u0007']) {
+    const other = await p.start();
+    p.ask(other.id, [{ question: `Use ${code}${key} now?` }]);
+    const { question } = p.get(other.id).question!.questions[0];
+    assert.ok(!question.includes('a1B2'), JSON.stringify(code));
+    assert.match(question, /^Use \S.* now\?$/);
+    p.store(store => store.stop(other.id, 1));
+  }
   assert.ok(!fs.readFileSync(path.join(p.where.dataDir, 'acp.sqlite')).includes(key));
 });
 
@@ -500,6 +560,23 @@ test('the terminal shows the question with its choices, and acp answer takes a n
   assert.match((await cmd('sessions:answer', id, '2', '20')).output, /turn 2/);
   assert.match((await p.requests(id))[1], /Blue[\s\S]*20/);
   assert.match((await cmd('sessions:answer', id, 'x')).output, /no question/);
+});
+
+test('the terminal does not ask for an answer in a thread that is closed', async () => {
+  const p = setup();
+  const id = await p.asked();
+  withDecisions(p.where.dataDir, decisions => decisions.save(id, { verdict: 'rejected', revision: 'aaaaaaaaaaaa', note: null, at: new Date().toISOString(), applied: [] }));
+  for (const command of ['sessions:follow', 'sessions:list']) {
+    const { output } = await runSessionsCommand(command, [id], p.where, { ...p.deps, write: () => {}, pollMs: 1 });
+    assert.match(output, /was rejected, so the thread is closed/);
+    assert.doesNotMatch(output, /acp answer|Needs your answer|needs your answer|Answer its question/);
+  }
+});
+
+// The page itself does not scroll, so a card that keeps its height pushes the message box out of sight.
+test('the question and the queue give way to the message box in a low window', () => {
+  const css = fs.readFileSync(path.join(process.cwd(), 'web', 'src', 'app.css'), 'utf8');
+  for (const card of ['queue', 'ask']) assert.doesNotMatch(css.match(new RegExp(`^\\.${card}\\{[^}]*\\}`, 'm'))![0], /flex-shrink:0/);
 });
 
 test('the log and events say the turn ended with a question, not that something went wrong', async () => {

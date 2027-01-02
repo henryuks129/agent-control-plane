@@ -3,7 +3,8 @@
 // A thread has at most one open record. Like a queued message, one being
 // answered is only marked so by the transaction that opens the answer's turn,
 // and settled when that turn's worker takes it over: a turn that never reached
-// the agent leaves the question open again.
+// the agent leaves the question open again, also when the worker finds no agent
+// to start.
 
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -57,6 +58,11 @@ export class SessionQuestions {
 
   reopen(sessionId: string, turn: number) {
     this.db.prepare("UPDATE session_questions SET state='open',answer_turn=NULL,before=NULL WHERE session_id=? AND state='answering' AND answer_turn=?").run(sessionId, turn);
+  }
+
+  /** `turn` took the answer over, but its agent was never started, so nothing has read it. */
+  unread(sessionId: string, turn: number) {
+    this.db.prepare("UPDATE session_questions SET state='open',answer_turn=NULL WHERE session_id=? AND state='answered' AND answer_turn=?").run(sessionId, turn);
   }
 
   /** The turn owns its answer now. */

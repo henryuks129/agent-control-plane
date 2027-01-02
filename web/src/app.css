@@ -328,8 +328,8 @@ dialog.modal::backdrop{background:#0007}
 .modal>*,.modal .row>*{min-width:0}
 .modal input{min-width:0;width:100%}
 .popover label.opt input{min-height:0;margin:0}
-/* The queue: messages waiting above the message box */
-.queue{flex-shrink:0;width:calc(100% - 56px);max-width:760px;margin:0 auto;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel);font-size:var(--text-sm);display:flex;flex-direction:column;max-height:min(300px,38dvh);overflow:hidden}
+/* The queue: messages waiting above the message box. It and the question may shrink, and scroll inside: the page does not scroll, so the message box must stay in view */
+.queue{width:calc(100% - 56px);max-width:760px;margin:0 auto;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel);font-size:var(--text-sm);display:flex;flex-direction:column;max-height:min(300px,38dvh);overflow:hidden}
 .queue-head{display:flex;align-items:center;gap:10px;padding:8px 12px;color:var(--secondary);font-size:var(--text-xs);flex-shrink:0}
 .queue-head strong{color:var(--ink);font-weight:550;white-space:nowrap}
 .queue-head small{display:block;color:var(--muted);font-size:var(--text-xs);overflow-wrap:anywhere}

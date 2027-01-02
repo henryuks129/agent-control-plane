@@ -272,9 +272,15 @@ export async function checkReady(agent: ReturnType<typeof sessionAgent>, run: Co
  * could never be approved. Checked for every follow-up, however it arrives.
  */
 export function checkOpen(dataDir: string, session: Session) {
-  if (isApplying(dataDir, session.id)) throw new NotNow('This change is being applied now, so the thread is closed. Start a new thread to carry on');
+  const why = closedBecause(dataDir, session);
+  if (why) throw new NotNow(why);
+}
+
+/** Why nothing more can be sent to a thread, when its change was decided on. */
+export function closedBecause(dataDir: string, session: Session): string | undefined {
+  if (isApplying(dataDir, session.id)) return 'This change is being applied now, so the thread is closed. Start a new thread to carry on';
   const decided = withDecisions(dataDir, decisions => decisions.get(session.id) ?? decisions.pending(session.id));
-  if (decided) throw new NotNow(`This thread's change was ${decided.verdict}, so the thread is closed. Start a new thread to carry on`);
+  return decided ? `This thread's change was ${decided.verdict}, so the thread is closed. Start a new thread to carry on` : undefined;
 }
 
 export async function startSession(where: Where, input: NewSessionInput, deps: SessionDeps): Promise<Session> {

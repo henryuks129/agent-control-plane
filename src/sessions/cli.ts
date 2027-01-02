@@ -6,7 +6,7 @@ import { agentById } from '../providers/registry.js';
 import { renderCheckpoint } from './checkpoint.js';
 import type { QueuePause } from '../app/contracts.js';
 import { answerQuestion, readQueue, resumeQueue, sendOrQueue, startQueued } from './queue.js';
-import { followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
+import { closedBecause, followSession, listSessions, sendFollowUp, showSession, startSession, stopSession, type SessionDeps, type Where } from './service.js';
 import type { Session } from './store.js';
 import { runTurn } from './worker.js';
 
@@ -80,7 +80,8 @@ function asked(session: Session): string[] {
   ];
 }
 
-function ended(session: Session): string {
+function ended(session: Session, closed: string | undefined): string {
+  if (session.question && closed) return `${session.name}: ${closed}.`;
   if (session.question && session.status === 'needs you') return [`${session.name} needs your answer: ${session.reason}.`, ...asked(session)].join('\n');
   if (session.status === 'done') return `${session.name} is done. Review with: ${reviewCommand(session)}, or send a follow-up with: acp send ${session.name} "<message>"`;
   if (session.status === 'needs you') return `${session.name} needs you: ${session.reason ?? 'the last turn did not finish'}.`;
@@ -144,19 +145,21 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
       await start([(await showSession(where, ref, deps)).session]);
       const { session, turns } = await showSession(where, ref, deps);
       const queue = readQueue(where, session.id);
+      // A closed thread takes no answer, so it is not asked for one.
+      const closed = session.question && closedBecause(where.dataDir, session);
       return {
         output: [
           `${session.name} (${session.id}) · ${agentName(session)}${session.model ? ` · ${session.model}` : ''} · ${session.mode === 'edit' ? 'may edit' : 'read only'}`,
-          `status    ${session.status}${session.reason ? `: ${session.reason}` : ''}`,
+          `status    ${session.status}${closed ? `: ${closed}` : session.reason ? `: ${session.reason}` : ''}`,
           `worktree  ${session.worktree}`,
           `branch    ${session.branch}`,
           '',
           'Turns:',
           ...turns.map(turn => `  ${turn.n}. ${turn.request.split('\n')[0]}${turn.outcome ? `  (${turn.outcome})` : '  (working)'}`),
-          ...(session.question && session.status !== 'working' ? ['', 'Needs your answer:', ...asked(session)] : []),
+          ...(session.question && !closed && session.status !== 'working' ? ['', 'Needs your answer:', ...asked(session)] : []),
           ...(queue.messages.length ? ['', 'Queued:', ...queue.messages.map((message, i) => `  ${i + 1}. ${message.text.split('\n')[0]}`)] : []),
           ...(queue.paused ? [pausedLine(session, queue.paused)] : []),
-          ...(session.checkpoint ? ['', renderCheckpoint(session.checkpoint)] : []),
+          ...(session.checkpoint ? ['', renderCheckpoint(closed ? { ...session.checkpoint, next: closed } : session.checkpoint)] : []),
         ].join('\n'),
         exitCode: 0,
       };
@@ -209,7 +212,7 @@ async function sessions(command: string, args: string[], where: Where, deps: Ses
     // The turn may have ended well and what waited behind it still not start.
     const { messages, paused } = readQueue(where, session.id);
     const left = paused ? `\n${plural(messages.length, 'message')} still waiting. ${pausedLine(session, paused)}` : '';
-    return { output: `\n${ended(session)}${left}`, exitCode: session.status === 'needs you' ? 1 : 0 };
+    return { output: `\n${ended(session, closedBecause(where.dataDir, session))}${left}`, exitCode: session.status === 'needs you' ? 1 : 0 };
   }
 
   if (command === 'sessions:stop') {

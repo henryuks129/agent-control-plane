@@ -29,7 +29,8 @@ export type AskTool = StartedTool | ServedTool;
 
 // Escape codes could rewrite what a terminal shows, and direction marks what a page shows.
 // Whole codes go first: letters left of one would join the next word and hide a key from the secret scan.
-const CONTROL = /\u001b\[[0-9;?]*[A-Za-z]|[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+// In order: a code such as a colour, one that carries text such as a link's address, and single characters.
+const CONTROL = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|(?:\u001b\]|\u009d)[^\u0007\u001b\u009c\u009d]*(?:\u0007|\u001b\\|\u009c)|[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 
 function cleaned(value: unknown, limit: number, what: string): string {
   const text = typeof value === 'string' ? value.replace(CONTROL, '').trim() : '';

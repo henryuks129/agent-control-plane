@@ -309,9 +309,11 @@ async function work(store: SessionStore, session: Session, n: number, request: s
       ? `${agent.name}'s sign-in was refused. Sign in again with: acp connect ${agent.id} --again`
       : detail ? `${agent.name} stopped: ${detail}` : `${agent.name} exited with code ${result.code}`;
   }
-  // Claude Code's conversation exists once a turn has gone through.
-  if (session.agent === 'claude' && firstTurn && status === 'done' && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
-  const agentSessionId = session.agent === 'claude' ? (status === 'done' ? chosenId : session.agentSessionId) : reported;
+  // Claude Code's conversation exists once a turn has gone through, or once it
+  // has asked: then the answer belongs in that conversation even if the turn failed.
+  const exists = status === 'done' || store.get(session.id)?.question !== undefined;
+  if (session.agent === 'claude' && firstTurn && exists && chosenId && store.turnOpen(session.id, n)) store.setAgentSessionId(session.id, chosenId);
+  const agentSessionId = session.agent === 'claude' ? (exists ? chosenId : session.agentSessionId) : reported;
 
   const goal = earlier[0] ?? request;
   // Measured once the agent is confirmed gone; until then, unmeasured.
@@ -340,7 +342,8 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // worktree. The result is kept meanwhile. If exit cannot be confirmed the
   // session stays working, and the next check (acp sessions, acp follow)
   // records the kept result once the worker and everything it started are gone.
-  if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint });
+  const notStarted = result.refused || result.missing ? { notStarted: true as const } : {};
+  if (deps.settle) store.holdResult(session.id, n, { exitCode: result.code, status, reason, checkpoint, ...notStarted });
   const gone = await settled(deps, log, agentPid);
   if (!gone) {
     append(log, '\n· the agent did not exit when asked; ACP will check on it again\n');
@@ -350,7 +353,7 @@ async function work(store: SessionStore, session: Session, n: number, request: s
   // Asked to stop while the agent was finishing: finishTurn ends the turn as
   // stopped. If the stop already ended it, finishTurn changes nothing.
   const measured = { ...checkpoint, ...(await gitState(session)) };
-  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured });
+  const ended = store.finishTurn(session.id, n, { exitCode: result.code, status, reason, checkpoint: measured, ...notStarted });
   if (ended) {
     append(log, ended.asked ? '\n· asked you a question\n' : `\n· ${ended.status}${ended.reason ? `: ${ended.reason}` : ''}\n`);
     emit('status', ended.asked ? 'asked you a question' : ended.reason ?? ended.status, ended.status);

@@ -74,7 +74,7 @@ export interface Turn {
 }
 
 /** A turn's result as its worker reports it. */
-export interface PendingResult { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint }
+export interface PendingResult { exitCode: number | null; status: Exclude<SessionStatus, 'working'>; reason?: string; checkpoint: SessionCheckpoint; /** The agent could not be started at all. */ notStarted?: true }
 
 /** How a turn was ended, as written. */
 export interface TurnEnd {
@@ -496,7 +496,7 @@ export class SessionStore {
    * ended: a worker from an earlier turn that finishes late, after a stop and
    * a follow-up, must not change the newer turn.
    */
-  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint, expect: { pid?: number; launcher?: number } = {}): TurnEnd | undefined {
+  private endTurn(id: string, n: number | undefined, outcome: Exclude<SessionStatus, 'working'>, reason: string | null, exitCode: number | null, checkpoint?: SessionCheckpoint, expect: { pid?: number; launcher?: number } = {}, notStarted = false): TurnEnd | undefined {
     const now = new Date().toISOString();
     return this.locked(() => {
       // A stop asked for this turn decides how it ends, read here under the
@@ -526,6 +526,7 @@ export class SessionStore {
       if (Number(ended.changes) === 0) return undefined;
       this.queue.delivered(id, turn);
       this.questions.delivered(id, turn);
+      if (notStarted) this.questions.unread(id, turn);
       if (outcome === 'stopped') this.questions.cancel(id);
       // In the same transaction as the outcome, so nothing can start the next
       // message in between.
@@ -536,11 +537,15 @@ export class SessionStore {
       checkpoint ??= this.unmeasured(id, n ?? Number(current?.turns), outcome, reason ?? undefined, now);
       // The turn is recorded as done, which it is: only the session waits, and
       // the queue behind it needs no Resume once the answer is given.
-      const asked = outcome === 'done' && this.questions.open(id) !== undefined;
+      const waiting = this.questions.open(id) !== undefined;
+      const asked = outcome === 'done' && waiting;
       const status = asked ? 'needs you' : outcome;
       if (asked) {
         reason = `${agentById(this.get(id)!.agent)?.name ?? 'The agent'} asked you a question`;
         if (checkpoint) checkpoint = { ...checkpoint, status, next: 'Answer its question, or stop it' };
+      } else if (waiting && checkpoint) {
+        // A follow-up, the usual next step, is refused while the question is open.
+        checkpoint = { ...checkpoint, next: `${reason ?? 'The last turn did not finish'}. Then answer its question, or stop it` };
       }
       this.db.prepare('DELETE FROM session_workers WHERE session_id=?').run(id);
       this.db.prepare("UPDATE sessions SET status=?,reason=?,pid=NULL,updated_at=? WHERE id=? AND status='working'").run(status, reason, now, id);
@@ -581,7 +586,7 @@ export class SessionStore {
    * Returns the outcome written, which a recorded stop may have changed.
    */
   finishTurn(id: string, n: number, end: PendingResult, expectedPid?: number): TurnEnd | undefined {
-    return this.endTurn(id, n, end.status, end.reason ?? null, end.exitCode, end.checkpoint, { pid: expectedPid });
+    return this.endTurn(id, n, end.status, end.reason ?? null, end.exitCode, end.checkpoint, { pid: expectedPid }, end.notStarted);
   }
 
   /** Marks a working session as needing the person, for example when its worker died. `n`: only if that turn is still open. */
